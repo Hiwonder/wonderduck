@@ -7,6 +7,7 @@ target/
 .software-update.lock
 .software-update-status.json
 .software-update-recovery.json
+.software-update-backup.json
 .software-update-recovery/
 .software-update-*/
 
@@ -56,6 +57,7 @@ __pycache__/
 /media-runtime-candidate/
 /onnxruntime-linux-*/
 /model-current/
+/model-pending/
 /model-defaults/
 /model-history/
 /models/

@@ -795,6 +795,7 @@ fn apply_policy_selection(
         }
         match policy.slot(slot) {
             Some(path) if !params::is_none_sentinel(path) => {}
+            _ if slot == Slot::Velstand => {} // This slot can be populated after startup.
             _ => {
                 return Err(format!(
                     "--enable-policies requires [policy].{} to name a model file",
@@ -861,8 +862,8 @@ impl PolicyNames {
         }
         let name = |path: &Option<std::path::PathBuf>| path.as_deref().and_then(file_name);
         Self {
-            walk: policy.walk.as_deref().and_then(file_name),
-            stand: name(&policy.stand),
+            walk: name(&policy.velstand).or_else(|| name(&policy.walk)),
+            stand: name(&policy.velstand).or_else(|| name(&policy.stand)),
             sitstand: name(&policy.sitstand),
             ground_pick: name(&policy.ground_pick),
             skills: policy.skills.iter().map(|s| s.name.clone()).collect(),
@@ -1541,8 +1542,19 @@ impl RobotState {
     }
 }
 
+fn main() -> ExitCode {
+    #[cfg(target_os = "linux")]
+    {
+        let mut args = std::env::args_os().skip(1);
+        if args.next().as_deref() == Some(std::ffi::OsStr::new(sound::unoq::PLAYER_FLAG)) {
+            return sound::unoq::run(args);
+        }
+    }
+    run_robotd()
+}
+
 #[tokio::main]
-async fn main() -> ExitCode {
+async fn run_robotd() -> ExitCode {
     // Rust ignores SIGPIPE, which turns `robotd ... | head` into a panic.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
 
@@ -3871,7 +3883,7 @@ fn partial_maintenance_ready(observation: &proto::DeviceObservation, now_ns: u64
         if servo.valid {
             if servo.t_ns.is_none() || servo.error.is_some() || servo.torque != Some(0) { return false; }
             available += 1;
-        } else if servo.error.as_deref() == Some("未连接") {
+        } else if servo.error_code == Some(proto::ServoObservationError::NotConnected) {
             missing += 1;
         } else { return false; }
     }
@@ -3922,7 +3934,7 @@ mod partial_maintenance_tests {
         let servos = duck_control::model::JOINT_IDS.into_iter().map(|id| {
             if id == 34 {
                 proto::ServoObservation { id, observed_t_ns: Some(now), valid: false,
-                    error: Some("未连接".into()), ..Default::default() }
+                    error: Some("未连接".into()), error_code: Some(proto::ServoObservationError::NotConnected), ..Default::default() }
             } else {
                 proto::ServoObservation { id, t_ns: Some(now), observed_t_ns: Some(now),
                     valid: true, torque: Some(0), ..Default::default() }
@@ -3947,6 +3959,7 @@ mod partial_maintenance_tests {
         state.bus_error = None;
         let missing = state.servos.iter_mut().find(|servo| servo.id == 34).unwrap();
         missing.error = Some("读取超时".into());
+        missing.error_code = Some(proto::ServoObservationError::Timeout);
         assert!(!partial_maintenance_ready(&state, now));
         state.servos.iter_mut().find(|servo| servo.id == 34).unwrap().error = Some("invalid frame".into());
         assert!(!partial_maintenance_ready(&state, now));
@@ -4624,10 +4637,15 @@ fn managed_candidate(
 ) -> Result<params::PolicyParams, String> {
     let mut candidate = current.clone();
     if let Some(slot) = Slot::parse(model) {
-        if candidate.resolved().slot(slot).is_none() {
+        let cfg = current.resolved();
+        if slot == Slot::Velstand && cfg.velstand_available {
+            let path = (!params::is_none_sentinel(path)).then(|| path.to_owned());
+            candidate.set_slot(slot, path);
+        } else if cfg.slot(slot).is_some() {
+            candidate.set_slot(slot, Some(path.to_owned()));
+        } else {
             return Err(format!("{model} is not enabled"));
         }
-        candidate.set_slot(slot, Some(path.to_owned()));
     } else if let Some(skill) = candidate.skills.iter_mut().find(|skill| skill.name == model) {
         skill.path = Some(path.to_owned());
     } else if let Some(mut skill) = candidate.resolved_skills().into_iter().find(|skill| skill.name == model) {
@@ -4641,8 +4659,9 @@ fn managed_candidate(
 
 fn managed_disturbs(model: &str, driving: Option<&Driving>) -> bool {
     match driving {
-        Some(Driving::Walk) => model == "walk",
-        Some(Driving::Stand) => model == "stand",
+        Some(Driving::Walk) => matches!(model, "walk" | "velstand"),
+        Some(Driving::Stand) => matches!(model, "stand" | "velstand"),
+        Some(Driving::Velstand) => model == "velstand",
         Some(Driving::SitStand) => model == "sitstand",
         Some(Driving::Seated) | None => false,
         Some(Driving::GroundPick) => model == "ground_pick",
@@ -4713,8 +4732,9 @@ fn change_disturbs(
         return true;
     }
     match driving {
-        Driving::Walk => before.walk != after.walk,
-        Driving::Stand => before.stand != after.stand,
+        Driving::Walk => before.walk != after.walk || before.velstand != after.velstand,
+        Driving::Stand => before.stand != after.stand || before.velstand != after.velstand,
+        Driving::Velstand => before.velstand != after.velstand,
         Driving::SitStand => before.sitstand != after.sitstand,
         Driving::Seated => false,
         Driving::GroundPick => before.ground_pick != after.ground_pick,
@@ -4826,6 +4846,7 @@ fn try_controller_with_candidate(
         };
         let paths = PolicyPaths {
             walk: policy_cfg.walk.clone(),
+            velstand: policy_cfg.velstand.clone(),
             stand: policy_cfg.stand.clone(),
             sitstand: policy_cfg.sitstand.clone(),
             ground_pick: policy_cfg.ground_pick.clone(),
@@ -4871,6 +4892,7 @@ fn try_controller_with_candidate(
                 tracing::warn!(
                     mode = policy_cfg.mode.as_str(),
                     walk = ?policy_cfg.walk.as_ref().map(|p| p.display().to_string()),
+                    velstand = ?policy_cfg.velstand.as_ref().map(|p| p.display().to_string()),
                     stand = ?policy_cfg.stand.as_ref().map(|p| p.display().to_string()),
                     sitstand = ?policy_cfg.sitstand.as_ref().map(|p| p.display().to_string()),
                     ground_pick = ?policy_cfg.ground_pick.as_ref().map(|p| p.display().to_string()),
@@ -5270,7 +5292,6 @@ async fn control_loop<T: RobotIo>(
     let mut rest_action = None;
     let mut rest_sit_remaining = Duration::ZERO;
     let mut exit_sit_started: Option<Instant> = None;
-    let mut seat_transition_until: Option<Instant> = None;
     // What the previous tick commanded, which is where the rest ramp starts.
     let mut last_targets = DEFAULT_POSITION;
     let mut maintenance_parked = false;
@@ -5439,6 +5460,204 @@ async fn control_loop<T: RobotIo>(
         }
         read_timing.begin_tick(tick_start);
 
+        // Model loading and persistence run independently of the servo bus. Poll before
+        // the status and maintenance paths park the motion loop.
+        let model_motion_active = was_driving && intents.enabled()
+            && !status_session_open && !maintenance_parked
+            && !state.status_bus_fault.load(Ordering::Acquire);
+        let model_feedback_lost = model_motion_active
+            && state.consecutive_errors.load(Ordering::Relaxed) >= state.max_consecutive_errors;
+        if let Some(request) = state.managed_models.take() {
+            if mode_change.is_some() || pending_swap.is_some() || managed_swap.is_some()
+                || shutdown_sit.is_some() || shutdown_rest.is_some() || powered_off
+                || state.stopping.load(Ordering::Acquire)
+            {
+                state.managed_models.finish(&request.operation, "failed", Some("另一个策略操作正在进行或机器人正在关闭".into()));
+            } else {
+                match managed_candidate(&policy_params, &request.model, &request.path) {
+                    Err(error) => state.managed_models.finish(&request.operation, "failed", Some(error)),
+                    Ok(candidate) => {
+                        let cfg = candidate.resolved();
+                        let load_cfg = cfg.clone();
+                        let file = request.path.clone();
+                        let model = request.model.clone();
+                        let operation_id = request.operation.id.clone();
+                        let expected_candidate_digest = request.candidate_sha256.clone();
+                        let config_path = params_path.clone();
+                        let current_digest = state.managed_models.models.load().iter()
+                            .find(|item| item.id == model).map(|item| item.sha256.clone());
+                        if current_digest.as_deref() != Some(request.expected_sha256.as_str()) {
+                            state.managed_models.finish(&request.operation, "failed", Some("模型已变化，请刷新后重试".into()));
+                        } else {
+                        let limp_fall = params.safety.limp_fall;
+                        let protocol = params.bus.protocol;
+                        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                        let started = std::thread::Builder::new().name("model-prepare".into()).spawn(move || {
+                            use sha2::{Digest, Sha256};
+                            let result = (|| {
+                                let bytes = if params::is_none_sentinel(&file) {
+                                    None
+                                } else {
+                                    Some(std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?)
+                                };
+                                let digest = bytes.as_ref().map_or_else(String::new, |bytes|
+                                    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect());
+                                if digest != expected_candidate_digest {
+                                    return Err("模型文件摘要与上传内容不一致".to_owned());
+                                }
+                                if current_digest.as_deref() == Some(digest.as_str()) {
+                                    return Ok(None);
+                                }
+                                let controller = try_controller_with_candidate(&load_cfg, limp_fall, protocol,
+                                    Some(policy_home), bytes.as_deref().map(|bytes| (file.as_path(), bytes)))
+                                    .map_err(|e| e.to_string())?;
+                                if controller.is_none() { return Err("策略未启用".to_owned()); }
+                                let (staged, destination) = managed_models::stage(&config_path, &operation_id, &model, &file, &digest)?;
+                                Ok(Some(ManagedPrepared { controller, staged, destination }))
+                            })();
+                            let _ = tx.send(result);
+                        });
+                        match started {
+                            Ok(_) => managed_swap = Some(ManagedSwap {
+                                request, candidate, cfg, loading: Some(rx), prepared: None,
+                                committing: None, committed: false, disturbs: false, home_started: false,
+                            }),
+                            Err(error) => state.managed_models.finish(&request.operation, "failed", Some(error.to_string())),
+                        }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(mut pending) = managed_swap.take() {
+            let mut done = false;
+            if !done && let Some(rx) = pending.loading.as_ref() {
+                match rx.try_recv() {
+                    Ok(Ok(None)) => {
+                        state.managed_models.finish(&pending.request.operation, "unchanged", None);
+                        done = true;
+                    }
+                    Ok(Ok(prepared @ Some(_))) => { pending.prepared = prepared; pending.loading = None; }
+                    Ok(Err(error)) => {
+                        state.managed_models.finish(&pending.request.operation, "failed", Some(error));
+                        done = true;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        state.managed_models.finish(&pending.request.operation, "failed", Some("模型准备线程异常退出".into()));
+                        done = true;
+                    }
+                }
+            }
+            if !done && !pending.committed && pending.loading.is_none() && pending.committing.is_none() && pending.prepared.is_some() {
+                let prepared = pending.prepared.as_ref().expect("checked above");
+                let transfer_check = match (prepared.controller.as_ref(), controller.as_ref()) {
+                    (Some(new), Some(old)) => new.check_precision_transfer_from(old).map_err(|error| error.to_string()),
+                    _ => Ok(()),
+                };
+                let current_matches = state.managed_models.models.load().iter().any(|model|
+                    model.id == pending.request.model && model.sha256 == pending.request.expected_sha256);
+                if !current_matches {
+                    state.managed_models.finish(&pending.request.operation, "failed", Some("模型已变化，请刷新后重试".into()));
+                    done = true;
+                } else if state.stopping.load(Ordering::Acquire) || powered_off
+                    || shutdown_sit.is_some() || shutdown_rest.is_some()
+                    || state.exit_sit.load(Ordering::Acquire) != 0 || model_feedback_lost {
+                    let _ = std::fs::remove_file(&prepared.staged);
+                    state.managed_models.finish(&pending.request.operation, "failed", Some("机器人正在关闭或设备采样中断".into()));
+                    done = true;
+                } else if let Err(error) = transfer_check {
+                    let _ = std::fs::remove_file(&prepared.staged);
+                    state.managed_models.finish(&pending.request.operation, "failed", Some(error));
+                    done = true;
+                } else {
+                    let staged = prepared.staged.clone();
+                    let destination = prepared.destination.clone();
+                    let candidate = pending.request.path.clone();
+                    let expected_digest = pending.request.candidate_sha256.clone();
+                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                    match std::thread::Builder::new().name("model-commit".into()).spawn(move || {
+                        let result = managed_models::commit_checked(&staged, &destination, &candidate, &expected_digest);
+                        let _ = tx.send(result);
+                    }) {
+                        Ok(_) => pending.committing = Some(rx),
+                        Err(error) => {
+                            state.managed_models.finish(&pending.request.operation, "failed", Some(error.to_string()));
+                            done = true;
+                        }
+                    }
+                }
+            }
+            if !done && let Some(rx) = pending.committing.as_ref() {
+                match rx.try_recv() {
+                    Ok(Ok(())) => {
+                        pending.committing = None;
+                        pending.committed = true;
+                    }
+                    Ok(Err(managed_models::CommitError::NotApplied(error))) => {
+                        state.managed_models.finish(&pending.request.operation, "failed", Some(error));
+                        done = true;
+                    }
+                    Ok(Err(managed_models::CommitError::Uncertain(error))) => {
+                        state.managed_models.finish(&pending.request.operation, "uncertain", Some(error));
+                        done = true;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        state.managed_models.finish(&pending.request.operation, "uncertain", Some("模型配置提交结果未知；请检查当前模型配置".into()));
+                        done = true;
+                    }
+                }
+            }
+            if !done && pending.committed {
+                if state.stopping.load(Ordering::Acquire) || powered_off
+                    || shutdown_sit.is_some() || shutdown_rest.is_some()
+                    || state.exit_sit.load(Ordering::Acquire) != 0 || model_feedback_lost
+                {
+                    if pending.home_started && matches!(bringup, Bringup::Homing { .. }) {
+                        hold = last_targets;
+                        bringup = Bringup::Ready;
+                    }
+                    state.managed_models.finish(&pending.request.operation, "uncertain",
+                        Some("服务正在关闭或设备采样中断，模型已写入配置但尚未确认切换".into()));
+                    done = true;
+                }
+            }
+            if !done && pending.committed {
+                let driving = if model_motion_active { controller.as_ref().and_then(Controller::driving) } else { None };
+                pending.disturbs |= managed_disturbs(&pending.request.model, driving.as_ref());
+                if model_motion_active && pending.disturbs && bringup == Bringup::Ready && !pending.home_started {
+                    let age_ns = proto::clock::monotonic_ns().saturating_sub(sensors_read_ns);
+                    if sensors_read_ns != 0 && age_ns <= (period * 2).as_nanos() as u64
+                        && let Some(sensors) = coast.last.as_ref()
+                    {
+                        bringup = Bringup::Homing { from: sensors.positions, since: tick_start };
+                        pending.home_started = true;
+                    }
+                } else if !intents.enabled() || !matches!(bringup, Bringup::Homing { .. }) {
+                    let mut prepared = pending.prepared.take().expect("committed model exists");
+                    let result = transfer_precision(&state, &mut controller, &mut prepared.controller);
+                    match result {
+                        Err(error) => state.managed_models.finish(&pending.request.operation, "uncertain", Some(error.to_string())),
+                        Ok(()) => {
+                            if !pending.disturbs && let (Some(new), Some(old)) = (prepared.controller.as_mut(), controller.as_ref()) {
+                                new.carry_over(old);
+                            }
+                            controller = prepared.controller;
+                            policy_params = pending.candidate.clone();
+                            policy_cfg = pending.cfg.clone();
+                            state.policies.store(Arc::new(PolicyNames::of(&policy_cfg)));
+                            state.policy_slots.store(Arc::new(slot_report(&policy_params, &policy_cfg, &slot_errors)));
+                            publish_managed_models(&state, &controller, &policy_cfg);
+                            state.managed_models.finish(&pending.request.operation, "applied", None);
+                        }
+                    }
+                    done = true;
+                }
+            }
+            if !done { managed_swap = Some(pending); }
+        }
+
         if state.status_bus_fault.load(Ordering::Acquire) {
             let partial_maintenance = state.human_control.lock().partial_maintenance();
             if partial_maintenance
@@ -5573,7 +5792,6 @@ async fn control_loop<T: RobotIo>(
             shutdown_sit = None;
             shutdown_rest = None;
             exit_sit_started = None;
-            seat_transition_until = None;
             limp_fall = LimpFall::Idle;
             falling.reset();
             if let Some(controller) = controller.as_mut() {
@@ -5787,7 +6005,7 @@ async fn control_loop<T: RobotIo>(
             let now = Instant::now();
             let posture = controller.as_ref().and_then(Controller::driving);
             let stop = status_maintenance_stop.get_or_insert_with(|| {
-                StatusMaintenanceStop::new(now, posture == Some(Driving::Walk))
+                StatusMaintenanceStop::new(now, posture.as_ref().is_some_and(Driving::is_walking))
             });
             let age_ns = proto::clock::monotonic_ns().saturating_sub(sensors_read_ns);
             let fresh = sensors_read_ns != 0 && age_ns <= (period * 2).as_nanos() as u64
@@ -5890,7 +6108,6 @@ async fn control_loop<T: RobotIo>(
                 shutdown_sit = None;
                 shutdown_rest = None;
                 exit_sit_started = None;
-                seat_transition_until = None;
                 limp_fall = LimpFall::Idle;
                 falling.reset();
                 if let Some(controller) = controller.as_mut() {
@@ -6162,7 +6379,7 @@ async fn control_loop<T: RobotIo>(
         if !policy_was_enabled && snapshot.enabled {
             resume_seated_policy = bringup == Bringup::Ready
                 && shutdown_sit.is_none() && state.exit_sit.load(Ordering::Acquire) == 0
-                && !powered_off && controller.as_ref().is_some_and(Controller::is_sitting);
+                && !powered_off && controller.as_ref().is_some_and(Controller::is_seated);
         }
         policy_was_enabled = snapshot.enabled;
         let mut requested = snapshot.command;
@@ -6760,10 +6977,8 @@ async fn control_loop<T: RobotIo>(
                     || limp_fall != LimpFall::Idle || powered_off
                 {
                     Err("the policy is not ready")
-                } else if seat_transition_until.is_some_and(|until| tick_start < until) {
-                    Err("a scripted move is already running")
                 } else if let Some(controller) = controller.as_mut() {
-                    start_requested_skill(controller, &request.name, tick_start, &mut seat_transition_until)
+                    start_requested_skill(controller, &request.name)
                 } else {
                     Err("the policy is not ready")
                 };
@@ -6799,7 +7014,6 @@ async fn control_loop<T: RobotIo>(
                         match controller.sit_toggle() {
                             Ok(direction) => {
                                 manual_action_started = true;
-                                seat_transition_until = Some(tick_start + Duration::from_secs_f64(controller.shutdown_sit_secs()));
                                 tracing::warn!(direction, "sit toggle");
                             }
                             Err(reason) => tracing::warn!(reason, "sit toggle refused"),
@@ -7102,187 +7316,6 @@ async fn control_loop<T: RobotIo>(
             pending.poll();
         }
 
-        // The complete replacement is built and warmed on a worker. The loop never opens a
-        // model or writes configuration, and does not start a home ramp on a rejected file.
-        if let Some(request) = state.managed_models.take() {
-            if mode_change.is_some() || pending_swap.is_some() || managed_swap.is_some()
-                || shutdown_sit.is_some() || powered_off
-            {
-                state.managed_models.finish(&request.operation, "failed", Some("另一个策略操作正在进行或机器人正在关闭".into()));
-            } else {
-                match managed_candidate(&policy_params, &request.model, &request.path) {
-                    Err(error) => state.managed_models.finish(&request.operation, "failed", Some(error)),
-                    Ok(candidate) => {
-                        let cfg = candidate.resolved();
-                        let load_cfg = cfg.clone();
-                        let file = request.path.clone();
-                        let model = request.model.clone();
-                        let operation_id = request.operation.id.clone();
-                        let expected_candidate_digest = request.candidate_sha256.clone();
-                        let config_path = params_path.clone();
-                        let current_digest = state.managed_models.models.load().iter()
-                            .find(|item| item.id == model).map(|item| item.sha256.clone());
-                        if current_digest.as_deref() != Some(request.expected_sha256.as_str()) {
-                            state.managed_models.finish(&request.operation, "failed", Some("模型已变化，请刷新后重试".into()));
-                        } else {
-                        let limp_fall = params.safety.limp_fall;
-                        let protocol = params.bus.protocol;
-                        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                        let started = std::thread::Builder::new().name("model-prepare".into()).spawn(move || {
-                            use sha2::{Digest, Sha256};
-                            let result = (|| {
-                                let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-                                let digest = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
-                                if digest != expected_candidate_digest {
-                                    return Err("模型文件摘要与上传内容不一致".to_owned());
-                                }
-                                if current_digest.as_deref() == Some(digest.as_str()) {
-                                    return Ok(None);
-                                }
-                                let controller = try_controller_with_candidate(&load_cfg, limp_fall, protocol,
-                                    Some(policy_home), Some((&file, &bytes))).map_err(|e| e.to_string())?;
-                                if controller.is_none() { return Err("策略未启用".to_owned()); }
-                                let (staged, destination) = managed_models::stage(&config_path, &operation_id, &model, &file, &digest)?;
-                                Ok(Some(ManagedPrepared { controller, staged, destination }))
-                            })();
-                            let _ = tx.send(result);
-                        });
-                        match started {
-                            Ok(_) => managed_swap = Some(ManagedSwap {
-                                request, candidate, cfg, loading: Some(rx), prepared: None,
-                                committing: None, committed: false, disturbs: false, home_started: false,
-                            }),
-                            Err(error) => state.managed_models.finish(&request.operation, "failed", Some(error.to_string())),
-                        }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(mut pending) = managed_swap.take() {
-            let mut done = false;
-            if !done && let Some(rx) = pending.loading.as_ref() {
-                match rx.try_recv() {
-                    Ok(Ok(None)) => {
-                        state.managed_models.finish(&pending.request.operation, "unchanged", None);
-                        done = true;
-                    }
-                    Ok(Ok(prepared @ Some(_))) => { pending.prepared = prepared; pending.loading = None; }
-                    Ok(Err(error)) => {
-                        state.managed_models.finish(&pending.request.operation, "failed", Some(error));
-                        done = true;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        state.managed_models.finish(&pending.request.operation, "failed", Some("模型准备线程异常退出".into()));
-                        done = true;
-                    }
-                }
-            }
-            if !done && !pending.committed && pending.loading.is_none() && pending.committing.is_none() && pending.prepared.is_some() {
-                let prepared = pending.prepared.as_ref().expect("checked above");
-                let transfer_check = match (prepared.controller.as_ref(), controller.as_ref()) {
-                    (Some(new), Some(old)) => new.check_precision_transfer_from(old).map_err(|error| error.to_string()),
-                    _ => Ok(()),
-                };
-                let current_matches = state.managed_models.models.load().iter().any(|model|
-                    model.id == pending.request.model && model.sha256 == pending.request.expected_sha256);
-                if !current_matches {
-                    state.managed_models.finish(&pending.request.operation, "failed", Some("模型已变化，请刷新后重试".into()));
-                    done = true;
-                } else if shutdown_sit.is_some() || powered_off || state.exit_sit.load(Ordering::Acquire) != 0
-                    || state.consecutive_errors.load(Ordering::Relaxed) >= state.max_consecutive_errors {
-                    let _ = std::fs::remove_file(&prepared.staged);
-                    state.managed_models.finish(&pending.request.operation, "failed", Some("机器人正在关闭或设备采样中断".into()));
-                    done = true;
-                } else if let Err(error) = transfer_check {
-                    let _ = std::fs::remove_file(&prepared.staged);
-                    state.managed_models.finish(&pending.request.operation, "failed", Some(error));
-                    done = true;
-                } else {
-                    let staged = prepared.staged.clone();
-                    let destination = prepared.destination.clone();
-                    let candidate = pending.request.path.clone();
-                    let expected_digest = pending.request.candidate_sha256.clone();
-                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                    match std::thread::Builder::new().name("model-commit".into()).spawn(move || {
-                        let result = managed_models::commit_checked(&staged, &destination, &candidate, &expected_digest);
-                        let _ = tx.send(result);
-                    }) {
-                        Ok(_) => pending.committing = Some(rx),
-                        Err(error) => {
-                            state.managed_models.finish(&pending.request.operation, "failed", Some(error.to_string()));
-                            done = true;
-                        }
-                    }
-                }
-            }
-            if !done && let Some(rx) = pending.committing.as_ref() {
-                match rx.try_recv() {
-                    Ok(Ok(())) => {
-                        pending.committing = None;
-                        pending.committed = true;
-                    }
-                    Ok(Err(managed_models::CommitError::NotApplied(error))) => {
-                        state.managed_models.finish(&pending.request.operation, "failed", Some(error));
-                        done = true;
-                    }
-                    Ok(Err(managed_models::CommitError::Uncertain(error))) => {
-                        state.managed_models.finish(&pending.request.operation, "uncertain", Some(error));
-                        done = true;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        state.managed_models.finish(&pending.request.operation, "uncertain", Some("模型配置提交结果未知；请检查当前模型配置".into()));
-                        done = true;
-                    }
-                }
-            }
-            if !done && pending.committed {
-                if shutdown_sit.is_some() || powered_off || state.exit_sit.load(Ordering::Acquire) != 0
-                    || state.consecutive_errors.load(Ordering::Relaxed) >= state.max_consecutive_errors
-                {
-                    if pending.home_started && matches!(bringup, Bringup::Homing { .. }) {
-                        hold = last_targets;
-                        bringup = Bringup::Ready;
-                    }
-                    state.managed_models.finish(&pending.request.operation, "uncertain",
-                        Some("服务正在关闭或设备采样中断，模型已写入配置但尚未确认切换".into()));
-                    done = true;
-                }
-            }
-            if !done && pending.committed {
-                let driving = if was_driving { controller.as_ref().and_then(Controller::driving) } else { None };
-                pending.disturbs |= managed_disturbs(&pending.request.model, driving.as_ref());
-                if pending.disturbs && bringup == Bringup::Ready && !pending.home_started {
-                    if let Some(sensors) = sensors.as_ref() {
-                        bringup = Bringup::Homing { from: sensors.positions, since: tick_start };
-                        pending.home_started = true;
-                    }
-                } else if !matches!(bringup, Bringup::Homing { .. }) {
-                    let mut prepared = pending.prepared.take().expect("committed model exists");
-                    let result = transfer_precision(&state, &mut controller, &mut prepared.controller);
-                    match result {
-                        Err(error) => state.managed_models.finish(&pending.request.operation, "uncertain", Some(error.to_string())),
-                        Ok(()) => {
-                            if !pending.disturbs && let (Some(new), Some(old)) = (prepared.controller.as_mut(), controller.as_ref()) {
-                                new.carry_over(old);
-                            }
-                            controller = prepared.controller;
-                            policy_params = pending.candidate.clone();
-                            policy_cfg = pending.cfg.clone();
-                            state.policies.store(Arc::new(PolicyNames::of(&policy_cfg)));
-                            state.policy_slots.store(Arc::new(slot_report(&policy_params, &policy_cfg, &slot_errors)));
-                            publish_managed_models(&state, &controller, &policy_cfg);
-                            state.managed_models.finish(&pending.request.operation, "applied", None);
-                        }
-                    }
-                    done = true;
-                }
-            }
-            if !done { managed_swap = Some(pending); }
-        }
-
         // The sit-then-power-off sequence: `robot.shutdown`, or a genuinely empty pack.
         // The battery reading is a ~10 s EMA refreshed once a second, so a load sag cannot
         // reach the floor — a pack that gets there is spent.
@@ -7331,8 +7364,7 @@ async fn control_loop<T: RobotIo>(
                 };
                 match action {
                     Ok(action) => {
-                        let seated = controller.is_sitting()
-                            && seat_transition_until.is_none_or(|until| tick_start >= until);
+                        let seated = controller.is_seated();
                         rest_sit_remaining = if seated {
                             Duration::ZERO
                         } else if action.is_some() {
@@ -7420,7 +7452,7 @@ async fn control_loop<T: RobotIo>(
                     "exit sit skipped: policy or robot state unavailable");
                 state.exit_sit.store(EXIT_SIT_DONE, Ordering::Release);
             } else if snapshot.enabled && controller.as_ref().is_some_and(|c| c.is_sitting()) {
-                if seat_transition_until.is_some_and(|until| tick_start < until) {
+                if controller.as_ref().is_some_and(Controller::seat_transition_active) {
                     tracing::info!("exit: waiting for the current sit to settle");
                     shutdown_sit = Some(tick_start);
                     exit_sit_started = Some(tick_start);
@@ -8082,7 +8114,6 @@ async fn control_loop<T: RobotIo>(
                 controller.is_sitting()
             });
             hold = if seated || status_stop_requested { coast.known_positions(hold) } else { home };
-            seat_transition_until = None;
         }
         if driving && resume_seated_policy {
             let controller = controller.as_mut().expect("driving has a controller");
@@ -8109,8 +8140,7 @@ async fn control_loop<T: RobotIo>(
             }
             if coordinated_mouth.sitting_action_running()
                 && coordinated_tracker.arrival_action_running() && !coordinated_unwritten_sit
-                && controller.as_ref().is_some_and(Controller::is_sitting)
-                && seat_transition_until.is_some_and(|until| tick_start >= until)
+                && controller.as_ref().is_some_and(Controller::is_seated)
             {
                 coordinated_mouth.action_finished(tracking.params.mouth_after, mouth);
                 if tracking.params.pickup_after.is_some() {
@@ -8156,7 +8186,6 @@ async fn control_loop<T: RobotIo>(
                     } else {
                         let result = start_arrival_skill(
                             controller.as_mut().expect("standing controller exists"), name,
-                            tick_start, &mut seat_transition_until,
                         );
                         coordinated_unwritten_sit = result.is_ok() && name == "sit_toggle";
                         coordinated_tracker.resolve_arrival_action(result.is_ok());
@@ -8199,7 +8228,7 @@ async fn control_loop<T: RobotIo>(
                 !controller.is_sitting() && !controller.scripted_active());
         let manual_hold_walk = walk_stand_handoff.update(
             Instant::now(), manual_handoff_eligible,
-            controller.as_ref().is_some_and(|controller| controller.driving() == Some(Driving::Walk)),
+            controller.as_ref().and_then(Controller::driving).is_some_and(|driving| driving.is_walking()),
             twist_target, policy_twist,
         );
         let status_hold_walk = status_quiescing && status_maintenance_stop.as_mut()
@@ -8465,8 +8494,7 @@ async fn control_loop<T: RobotIo>(
         state.moving.store(moving, Ordering::Relaxed);
         let other_action_busy = controller.as_ref().is_some_and(Controller::busy)
             || matches!(bringup, Bringup::Homing { .. })
-            || shutdown_sit.is_some() || mode_change.is_some() || pending_swap.is_some()
-            || seat_transition_until.is_some_and(|until| tick_start < until);
+            || shutdown_sit.is_some() || mode_change.is_some() || pending_swap.is_some();
         state.human_other_action_busy.store(other_action_busy, Ordering::Release);
         state.human_action_busy.store(
             other_action_busy || controller.as_ref().is_some_and(Controller::precision_active),
@@ -8475,8 +8503,7 @@ async fn control_loop<T: RobotIo>(
         state.human_motion_busy.store(
             twist_ema.iter().any(|velocity| velocity.abs() > 0.005), Ordering::Release,
         );
-        let active_skill = controller.as_ref().and_then(Controller::active_skill_name)
-            .or(seat_transition_until.filter(|until| tick_start < *until).map(|_| "sit_toggle"));
+        let active_skill = controller.as_ref().and_then(Controller::active_skill_name);
         let timeout = state.last_skill_timeout.load();
         let recovery_skill = controller.as_ref().filter(|controller| controller.skill_recovering())
             .and_then(|_| timeout.as_ref().map(|timeout| timeout.skill.as_str()));
@@ -8484,8 +8511,13 @@ async fn control_loop<T: RobotIo>(
 
         // Explicit mouth intent also applies during startup hold and the home ramp.
         // An active instrument can replace it below; the safety layer bounds the travel.
+        let manual_mouth = if snapshot.mouth >= proto::mouth_gesture::PRESSURE_START {
+            snapshot.mouth
+        } else {
+            0.0
+        };
         targets[duck_control::model::MOUTH_INDEX] =
-            idle.mouth_target(snapshot.mouth, driving);
+            idle.mouth_target(manual_mouth, driving);
 
         // The theremin: a hand's distance in front of the beak, turned into a note and a
         // mouth opening. Before the mouth is written, because while an instrument is up it
@@ -8665,7 +8697,7 @@ async fn control_loop<T: RobotIo>(
             || state.exit_sit.load(Ordering::Acquire) != 0 || powered_off
             || bringup != Bringup::Ready || mode_change.is_some() || pending_swap.is_some()
             || controller.as_ref().is_none_or(|controller| controller.busy() || controller.is_sitting())
-            || (driving && !matches!(policy_label.as_ref(), "stand" | "walk"));
+            || (driving && !matches!(policy_label.as_ref(), "stand" | "walk" | "velstand"));
         let head_available = !head_takeover && driving && !inference_failed && bringup == Bringup::Ready;
         let measured_head = fresh.as_ref().map(|sensors| [sensors.positions[6], sensors.positions[7]])
             .filter(|positions| positions.iter().all(|position| position.is_finite()));
@@ -8838,9 +8870,9 @@ async fn control_loop<T: RobotIo>(
         let jaw = if !jaw_available {
             mouth_close_until = None;
             None
-        } else if snapshot.mouth >= duck_ipc_proto::mouth_gesture::PRESSURE_START {
+        } else if manual_mouth > 0.0 {
             mouth_close_until = Some(tick_start + Duration::from_millis(450));
-            Some(snapshot.mouth)
+            Some(manual_mouth)
         } else if mouth_close_until.is_some_and(|deadline| tick_start < deadline) {
             Some(0.0)
         } else {
@@ -9039,10 +9071,13 @@ async fn control_loop<T: RobotIo>(
                 controller.anchor_head_targets(head);
             }
         }
-        if write_ok && !limits.contains(&duck_control::safety::Limit::NotFinite)
-            && !inference_failed && driving && policy_label.as_ref() == "sit"
-            && coordinated_tracker.arrival_action_running()
-        {
+        let sit_written = wrote_targets && write_ok && !limits.contains(&duck_control::safety::Limit::NotFinite)
+            && !inference_failed && driving && policy_label.as_ref() == "sit";
+        if let Some(controller) = controller.as_mut() {
+            let seated_sample = fresh.as_ref().filter(|_| sit_written && safety.imu_ready() && !safety.fallen());
+            controller.observe_seat(seated_sample, period);
+        }
+        if sit_written && coordinated_tracker.arrival_action_running() {
             coordinated_unwritten_sit = false;
         }
         if write_ok && !limits.contains(&duck_control::safety::Limit::NotFinite)
@@ -10220,7 +10255,7 @@ async fn handle_session(
         if transition_blocked && call.as_ref().is_ok_and(|call| {
             (is_motion_intent(call) && !matches!(call, proto::Call::RobotStop
                 | proto::Call::RobotShutdown | proto::Call::RobotSound(_) | proto::Call::RobotSoundClip(_)))
-                || matches!(call, proto::Call::RobotLowVoltageRearm | proto::Call::RobotApplyModel(_))
+                || matches!(call, proto::Call::RobotLowVoltageRearm)
                 || matches!(call, proto::Call::RobotHumanControl(params)
                     if matches!(params.action, proto::HumanControlAction::PersonFollowHome
                         | proto::HumanControlAction::CenterHead))
@@ -10237,7 +10272,7 @@ async fn handle_session(
             let blocked = call.as_ref().is_ok_and(|call| {
                 (is_motion_intent(call) && !matches!(call, proto::Call::RobotStop
                     | proto::Call::RobotSound(_) | proto::Call::RobotSoundClip(_)))
-                    || matches!(call, proto::Call::RobotLowVoltageRearm | proto::Call::RobotApplyModel(_))
+                    || matches!(call, proto::Call::RobotLowVoltageRearm)
                     || matches!(call, proto::Call::RobotMaintenance(params)
                         if !matches!(params.action, proto::MaintenanceAction::Status
                             | proto::MaintenanceAction::AcquirePartial | proto::MaintenanceAction::Release
@@ -11696,16 +11731,10 @@ fn cancel_arrival_skill(controller: Option<&mut Controller>, unwritten_sit: &mut
 fn start_arrival_skill(
     controller: &mut Controller,
     name: &str,
-    now: Instant,
-    seat_transition_until: &mut Option<Instant>,
 ) -> Result<(), &'static str> {
     match name {
         "ground_pick" => controller.start_ground_pick(),
-        "sit_toggle" => {
-            controller.sit_toggle()?;
-            *seat_transition_until = Some(now + Duration::from_secs_f64(controller.shutdown_sit_secs()));
-            Ok(())
-        }
+        "sit_toggle" => controller.sit_toggle().map(|_| ()),
         _ => {
             let index = controller.skill_names().iter().position(|skill| skill == name)
                 .ok_or("skill is no longer loaded")?;
@@ -11753,8 +11782,6 @@ fn queue_manual_skill(
 fn start_requested_skill(
     controller: &mut Controller,
     name: &str,
-    now: Instant,
-    seat_transition_until: &mut Option<Instant>,
 ) -> Result<(), &'static str> {
     if controller.skill_recovering() {
         return Err("the robot is recovering after a skill timeout");
@@ -11768,7 +11795,6 @@ fn start_requested_skill(
     }
     if name == "sit_toggle" {
         let direction = controller.sit_toggle()?;
-        *seat_transition_until = Some(now + Duration::from_secs_f64(controller.shutdown_sit_secs()));
         tracing::info!(direction, "sit toggle");
         return Ok(());
     }
@@ -11869,18 +11895,24 @@ fn dispatch(
     match call {
         proto::Call::RobotManagedModels => {
             let active = state.managed_models.active.load();
-            let mut models = state.managed_models.models.load().as_ref().clone();
-            for model in &mut models {
-                model.active = active.as_deref().is_some_and(|id| id.as_str() == model.id);
+            let mut models = Vec::new();
+            let mut empty_slots = Vec::new();
+            for model in state.managed_models.models.load().iter() {
+                if model.path.is_empty() {
+                    empty_slots.push(model.id.clone());
+                } else {
+                    let mut model = model.clone();
+                    model.active = active.as_deref().is_some_and(|id| id.as_str() == model.id);
+                    models.push(model);
+                }
             }
-            proto::Response::ok(Some(id), &proto::ManagedModelsResult { enabled: state.policy_enabled, models })
+            proto::Response::ok(Some(id), &proto::ManagedModelsResult {
+                enabled: state.policy_enabled, models, empty_slots,
+            })
         }
         proto::Call::RobotApplyModel(params) => {
-            let result = if !state.startup_voltage_ready.load(Ordering::Acquire) || state.low_voltage_lock.requires_rearm() {
-                proto::ApplyModelResult { accepted: false, operation_id: None, reason: Some("低电压保护中，请充电后手动启动".into()) }
-            } else if state.human_control.lock().maintenance_phase().is_some() {
-                proto::ApplyModelResult { accepted: false, operation_id: None, reason: Some("舵机维护正在进行".into()) }
-            } else if state.exit_sit.load(Ordering::Acquire) != 0 || state.shutdown.load(Ordering::Acquire) {
+            let result = if state.stopping.load(Ordering::Acquire)
+                || state.exit_sit.load(Ordering::Acquire) != 0 || state.shutdown.load(Ordering::Acquire) {
                 proto::ApplyModelResult { accepted: false, operation_id: None, reason: Some("机器人正在关闭".into()) }
             } else {
                 state.managed_models.submit(params)

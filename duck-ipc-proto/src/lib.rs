@@ -1052,6 +1052,9 @@ pub mod code {
     pub const PERMISSION_DENIED: i32 = 14;
 }
 
+/// Reason in the `data` of a `media.frame` capture timeout error.
+pub const MEDIA_FRAME_TIMEOUT: &str = "media_frame_timeout";
+
 /// Request identifier. `None` on a [`Request`] makes it a notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -3069,6 +3072,8 @@ pub struct ManagedModel {
 pub struct ManagedModelsResult {
     pub enabled: bool,
     pub models: Vec<ManagedModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub empty_slots: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3508,9 +3513,19 @@ pub struct ServoObservation {
     pub register_status: Option<u8>,
     pub moving: Option<bool>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<ServoObservationError>,
     /// Read once per device-status subscription, independently from live feedback.
     pub configuration: Option<ServoConfiguration>,
     pub configuration_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServoObservationError {
+    Timeout,
+    NotConnected,
+    Communication,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

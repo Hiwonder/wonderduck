@@ -123,12 +123,18 @@ def git(repo, *args):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
 
 
-def official_source(remote):
+def official_source(remote, allow_internal=False):
     for name, repository, base in (('github', MAIN_URL, DEFAULT_BASE),
                                    ('gitee', GITEE_MAIN_URL, GITEE_BASE)):
         addresses = {repository, repository[:-4]} if repository.endswith('.git') else {repository}
         if remote in addresses:
             return name, base
+    if allow_internal and remote == os.environ.get('WONDERDUCK_INTERNAL_RELEASE_REPO'):
+        url = urlsplit(remote)
+        if (url.scheme in ('http', 'https') and url.hostname and not url.username
+                and not url.password and not url.query and not url.fragment
+                and url.path.endswith('/wonderduck.git')):
+            return 'internal', remote[:-4] + '/releases/download'
     raise ValueError('WonderDuck 仓库地址无效')
 
 
@@ -141,7 +147,7 @@ def release_download_base(repo, override=None):
 def require_release_branch(repo, revision, branch):
     if branch not in ('main', 'develop'):
         raise ValueError('发布分支无效')
-    official_source(git(repo, 'remote', 'get-url', 'origin'))
+    official_source(git(repo, 'remote', 'get-url', 'origin'), allow_internal=branch == 'develop')
     try:
         git(repo, 'fetch', '--no-tags', '--no-recurse-submodules', '--append', 'origin',
             '+refs/heads/{0}:refs/remotes/origin/{0}'.format(branch))

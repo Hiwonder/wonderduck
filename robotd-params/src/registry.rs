@@ -180,6 +180,11 @@ pub const REGISTRY: &[Entry] = &[
         "Walking policy; unset = this robot's own",
     ),
     entry(
+        "policy.velstand",
+        Kind::OptionalPath,
+        "Optional combined walk, stand and recovery policy",
+    ),
+    entry(
         "policy.stand",
         Kind::OptionalPath,
         "Standing policy; unset = this robot's own",

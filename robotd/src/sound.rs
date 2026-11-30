@@ -28,6 +28,8 @@
 //! bounded, because a wedged PCM must not be able to hold up the power-off.
 
 mod clip;
+#[cfg(target_os = "linux")]
+pub(crate) mod unoq;
 
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -46,6 +48,7 @@ use clip::{Clip, block_sigpipe};
 const BLOCKING_PLAY_MAX: Duration = Duration::from_millis(1500);
 const MOUTH_CLIP_COUNT: usize = 16;
 const MOUTH_SOUND_DIR: &str = "target/prompt-sounds";
+const MOUTH_PCM_ARGS: [&str; 2] = ["--buffer-time=40000", "--period-time=10000"];
 
 pub(crate) fn mouth_sound_setting(path: &Path) -> Option<bool> {
     match std::fs::read(path) {
@@ -397,10 +400,17 @@ impl Sound {
         }
         let wav = Path::new(MOUTH_SOUND_DIR).join(format!("duck{index}.wav"));
         // Explicit ALSA buffering bypasses the board player's announcement pre-roll.
-        let child = self
-            .player_command()
-            .args(["-q", "-D", &self.device, "--buffer-time=120000"])
-            .arg(&wav)
+        let mut player = self.player_command();
+        player.args(["-q", "-D", &self.device]).args(MOUTH_PCM_ARGS).arg(&wav);
+        #[cfg(target_os = "linux")]
+        if self.player.file_name().is_some_and(|name| name == "audio-output.py")
+            && unoq::speaker_device(&self.device)
+            && let Ok(executable) = std::env::current_exe()
+        {
+            player = Command::new(executable);
+            player.process_group(0).arg(unoq::PLAYER_FLAG).arg(&self.device).arg(&wav);
+        }
+        let child = player
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
