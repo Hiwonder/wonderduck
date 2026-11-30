@@ -1,0 +1,143 @@
+//! Play an UNO Q mouth clip in its own process so ALSA never blocks robotd's loop.
+
+use std::ffi::OsString;
+use std::fs::File;
+use std::io::{self, Write};
+use std::os::fd::AsRawFd;
+use std::path::Path;
+use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use gpiocdev::{Request, line::Value};
+
+pub(crate) const PLAYER_FLAG: &str = "--play-unoq-mouth";
+const LOCK: &str = "/run/lock/audio-output.lock";
+const CARD: &str = "ArduinoImolaHPH";
+const ROUTE: [(&str, &str); 6] = [
+    ("RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia2", "1"),
+    ("RX_MACRO RX0 MUX", "1"),
+    ("RX INT0_1 MIX1 INP0", "RX0"),
+    ("RX INT0 DEM MUX", "1"),
+    ("LO_RDAC Switch", "1"),
+    ("HPHL Switch", "1"),
+];
+static STOP: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn speaker_device(device: &str) -> bool {
+    matches!(device, "plughw:ArduinoImolaHPH,1" | "hw:ArduinoImolaHPH,1")
+}
+
+extern "C" fn stop(_: libc::c_int) {
+    STOP.store(true, Ordering::Relaxed);
+}
+
+pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> ExitCode {
+    let (Some(device), Some(wav), None) = (args.next(), args.next(), args.next()) else {
+        return ExitCode::from(2);
+    };
+    let Some(device) = device.to_str().filter(|device| speaker_device(device)) else {
+        return ExitCode::from(2);
+    };
+    // The parent terminates the playback group. Keep this process alive long
+    // enough to drive the amplifier enable low before the lock is released.
+    unsafe { libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t) };
+    match play(device, Path::new(&wav)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.kind() == io::ErrorKind::WouldBlock => ExitCode::from(75),
+        Err(error) => {
+            eprintln!("UNO Q mouth audio: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn play(device: &str, wav: &Path) -> io::Result<()> {
+    // Share the same flock as the prompt and recording services.
+    let lock = match File::open(LOCK) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match File::options().write(true).create_new(true).open(LOCK) {
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => File::open(LOCK),
+                result => result,
+            }
+        }
+        result => result,
+    }?;
+    let deadline = Instant::now() + Duration::from_millis(120);
+    loop {
+        if STOP.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            break;
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::WouldBlock || Instant::now() >= deadline {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut mixer = Command::new("amixer")
+        .args(["-c", CARD, "--stdin"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut input = mixer.stdin.take().expect("piped amixer stdin");
+    let result = ROUTE
+        .iter()
+        .try_for_each(|(name, value)| writeln!(input, "cset name='{name}' {value}"));
+    drop(input);
+    let output = mixer.wait_with_output()?;
+    if STOP.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    result?;
+    let response = String::from_utf8_lossy(&output.stdout);
+    if !output.status.success()
+        || ROUTE
+            .iter()
+            .any(|(name, _)| !response.contains(&format!("name='{name}'")))
+    {
+        return Err(io::Error::other("cannot configure the speaker route"));
+    }
+    let amplifier = Request::builder()
+        .on_chip("/dev/gpiochip1")
+        .with_line(82)
+        .with_consumer("speaker-enable")
+        .as_output(Value::Active)
+        .request()
+        .map_err(io::Error::other)?;
+    let result = play_pcm(device, wav);
+    let disabled = amplifier
+        .set_lone_value(Value::Inactive)
+        .map_err(io::Error::other);
+    result.and(disabled)
+}
+
+fn play_pcm(device: &str, wav: &Path) -> io::Result<()> {
+    if STOP.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let mut player = Command::new("aplay")
+        .args(["-q", "-D", device])
+        .args(super::MOUTH_PCM_ARGS)
+        .arg(wav)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()?;
+    loop {
+        if STOP.load(Ordering::Relaxed) {
+            let _ = player.kill();
+            player.wait()?;
+            return Ok(());
+        }
+        if let Some(status) = player.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!("aplay exited with {status}")))
+            };
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

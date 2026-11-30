@@ -60,7 +60,9 @@ impl Shared {
         if self.uncertain.load(Ordering::Acquire) {
             return refuse("上次模型更新状态未知，请重启服务后再操作".into());
         }
-        if !Path::new(&params.path).is_absolute() {
+        let clear_velstand = params.id == "velstand"
+            && params.path == "none" && params.candidate_sha256.is_empty();
+        if !clear_velstand && !Path::new(&params.path).is_absolute() {
             return refuse("模型路径必须是绝对路径".into());
         }
         match self.models.load().iter().find(|model| model.id == params.id) {
@@ -180,6 +182,9 @@ pub fn commit(staged: &Path, final_path: &Path) -> Result<(), CommitError> {
 }
 
 pub fn commit_checked(staged: &Path, final_path: &Path, candidate: &Path, expected: &str) -> Result<(), CommitError> {
+    if crate::params::is_none_sentinel(candidate) {
+        return commit(staged, final_path);
+    }
     use sha2::{Digest, Sha256};
     let bytes = std::fs::read(candidate)
         .map_err(|error| CommitError::NotApplied(format!("{}: {error}", candidate.display())))?;
@@ -193,8 +198,13 @@ pub fn commit_checked(staged: &Path, final_path: &Path, candidate: &Path, expect
 pub fn apply_paths(policy: &mut crate::params::PolicyParams, paths: &Paths) {
     for (id, entry) in paths {
         if let Some(slot) = crate::params::Slot::parse(id) {
-            let enabled = policy.resolved().slot(slot).is_some();
-            if enabled { policy.set_slot(slot, Some(entry.path.clone())); }
+            let resolved = policy.resolved();
+            if slot == crate::params::Slot::Velstand && resolved.velstand_available {
+                let path = (!crate::params::is_none_sentinel(&entry.path)).then(|| entry.path.clone());
+                policy.set_slot(slot, path);
+            } else if resolved.slot(slot).is_some() {
+                policy.set_slot(slot, Some(entry.path.clone()));
+            }
         } else if let Some(skill) = policy.skills.iter_mut().find(|skill| skill.name == *id) {
             skill.path = Some(entry.path.clone());
         } else if let Some(mut skill) = policy.resolved_skills().into_iter().find(|skill| skill.name == *id) {
@@ -207,6 +217,8 @@ pub fn apply_paths(policy: &mut crate::params::PolicyParams, paths: &Paths) {
 pub fn verify_loaded(models: &[proto::ManagedModel], paths: &Paths) -> Result<(), String> {
     for model in models {
         if let Some(entry) = paths.get(&model.id)
+            && !(model.id == "velstand" && model.path.is_empty()
+                && crate::params::is_none_sentinel(&entry.path) && entry.sha256.is_empty())
             && (model.path != entry.path.display().to_string() || model.sha256 != entry.sha256)
         {
             return Err(format!("{} 内容与已保存的模型摘要不一致", model.id));

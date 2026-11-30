@@ -204,6 +204,7 @@ impl Model {
         let float = |f: f64| Some(f.to_string());
         match key {
             "policy.walk" => path(policy.walk),
+            "policy.velstand" => path(policy.velstand),
             "policy.stand" => path(policy.stand),
             "policy.sitstand" => path(policy.sitstand),
             "policy.ground_pick" => path(policy.ground_pick),

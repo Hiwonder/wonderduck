@@ -210,6 +210,7 @@ fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Net {
     Walk,
+    Velstand,
     Stand,
     /// Commanded sit↔stand: the twist `vx` slot carries a posture flag, 1 = sit, 0 = stand.
     SitStand,
@@ -229,6 +230,7 @@ pub enum Net {
 #[derive(Debug, Clone, Default)]
 pub struct PolicyPaths {
     pub walk: Option<PathBuf>,
+    pub velstand: Option<PathBuf>,
     pub stand: Option<PathBuf>,
     pub sitstand: Option<PathBuf>,
     pub ground_pick: Option<PathBuf>,
@@ -245,6 +247,7 @@ pub struct PolicyPaths {
 /// "unhealthy, roll it back", not a robot that silently lost its kick.
 pub struct Policy {
     walk: Option<Network>,
+    velstand: Option<Network>,
     stand: Option<Network>,
     sitstand: Option<Network>,
     ground_pick: Option<Network>,
@@ -333,6 +336,7 @@ impl Policy {
     pub fn network_identity(&self, net: Net) -> Option<(&Path, [u8; 32])> {
         let network = match net {
             Net::Walk => self.walk.as_ref(),
+            Net::Velstand => self.velstand.as_ref(),
             Net::Stand => self.stand.as_ref(),
             Net::SitStand => self.sitstand.as_ref(),
             Net::GroundPick => self.ground_pick.as_ref(),
@@ -348,6 +352,7 @@ impl Policy {
         let networks = self
             .walk
             .iter()
+            .chain(self.velstand.iter())
             .chain(self.stand.iter())
             .chain(self.sitstand.iter())
             .chain(self.ground_pick.iter())
@@ -435,6 +440,7 @@ impl Policy {
 
             Ok(Self {
                 walk: open_opt(&paths.walk, &zero, candidate)?,
+                velstand: open_opt(&paths.velstand, &zero, candidate)?,
                 stand: open_opt(&paths.stand, &zero, candidate)?,
                 sitstand: open_opt(&paths.sitstand, &zero, candidate)?,
                 ground_pick: open_opt(&paths.ground_pick, &zero, candidate)?,
@@ -467,7 +473,11 @@ impl Policy {
     }
 
     pub fn has_walking(&self) -> bool {
-        self.walk.is_some()
+        self.walk.is_some() || self.has_velstand()
+    }
+
+    pub fn has_velstand(&self) -> bool {
+        self.velstand.is_some()
     }
 
     pub fn has_standing(&self) -> bool {
@@ -535,6 +545,10 @@ impl Policy {
                 .walk
                 .as_mut()
                 .ok_or_else(|| PolicyError::Inference("walking policy is not loaded".to_owned()))?,
+            Net::Velstand => self
+                .velstand
+                .as_mut()
+                .ok_or_else(|| PolicyError::Inference("velstand policy is not loaded".to_owned()))?,
             Net::Stand => self.stand.as_mut().unwrap(),
             Net::SitStand => self.sitstand.as_mut().unwrap(),
             Net::GroundPick => self.ground_pick.as_mut().unwrap(),
@@ -564,6 +578,7 @@ impl Policy {
         };
         let target = match net {
             Net::Walk => self.walk.as_mut(),
+            Net::Velstand => self.velstand.as_mut(),
             Net::Stand => self.stand.as_mut(),
             Net::SitStand => self.sitstand.as_mut(),
             Net::GroundPick => self.ground_pick.as_mut(),
@@ -571,6 +586,7 @@ impl Policy {
         };
         let source = match net {
             Net::Walk => from.walk.as_ref(),
+            Net::Velstand => from.velstand.as_ref(),
             Net::Stand => from.stand.as_ref(),
             Net::SitStand => from.sitstand.as_ref(),
             Net::GroundPick => from.ground_pick.as_ref(),
@@ -602,6 +618,7 @@ impl Policy {
         for network in self
             .walk
             .iter_mut()
+            .chain(self.velstand.iter_mut())
             .chain(self.stand.iter_mut())
             .chain(self.sitstand.iter_mut())
             .chain(self.ground_pick.iter_mut())

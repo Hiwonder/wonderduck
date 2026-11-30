@@ -1,6 +1,7 @@
 import fcntl
+import hashlib
 import importlib.util
-from contextlib import nullcontext, redirect_stderr, redirect_stdout
+from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -31,6 +32,8 @@ class SoftwareUpdateTests(unittest.TestCase):
                             (self.root / 'extensions/wonderduck_studio', '2' * 40, '', 'origin')],
                            '', [self.binary])
         self.runtime = SimpleNamespace(OBJECT_MODEL='models/object', ROBOT_LOCK=self.root / 'robot.lock',
+                                       MARKER='.runtime-release.json',
+                                       digest_file=lambda p: hashlib.sha256(p.read_bytes()).hexdigest(),
                                        ensure_robot_lock=Mock(), check_processes=Mock(),
                                        exclusive_lock=lambda _: nullcontext(),
                                        pending=lambda _: [])
@@ -40,6 +43,111 @@ class SoftwareUpdateTests(unittest.TestCase):
 
     def boot(self):
         return UPDATE.recover_at_start()
+
+    def software_backup(self):
+        marker = self.root / self.runtime.MARKER
+        marker.write_bytes(b'installed release')
+        record = UPDATE.checkpoint_record(self.stage, '0.1.5', self.checkpoint, 'update', 'starting', 'zh')
+        record['archive_sha256'] = self.runtime.digest_file(self.stage / 'previous.tar')
+        record['installed_marker_sha256'] = self.runtime.digest_file(marker)
+        UPDATE.write_backup(record)
+        return self.stage.name
+
+    def mock_install(self, stack):
+        for name in ('check_worktrees', 'prepare_recovery_helper', 'ensure_recovery_hook', 'install_command'):
+            stack.enter_context(patch.object(UPDATE, name))
+        stack.enter_context(patch.object(UPDATE, 'command', return_value=SimpleNamespace(stdout=b'source')))
+        stack.enter_context(patch.object(UPDATE, 'installation_lease', return_value=nullcontext()))
+        stack.enter_context(patch.object(UPDATE, 'checkpoint_paths', return_value=[self.binary]))
+
+        def create_checkpoint(runtime, archive):
+            archive.write_bytes(b'current software')
+            return self.checkpoint
+
+        stack.enter_context(patch.object(UPDATE, 'create_checkpoint', side_effect=create_checkpoint))
+
+    def test_successful_update_retains_only_the_latest_backup(self):
+        self.software_backup()
+        with ExitStack() as stack:
+            self.mock_install(stack)
+            stack.enter_context(patch.object(UPDATE, 'previous_version', return_value='0.1.6'))
+            stack.enter_context(patch.object(UPDATE, 'wait_robot_ready'))
+            stack.enter_context(patch.object(UPDATE, 'git_setting', side_effect=['3' * 40, '4' * 40]))
+
+            def prepare(runtime, source, version, stage, report, text, digest):
+                (stage / ('v' + version)).mkdir()
+                return {'source_revision': '3' * 40, 'studio_revision': '4' * 40}
+
+            stack.enter_context(patch.object(UPDATE, 'prepare_release', side_effect=prepare))
+            result = UPDATE.install_release(self.runtime, UPDATE.SOURCES['1'], '0.1.7',
+                                            UPDATE.TEXT['en'], 'main', True)
+        self.assertEqual(result, 0)
+        saved = UPDATE.read_backup()
+        self.assertEqual(saved['version'], '0.1.6')
+        stage = self.root / saved['stage']
+        self.assertEqual(list(stage.iterdir()), [stage / 'previous.tar'])
+        self.assertEqual((stage / 'previous.tar').read_bytes(), b'current software')
+        self.assertFalse(self.stage.exists())
+        self.assertFalse((self.root / UPDATE.RECOVERY_FILE).exists())
+
+    def test_manual_rollback_uses_the_archive_and_consumes_it_after_success(self):
+        backup_id = self.software_backup()
+        with ExitStack() as stack:
+            self.mock_install(stack)
+            backup = UPDATE.rollback_backup(self.runtime, backup_id)
+            stack.enter_context(patch.object(UPDATE, 'wait_robot_ready'))
+            restore = stack.enter_context(patch.object(UPDATE, 'restore_checkpoint'))
+            download = stack.enter_context(patch.object(UPDATE, 'prepare_release'))
+            result = UPDATE.install_release(self.runtime, None, '0.1.5', UPDATE.TEXT['en'],
+                                            'main', True, backup=backup)
+        self.assertEqual(result, 0)
+        restore.assert_called_once_with(self.runtime, backup[2], backup[3], True)
+        download.assert_not_called()
+        self.assertIsNone(UPDATE.read_backup())
+        self.assertFalse(list(self.root.glob('.software-update-*/previous.tar')))
+
+    def test_failed_manual_rollback_restores_current_software_and_keeps_backup(self):
+        backup_id = self.software_backup()
+        with ExitStack() as stack:
+            self.mock_install(stack)
+            backup = UPDATE.rollback_backup(self.runtime, backup_id)
+            stack.enter_context(patch.object(UPDATE, 'wait_robot_ready', side_effect=[ValueError('unhealthy'), None]))
+            restore = stack.enter_context(patch.object(UPDATE, 'restore_checkpoint'))
+            result = UPDATE.install_release(self.runtime, None, '0.1.5', UPDATE.TEXT['en'],
+                                            'main', True, backup=backup)
+        self.assertEqual(result, 1)
+        self.assertEqual(restore.call_args_list[0].args[1], backup[2])
+        self.assertNotEqual(restore.call_args_list[1].args[1], backup[2])
+        self.assertEqual(UPDATE.read_backup()['stage'], backup_id)
+        self.assertTrue(backup[2].is_file())
+        status = json.loads((self.root / UPDATE.STATUS_FILE).read_text())
+        self.assertEqual((status['phase'], status['rollback']), ('failed', 'done'))
+
+    def test_rollback_rejects_wrong_snapshot_or_changed_archive(self):
+        backup_id = self.software_backup()
+        with patch.object(UPDATE, 'checkpoint_paths', return_value=[self.binary]):
+            with self.assertRaisesRegex(ValueError, '备份已变化'):
+                UPDATE.rollback_backup(self.runtime, '.software-update-other')
+            (self.stage / 'previous.tar').write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, '备份校验失败'):
+                UPDATE.rollback_backup(self.runtime, backup_id)
+
+    def test_interrupted_backup_publication_restores_the_previous_backup(self):
+        self.software_backup()
+        previous_backup = UPDATE.read_backup()
+        stage = self.root / '.software-update-next'
+        stage.mkdir()
+        (stage / 'previous.tar').touch()
+        UPDATE.record_recovery(stage, '0.1.6', self.checkpoint, 'update', phase='starting',
+                               previous_backup=previous_backup)
+        UPDATE.write_backup({**previous_backup, 'stage': stage.name})
+        with patch.object(UPDATE, 'load_installer', return_value=self.runtime), \
+                patch.object(UPDATE, 'checkpoint_paths', return_value=[self.binary]), \
+                patch.object(UPDATE, 'restore_checkpoint'):
+            self.boot()
+        self.assertEqual(UPDATE.read_backup(), previous_backup)
+        self.assertTrue(self.stage.is_dir())
+        self.assertFalse(stage.exists())
 
     def test_boot_restores_interrupted_install_and_clears_journal(self):
         UPDATE.record_recovery(self.stage, '0.1.6', self.checkpoint, 'update', phase='applying')

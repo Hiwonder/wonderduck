@@ -44,6 +44,11 @@ use crate::precision_motion::PrecisionMotion;
 
 /// Joint indices the head low-pass covers: neck_pitch, head_pitch, head_yaw, head_roll.
 const HEAD_JOINTS: std::ops::Range<usize> = 5..9;
+const SEATED_KNEE_FLEXION: f64 = 1.0;
+const SEATED_LEG_SPEED: f64 = 0.35;
+const SEATED_GYRO_SPEED: f64 = 0.3;
+const SEATED_GRAVITY_Z: f64 = -0.85;
+const SEATED_STABILITY: Duration = Duration::from_millis(300);
 
 /// How recently a request must have arrived, at the end of a chaining skill's window, for
 /// another to start. The prototype chains roulade on "X still held at the window boundary";
@@ -165,6 +170,10 @@ impl Default for PolicyTrace {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Sit {
     Up,
+    /// The sit command is active and the measured seat has yet to settle.
+    SittingDown { stable_for: Duration },
+    /// The policy was disabled before the seated pose was confirmed.
+    PausedDescent,
     /// The sitstand network holds the seat (posture flag 1).
     Sitting,
     /// Warm the sitstand network in the seat before an automatic rise.
@@ -222,6 +231,7 @@ enum SkillPhase {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Driving {
     Walk,
+    Velstand,
     Stand,
     /// The sitstand network, in motion: rising, or the tick the flag flipped.
     SitStand,
@@ -234,10 +244,17 @@ pub enum Driving {
     Skill(String),
 }
 
+impl Driving {
+    pub fn is_walking(&self) -> bool {
+        matches!(self, Self::Walk | Self::Velstand)
+    }
+}
+
 impl std::fmt::Display for Driving {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Driving::Walk => f.write_str("walk"),
+            Driving::Velstand => f.write_str("velstand"),
             Driving::Stand => f.write_str("stand"),
             Driving::SitStand => f.write_str("sitstand"),
             Driving::Seated => f.write_str("seated"),
@@ -297,11 +314,17 @@ impl Controller {
             }
         };
         add("walk", Net::Walk);
+        add("velstand", Net::Velstand);
         add("stand", Net::Stand);
         add("sitstand", Net::SitStand);
         add("ground_pick", Net::GroundPick);
         for (index, skill) in cfg.skills.iter().enumerate() {
             add(&skill.name, Net::Skill(index));
+        }
+        if cfg.velstand_available && !self.policy.has_velstand() {
+            models.push(duck_ipc_proto::ManagedModel {
+                id: "velstand".into(), path: String::new(), sha256: String::new(), active: false,
+            });
         }
         models
     }
@@ -350,7 +373,11 @@ impl Controller {
     /// When automatic stand selection is enabled, settle after it actually takes over.
     /// Walk-only and roller bundles must remain usable without automatic stand selection.
     pub fn target_correction_policy_ready(&self) -> bool {
-        !self.policy.will_stand(0.0) || self.last_net == Some(Net::Stand)
+        if self.policy.has_velstand() {
+            self.last_net == Some(Net::Velstand)
+        } else {
+            !self.policy.will_stand(0.0) || self.last_net == Some(Net::Stand)
+        }
     }
 
     /// Install the preloaded policy without loading files in the control loop. On failure
@@ -438,8 +465,9 @@ impl Controller {
     pub fn driving(&self) -> Option<Driving> {
         Some(match self.last_net? {
             Net::Walk => Driving::Walk,
+            Net::Velstand => Driving::Velstand,
             Net::Stand => Driving::Stand,
-            Net::SitStand if self.is_sitting() => Driving::Seated,
+            Net::SitStand if self.is_seated() => Driving::Seated,
             Net::SitStand => Driving::SitStand,
             Net::GroundPick => Driving::GroundPick,
             Net::Skill(index) => Driving::Skill(
@@ -514,6 +542,7 @@ impl Controller {
     pub fn stop_moves(&mut self) {
         self.reset();
         self.sit = match self.sit {
+            Sit::SittingDown { .. } => Sit::PausedDescent,
             Sit::Settling { .. } => Sit::Sitting,
             Sit::Rising { .. } | Sit::AutoRising { .. } => Sit::Up,
             other => other,
@@ -537,7 +566,9 @@ impl Controller {
     }
 
     pub fn cancel_unwritten_sit(&mut self) {
-        if self.sit == Sit::Sitting { self.sit = Sit::Up; }
+        if matches!(self.sit, Sit::SittingDown { .. }) {
+            self.sit = Sit::Up;
+        }
     }
 
     pub fn has_sitstand(&self) -> bool {
@@ -555,7 +586,38 @@ impl Controller {
     }
 
     pub fn is_sitting(&self) -> bool {
-        matches!(self.sit, Sit::Sitting | Sit::Settling { .. })
+        matches!(self.sit, Sit::SittingDown { .. } | Sit::PausedDescent | Sit::Sitting | Sit::Settling { .. })
+    }
+
+    pub fn is_seated(&self) -> bool {
+        self.sit == Sit::Sitting
+    }
+
+    pub fn seat_transition_active(&self) -> bool {
+        matches!(self.sit, Sit::SittingDown { .. } | Sit::Settling { .. } | Sit::Rising { .. } | Sit::AutoRising { .. })
+    }
+
+    pub fn observe_seat(&mut self, sensors: Option<&duck_control::Sensors>, period: Duration) {
+        let Sit::SittingDown { stable_for } = &mut self.sit else { return; };
+        // Both knees must reach the seated range. A still upright or toppled robot
+        // can have the same low joint speeds as a robot holding its seat.
+        let stable = sensors.is_some_and(|sample| {
+            let [left_knee, right_knee] = [sample.positions[3], sample.positions[13]];
+            left_knee.is_finite() && left_knee >= SEATED_KNEE_FLEXION
+                && right_knee.is_finite() && right_knee <= -SEATED_KNEE_FLEXION
+                && sample.imu.gravity[2].is_finite() && sample.imu.gravity[2] <= SEATED_GRAVITY_Z
+                && sample.imu.gyro.iter().all(|speed| speed.abs() < SEATED_GYRO_SPEED)
+                && sample.velocities[..5].iter().chain(&sample.velocities[10..])
+                    .all(|speed| speed.abs() < SEATED_LEG_SPEED)
+        });
+        if !stable {
+            *stable_for = Duration::ZERO;
+            return;
+        }
+        *stable_for += period;
+        if *stable_for >= SEATED_STABILITY {
+            self.sit = Sit::Sitting;
+        }
     }
 
     /// Whether the unmodified command would select the walking network.
@@ -565,7 +627,8 @@ impl Controller {
             && self.sit == Sit::Up
             && self.ground_pick.is_none()
             && self.active.is_none()
-            && (self.force_walk || !self.policy.will_stand(command.twist_magnitude()))
+            && (self.policy.has_velstand() || self.force_walk
+                || !self.policy.will_stand(command.twist_magnitude()))
     }
 
     /// A scripted move is mid-flight. Sitting itself is not busy — a seated robot is
@@ -575,13 +638,13 @@ impl Controller {
             || self.ground_pick.is_some()
             || (self.active.is_some()
                 && !self.roll_phase.is_some_and(|phase| phase.completed && !phase.holds_inverted()))
-            || matches!(self.sit, Sit::Settling { .. } | Sit::Rising { .. } | Sit::AutoRising { .. })
+            || self.seat_transition_active()
     }
 
     /// A scripted policy may continue holding its final phase after `busy()` clears.
     pub fn scripted_active(&self) -> bool {
         self.ground_pick.is_some() || self.active.is_some()
-            || matches!(self.sit, Sit::Settling { .. } | Sit::Rising { .. } | Sit::AutoRising { .. })
+            || self.seat_transition_active()
     }
 
     pub fn active_skill_name(&self) -> Option<&str> {
@@ -590,7 +653,11 @@ impl Controller {
         {
             return self.skills.skills.get(skill.index).map(|definition| definition.name.as_str());
         }
-        self.ground_pick.map(|_| "ground_pick")
+        if self.ground_pick.is_some() {
+            Some("ground_pick")
+        } else {
+            self.seat_transition_active().then_some("sit_toggle")
+        }
     }
 
     pub fn skill_timed_out(&self, now: Instant) -> bool {
@@ -640,8 +707,8 @@ impl Controller {
         if self.active.is_some_and(|active| active.completion_deadline.is_some()) {
             return Err("a scripted move is already running");
         }
-        if matches!(self.sit, Sit::Settling { .. } | Sit::AutoRising { .. }) {
-            return Err("automatic seated recovery is running");
+        if self.seat_transition_active() {
+            return Err("a sit or stand transition is running");
         }
         if !self.policy.has_ground_pick() {
             return Err("no ground-pick policy loaded");
@@ -681,8 +748,8 @@ impl Controller {
         if self.skill_recovering() {
             return Err("recovering after a skill timed out");
         }
-        if matches!(self.sit, Sit::Settling { .. } | Sit::AutoRising { .. }) {
-            return Err("automatic seated recovery is running");
+        if self.seat_transition_active() {
+            return Err("a sit or stand transition is running");
         }
         let Some(def) = self.skills.skills.get(index) else {
             return Err("no such skill on this robot");
@@ -782,7 +849,7 @@ impl Controller {
                     return Err("no sitstand policy loaded");
                 }
                 self.cancel_precision();
-                self.sit = Sit::Sitting;
+                self.sit = Sit::SittingDown { stable_for: Duration::ZERO };
                 Ok("sit")
             }
             Sit::Sitting => {
@@ -792,6 +859,7 @@ impl Controller {
                 };
                 Ok("stand")
             }
+            Sit::SittingDown { .. } | Sit::PausedDescent => Err("the robot is still sitting down"),
             Sit::Settling { .. } => Err("still settling in the seat"),
             Sit::Rising { .. } | Sit::AutoRising { .. } => Err("already standing up"),
         }
@@ -873,6 +941,9 @@ impl Controller {
         mut trace: Option<&mut PolicyTrace>,
         now: Instant,
     ) -> Result<Step, PolicyError> {
+        if self.sit == Sit::PausedDescent {
+            self.sit = Sit::SittingDown { stable_for: Duration::ZERO };
+        }
         let neutral = Command::default();
         let (command, selection_twist, body_active) = if self.skill_recovering() {
             (&neutral, [0.0; 3], false)
@@ -997,7 +1068,7 @@ impl Controller {
             match self.sit {
                 // The posture flag rides the twist vx slot: 1 = sit, 0 = stand. Head and
                 // body slots stay live — the prototype keeps them in the buffer too.
-                Sit::Sitting | Sit::Settling { .. } => {
+                Sit::SittingDown { .. } | Sit::PausedDescent | Sit::Sitting | Sit::Settling { .. } => {
                     c.twist = [1.0, 0.0, 0.0];
                     (Net::SitStand, c, "sit".into())
                 }
@@ -1017,6 +1088,7 @@ impl Controller {
                         || (self.policy.will_stand(selection.twist_magnitude()) && !self.force_walk)
                         || (body_active && self.policy.has_standing());
                     let Some(net) = idle_net(
+                        self.policy.has_velstand(),
                         self.policy.has_walking(),
                         self.policy.has_standing(),
                         self.policy.has_sitstand(),
@@ -1036,6 +1108,7 @@ impl Controller {
                     };
                     let label = match net {
                         Net::Walk => "walk",
+                        Net::Velstand => "velstand",
                         Net::Stand | Net::SitStand => "stand",
                         _ => unreachable!("idle policy selection only returns a base network"),
                     };
@@ -1283,12 +1356,15 @@ fn check_precision_home(
 /// holding up. The caller holds the home pose then. Asking for `Net::Walk` in that set is
 /// what produced "inference failed: walking policy is not loaded" on every tick.
 fn idle_net(
+    has_velstand: bool,
     has_walking: bool,
     has_standing: bool,
     has_sitstand: bool,
     standing: bool,
 ) -> Option<Net> {
-    if !has_walking && !has_standing && has_sitstand {
+    if has_velstand {
+        Some(Net::Velstand)
+    } else if !has_walking && !has_standing && has_sitstand {
         Some(Net::SitStand)
     } else if standing {
         has_standing
@@ -1313,6 +1389,7 @@ mod skill_tests {
         let base = fixtures.join("feedforward.onnx");
         let policy = Policy::load(&PolicyPaths {
             walk: Some(base.clone()),
+            velstand: None,
             stand: Some(base.clone()),
             sitstand: Some(base.clone()),
             ground_pick: Some(base.clone()),
@@ -1326,6 +1403,48 @@ mod skill_tests {
             ..Default::default()
         };
         Controller::new(policy, Tuning::default(), skills, [0.0; NUM_JOINTS], [0.0; NUM_JOINTS])
+    }
+
+    #[test]
+    #[ignore = "requires ONNX Runtime >= 1.23"]
+    fn sit_toggle_waits_for_fresh_stable_seated_feedback() {
+        let mut controller = controller();
+        assert_eq!(controller.sit_toggle(), Ok("sit"));
+        let mut sensors = Sensors::default();
+        for _ in 0..150 {
+            controller.observe_seat(Some(&sensors), PERIOD);
+        }
+        assert_eq!(controller.active_skill_name(), Some("sit_toggle"));
+        assert!(controller.sit_toggle().is_err());
+        sensors.positions[3] = 1.18;
+        sensors.positions[13] = -1.17;
+        sensors.imu.gravity[2] = 0.04;
+        for _ in 0..20 {
+            controller.observe_seat(Some(&sensors), PERIOD);
+        }
+        assert!(!controller.is_seated());
+        sensors.imu.gravity[2] = -1.0;
+        controller.stop_moves();
+        assert!(!controller.busy());
+        assert!(controller.is_sitting());
+        assert!(!controller.is_seated());
+        assert_eq!(
+            controller.step_with_trace(&sensors, &Command::default(), false, PERIOD.as_secs_f64(), 1.0, None)
+                .unwrap().label,
+            "sit"
+        );
+        for _ in 0..14 {
+            controller.observe_seat(Some(&sensors), PERIOD);
+        }
+        controller.observe_seat(None, PERIOD);
+        for _ in 0..14 {
+            controller.observe_seat(Some(&sensors), PERIOD);
+        }
+        assert!(controller.sit_toggle().is_err());
+        controller.observe_seat(Some(&sensors), PERIOD);
+        assert!(controller.is_seated());
+        assert_eq!(controller.active_skill_name(), None);
+        assert_eq!(controller.sit_toggle(), Ok("stand"));
     }
 
     #[test]

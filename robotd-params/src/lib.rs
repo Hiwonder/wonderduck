@@ -903,6 +903,8 @@ pub struct PolicyParams {
     /// normal update ships them; point one elsewhere to try a build without cutting a
     /// release. The literal `"none"` disables a slot outright — the prototype's convention.
     pub walk: Option<PathBuf>,
+    /// Optional combined walk, stand and recovery policy for walking mode.
+    pub velstand: Option<PathBuf>,
     /// Standing policy. Without one the walking policy runs at every velocity.
     pub stand: Option<PathBuf>,
     /// Commanded sit↔stand (posture flag in the twist `vx` slot). Sit toggle, shutdown sit
@@ -1420,6 +1422,7 @@ fn fallback_skill(name: &str) -> Option<SkillDef> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Slot {
     Walk,
+    Velstand,
     Stand,
     SitStand,
     GroundPick,
@@ -1430,8 +1433,9 @@ pub enum Slot {
 
 impl Slot {
     /// Every slot, in the order `[policy]` lists them and the order a report should print them.
-    pub const ALL: [Slot; 7] = [
+    pub const ALL: [Slot; 8] = [
         Slot::Walk,
+        Slot::Velstand,
         Slot::Stand,
         Slot::SitStand,
         Slot::GroundPick,
@@ -1448,6 +1452,7 @@ impl Slot {
     pub fn as_str(self) -> &'static str {
         match self {
             Slot::Walk => "walk",
+            Slot::Velstand => "velstand",
             Slot::Stand => "stand",
             Slot::SitStand => "sitstand",
             Slot::GroundPick => "ground_pick",
@@ -1494,6 +1499,8 @@ pub struct ResolvedPolicy {
     pub mode: Mode,
     /// The walking slot may be explicitly disabled for a posture-only robot.
     pub walk: Option<PathBuf>,
+    pub velstand: Option<PathBuf>,
+    pub velstand_available: bool,
     pub stand: Option<PathBuf>,
     pub sitstand: Option<PathBuf>,
     pub ground_pick: Option<PathBuf>,
@@ -1527,6 +1534,7 @@ impl ResolvedPolicy {
     pub fn slot(&self, slot: Slot) -> Option<&std::path::Path> {
         match slot {
             Slot::Walk => self.walk.as_deref(),
+            Slot::Velstand => self.velstand.as_deref(),
             Slot::Stand => self.stand.as_deref(),
             Slot::SitStand => self.sitstand.as_deref(),
             Slot::GroundPick => self.ground_pick.as_deref(),
@@ -1592,6 +1600,7 @@ impl PolicyParams {
     pub fn slot(&self, slot: Slot) -> &Option<PathBuf> {
         match slot {
             Slot::Walk => &self.walk,
+            Slot::Velstand => &self.velstand,
             Slot::Stand => &self.stand,
             Slot::SitStand => &self.sitstand,
             Slot::GroundPick => &self.ground_pick,
@@ -1606,6 +1615,7 @@ impl PolicyParams {
     pub fn set_slot(&mut self, slot: Slot, path: Option<PathBuf>) {
         let field = match slot {
             Slot::Walk => &mut self.walk,
+            Slot::Velstand => &mut self.velstand,
             Slot::Stand => &mut self.stand,
             Slot::SitStand => &mut self.sitstand,
             Slot::GroundPick => &mut self.ground_pick,
@@ -1684,6 +1694,9 @@ impl PolicyParams {
             // An explicit `walk = "none"` is a supported posture-only configuration. An
             // omitted value still resolves to the mode's walking default.
             walk: path(&self.walk, Some(walk_default)),
+            velstand: (self.mode == Mode::Walk).then(|| path(&self.velstand, None)).flatten(),
+            velstand_available: self.mode == Mode::Walk
+                && !self.velstand.as_deref().is_some_and(is_none_sentinel),
             stand: path(&self.stand, stand),
             sitstand: path(&self.sitstand, sitstand),
             ground_pick: path(&self.ground_pick, ground_pick),
@@ -1791,6 +1804,7 @@ impl Default for PolicyParams {
             enabled: true,
             mode: Mode::Walk,
             walk: None,
+            velstand: None,
             stand: None,
             sitstand: None,
             ground_pick: None,

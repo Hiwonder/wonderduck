@@ -1194,22 +1194,18 @@ fn run_session(
             let feedback = head_feedback.get_or_insert_with(|| {
                 head_feedback::HeadFeedback::start(args.socket.clone())
             });
-            if let Some(position) = feedback.position(now) {
-                let axes = if center_sticks {
-                    [0.0; 2]
-                } else {
-                    let [_, _, x, y] = raw_axes;
-                    head_stick_axes(f64::from(x), f64::from(y), args.deadzone)
-                };
-                head_stick.update(axes, Some(position), now);
-                if let Some(raw_position) = head_stick.raw_position() {
-                    frame.push(proto::Call::RobotHead(proto::HeadParams {
-                        raw_position: Some(raw_position),
-                        ..Default::default()
-                    }));
-                }
+            let axes = if center_sticks {
+                [0.0; 2]
             } else {
-                head_stick = HeadStick::default();
+                let [_, _, x, y] = raw_axes;
+                head_stick_axes(f64::from(x), f64::from(y), args.deadzone)
+            };
+            head_stick.update(axes, feedback.position(now), now);
+            if let Some(raw_position) = head_stick.raw_position() {
+                frame.push(proto::Call::RobotHead(proto::HeadParams {
+                    raw_position: Some(raw_position),
+                    ..Default::default()
+                }));
             }
         } else if head_drive {
             let head = imu_head_pose.unwrap_or(proto::HeadParams {
