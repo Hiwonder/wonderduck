@@ -29,7 +29,7 @@
 
 mod clip;
 #[cfg(target_os = "linux")]
-pub(crate) mod unoq;
+pub(crate) mod board;
 
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -404,11 +404,11 @@ impl Sound {
         player.args(["-q", "-D", &self.device]).args(MOUTH_PCM_ARGS).arg(&wav);
         #[cfg(target_os = "linux")]
         if self.player.file_name().is_some_and(|name| name == "audio-output.py")
-            && unoq::speaker_device(&self.device)
+            && board::speaker_device(&self.device)
             && let Ok(executable) = std::env::current_exe()
         {
             player = Command::new(executable);
-            player.process_group(0).arg(unoq::PLAYER_FLAG).arg(&self.device).arg(&wav);
+            player.process_group(0).arg(board::PLAYER_FLAG).arg(&self.device).arg(&wav);
         }
         let child = player
             .stdin(Stdio::null())

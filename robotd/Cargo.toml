@@ -41,4 +41,4 @@ arc-swap = "1"
 sha2 = "0.11.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gpiocdev = "0.8.0"
+gpiocdev = { version = "0.8.0", features = ["uapi_v1"] }

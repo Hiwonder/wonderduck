@@ -1,4 +1,4 @@
-//! Play an UNO Q mouth clip in its own process so ALSA never blocks robotd's loop.
+//! Play a board's mouth clip in its own process so ALSA never blocks robotd's loop.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 
 use gpiocdev::{Request, line::Value};
 
-pub(crate) const PLAYER_FLAG: &str = "--play-unoq-mouth";
+pub(crate) const PLAYER_FLAG: &str = "--play-board-mouth";
 const LOCK: &str = "/run/lock/audio-output.lock";
-const CARD: &str = "ArduinoImolaHPH";
-const ROUTE: [(&str, &str); 6] = [
+const UNOQ_CARD: &str = "ArduinoImolaHPH";
+const UNOQ_ROUTE: [(&str, &str); 6] = [
     ("RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia2", "1"),
     ("RX_MACRO RX0 MUX", "1"),
     ("RX INT0_1 MIX1 INP0", "RX0"),
@@ -24,8 +24,33 @@ const ROUTE: [(&str, &str); 6] = [
 ];
 static STOP: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone, Copy)]
+enum Speaker {
+    UnoQ,
+    Rk3566,
+}
+
+impl Speaker {
+    fn for_device(device: &str) -> Option<Self> {
+        match device {
+            "plughw:ArduinoImolaHPH,1" | "hw:ArduinoImolaHPH,1" => Some(Self::UnoQ),
+            "plughw:aic3104" | "hw:aic3104" | "plughw:aic3104,0" | "hw:aic3104,0" => {
+                Some(Self::Rk3566)
+            }
+            _ => None,
+        }
+    }
+
+    fn amplifier_line(self) -> u32 {
+        match self {
+            Self::UnoQ => 82,
+            Self::Rk3566 => 9,
+        }
+    }
+}
+
 pub(crate) fn speaker_device(device: &str) -> bool {
-    matches!(device, "plughw:ArduinoImolaHPH,1" | "hw:ArduinoImolaHPH,1")
+    Speaker::for_device(device).is_some()
 }
 
 extern "C" fn stop(_: libc::c_int) {
@@ -36,23 +61,26 @@ pub(crate) fn run(mut args: impl Iterator<Item = OsString>) -> ExitCode {
     let (Some(device), Some(wav), None) = (args.next(), args.next(), args.next()) else {
         return ExitCode::from(2);
     };
-    let Some(device) = device.to_str().filter(|device| speaker_device(device)) else {
+    let Some(device) = device.to_str() else {
+        return ExitCode::from(2);
+    };
+    let Some(speaker) = Speaker::for_device(device) else {
         return ExitCode::from(2);
     };
     // The parent terminates the playback group. Keep this process alive long
     // enough to drive the amplifier enable low before the lock is released.
     unsafe { libc::signal(libc::SIGTERM, stop as *const () as libc::sighandler_t) };
-    match play(device, Path::new(&wav)) {
+    match play(speaker, device, Path::new(&wav)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) if error.kind() == io::ErrorKind::WouldBlock => ExitCode::from(75),
         Err(error) => {
-            eprintln!("UNO Q mouth audio: {error}");
+            eprintln!("mouth audio ({device}): {error}");
             ExitCode::FAILURE
         }
     }
 }
 
-fn play(device: &str, wav: &Path) -> io::Result<()> {
+fn play(speaker: Speaker, device: &str, wav: &Path) -> io::Result<()> {
     // Share the same flock as the prompt and recording services.
     let lock = match File::open(LOCK) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -77,13 +105,34 @@ fn play(device: &str, wav: &Path) -> io::Result<()> {
         }
         std::thread::sleep(Duration::from_millis(5));
     }
+    if matches!(speaker, Speaker::UnoQ) {
+        configure_unoq_route()?;
+    }
+    if STOP.load(Ordering::Relaxed) {
+        return Ok(());
+    }
+    let amplifier = Request::builder()
+        .on_chip("/dev/gpiochip1")
+        .with_line(speaker.amplifier_line())
+        .with_consumer("speaker-enable")
+        .as_output(Value::Active)
+        .request()
+        .map_err(io::Error::other)?;
+    let result = play_pcm(device, wav);
+    let disabled = amplifier
+        .set_lone_value(Value::Inactive)
+        .map_err(io::Error::other);
+    result.and(disabled)
+}
+
+fn configure_unoq_route() -> io::Result<()> {
     let mut mixer = Command::new("amixer")
-        .args(["-c", CARD, "--stdin"])
+        .args(["-c", UNOQ_CARD, "--stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()?;
     let mut input = mixer.stdin.take().expect("piped amixer stdin");
-    let result = ROUTE
+    let result = UNOQ_ROUTE
         .iter()
         .try_for_each(|(name, value)| writeln!(input, "cset name='{name}' {value}"));
     drop(input);
@@ -94,24 +143,13 @@ fn play(device: &str, wav: &Path) -> io::Result<()> {
     result?;
     let response = String::from_utf8_lossy(&output.stdout);
     if !output.status.success()
-        || ROUTE
+        || UNOQ_ROUTE
             .iter()
             .any(|(name, _)| !response.contains(&format!("name='{name}'")))
     {
         return Err(io::Error::other("cannot configure the speaker route"));
     }
-    let amplifier = Request::builder()
-        .on_chip("/dev/gpiochip1")
-        .with_line(82)
-        .with_consumer("speaker-enable")
-        .as_output(Value::Active)
-        .request()
-        .map_err(io::Error::other)?;
-    let result = play_pcm(device, wav);
-    let disabled = amplifier
-        .set_lone_value(Value::Inactive)
-        .map_err(io::Error::other);
-    result.and(disabled)
+    Ok(())
 }
 
 fn play_pcm(device: &str, wav: &Path) -> io::Result<()> {

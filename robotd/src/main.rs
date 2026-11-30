@@ -1546,8 +1546,8 @@ fn main() -> ExitCode {
     #[cfg(target_os = "linux")]
     {
         let mut args = std::env::args_os().skip(1);
-        if args.next().as_deref() == Some(std::ffi::OsStr::new(sound::unoq::PLAYER_FLAG)) {
-            return sound::unoq::run(args);
+        if args.next().as_deref() == Some(std::ffi::OsStr::new(sound::board::PLAYER_FLAG)) {
+            return sound::board::run(args);
         }
     }
     run_robotd()
