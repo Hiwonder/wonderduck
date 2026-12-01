@@ -1,6 +1,6 @@
 //! `sounds` — render and audition the robot's voice bank.
 //!
-//! `ensure-bank` is what the release's postinstall hook runs: it replaces the prototype's
+//! `ensure-bank` is the on-device bank generator: it replaces the prototype's
 //! `generate_sounds.sh` (venv + numpy + ffmpeg) with one binary that renders the per-robot
 //! bank in place, idempotently. Everything else is bench tooling: hear a seed before it
 //! ships, regenerate a bank by hand, print the personality behind a voice.
@@ -60,7 +60,7 @@ enum Cmd {
     /// Make sure this robot's voice bank exists and is current — render it if not.
     ///
     /// Idempotent: a marker records the seed and bank version, and a matching bank is left
-    /// alone, so this can (and does) run on every release install.
+    /// alone when the command runs again.
     EnsureBank {
         /// Where the bank lives. robotd plays from here.
         #[arg(long, default_value = "/var/lib/robot/sounds")]

@@ -68,12 +68,7 @@ pub struct Params {
     pub media: MediaParams,
     /// Which pad button runs which skill. `padd` reads this, not `robotd`.
     pub pad: PadParams,
-    /// Posing the head from the pad's own IMU. `padd` reads this too.
-    ///
-    /// Named for what it is, in full, because `[head_imu]` is two sections up and is the IMU *in*
-    /// the robot's head: the two were `imu_head` and `head_imu` for a while, and that is a name
-    /// apart, not a difference. The alias keeps a file written under the old name loading; the
-    /// editor renames the section the next time it saves that file.
+    /// Compatibility with settings saved by older gamepad control software.
     #[serde(alias = "imu_head")]
     pub pad_imu_head_control: PadImuHeadControlParams,
     /// How fast full stick deflection drives the robot. `padd` reads this as well.
@@ -160,10 +155,9 @@ impl PadDriveParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PadImuHeadControlParams {
-    /// Whether head + drive follows the pad IMU when available.
+    /// Former switch for gamepad-tilt head control.
     pub enabled: bool,
-    /// Head radians per pad radian. One is "the head turns as far as the pad did"; more makes a
-    /// small wrist movement a large head movement. The head's own travel limit still applies.
+    /// Gain previously applied to the gamepad tilt.
     pub gain: f64,
 }
 

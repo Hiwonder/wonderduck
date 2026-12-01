@@ -35,7 +35,7 @@
 //! video setting is an edit that reads as having done nothing at all.
 //!
 //! Mostly, not always, and the exceptions are where offering a restart is worst. `padd` re-reads
-//! `[pad]`, `[pad_imu_head_control]` and `[pad_drive]` a second after the file changes, so a restart there drops the pad
+//! `[pad]` and `[pad_drive]` a second after the file changes, so a restart there drops the pad
 //! session — and robotd's deadman with it — to apply what would have applied by itself. `robotd`
 //! re-reads `[policy]` on a call, so a restart there takes motor control away from a standing
 //! robot to change a number it would have taken standing up.
@@ -83,15 +83,8 @@ fn apply_for(key: &str) -> Option<Apply> {
     let (section, name) = key.split_once('.')?;
     Some(match section {
         "media" => Apply::Restart("mediad"),
-        // `padd` stats the file once a second and re-reads both of its sections when the mtime
-        // moves — `padd/src/main.rs`, where the reload is a line above `tap.imu_control()` and
-        // says why it is on every tick. So there is nothing to offer, and offering a restart
-        // anyway is not free: the pad session goes with it, and robotd's deadman zeroes the
-        // velocity of whatever was walking. `robotctl pad bind` has always said the true thing —
-        // "padd picks this up within a second".
-        //
-        // `pad_imu_head_control` is the *controller's* IMU steering the head. Not `head_imu` below.
-        "pad" | "pad_imu_head_control" | "pad_drive" => Apply::Live("padd"),
+        // padd reloads skill bindings and stick limits when the file changes.
+        "pad" | "pad_drive" => Apply::Live("padd"),
         // `tofd` reads `[head_imu]` out of robotd's file — see `tof/src/config.rs` for why it
         // reads that file rather than one of its own — and reads it once, at startup.
         "head_imu" => Apply::Restart("tofd"),

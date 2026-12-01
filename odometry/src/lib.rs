@@ -105,11 +105,6 @@ impl Odometry {
         Self::new(Model::alpha(), &ALPHA16)
     }
 
-    /// The alpha robot with a chosen anchor set.
-    pub fn alpha_with(anchors: &'static AnchorSet) -> Self {
-        Self::new(Model::alpha(), anchors)
-    }
-
     /// The anchor set this estimator picks its contact point from.
     pub fn anchors(&self) -> &'static AnchorSet {
         self.anchors
