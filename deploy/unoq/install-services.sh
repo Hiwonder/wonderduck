@@ -5,8 +5,8 @@ board=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$board/../.." && pwd)
 config=/etc/robot
 
-if [ "$(id -u)" -ne 0 ] || [ "$root" != /home/arduino/wonderduck ]; then
-    echo "Run as root from /home/arduino/wonderduck/deploy/unoq." >&2
+if [ "$(id -u)" -ne 0 ] || [ "$root" != /home/wonderduck/wonderduck ]; then
+    echo "Run as root from /home/wonderduck/wonderduck/deploy/unoq." >&2
     exit 1
 fi
 

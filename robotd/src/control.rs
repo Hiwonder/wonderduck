@@ -756,7 +756,7 @@ impl Controller {
         };
         let (duration, chains) = (def.duration, def.chain);
         let completion_controlled = self.policy.skill_completion_controlled(index);
-        if completion_controlled && self.sit != Sit::Up {
+        if (completion_controlled || duck_ipc_proto::is_custom_model_id(&def.name)) && self.sit != Sit::Up {
             return Err("stand up before starting this skill");
         }
         let roll_phase = self.policy.skill_phase(index);
