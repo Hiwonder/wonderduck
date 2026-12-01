@@ -24,11 +24,19 @@ Select **1 (GitHub)**. Enter a version or press Enter for the latest stable rele
 
 Installation updates the startup configuration and preserves device calibration, models, and action groups. If a local file conflicts with the new version, the update stops and keeps the original file. Resolve the conflict and run the commands again.
 
+## Board-specific setup
+
+The build and deployment commands below use the configured RK3566 image and its `wonderduck` account. Its Studio preview uses the media runtime installed on the robot. Local signalling defaults to port 8443 and the camera serves a PNG snapshot at `http://<robot-ip>:8080/frame` when capture is running.
+
+For a Radxa Zero 3W running the Armbian vendor kernel, `sudo sh scripts/setup-board.sh` from the checkout configures the motor UART, audio, ToF, camera overlays and ONNX Runtime. On a stock Armbian installation where netplan manages Wi-Fi, `scripts/migrate-network.sh` can move it to NetworkManager for Studio. Follow the reboot and verification instructions it prints.
+
+The Arduino UNO Q image uses the `arduino` account, an MCU bridge and a Qualcomm camera pipeline. Its service definitions, camera launcher and firmware are in [deploy/unoq](deploy/unoq/).
+
 ## Cross-compile on a computer
 
 The Gitee `develop` branch uses the same cross-compilation steps on x86-64 Ubuntu and WSL 2. [Gitee build instructions](README_zh.md#在电脑上交叉编译).
 
-These steps are for an x86-64 Ubuntu computer and a robot with a configured WonderDuck image. On the computer, install Git, curl, rsync, pkg-config, Python 3 with `venv`, a C compiler and Node.js 20, then clone the repository.
+These steps are for an x86-64 Ubuntu computer and an RK3566 with a configured WonderDuck image. On the computer, install Git, curl, rsync, pkg-config, Python 3 with `venv`, a C compiler and Node.js 20, then clone the repository.
 
 ```bash
 git clone --branch main --recurse-submodules https://github.com/Hiwonder/wonderduck.git

@@ -22,10 +22,8 @@
 //! Not ported: the `parrot` module (mic → learned-phrase squawks) — an experiment nothing
 //! in the runtime shipped; it can follow if it ever graduates.
 
-pub mod chorale;
 pub mod personality;
 pub mod rng;
-pub mod stream;
 pub mod synth;
 pub mod voices;
 
@@ -34,7 +32,6 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 
 pub use personality::Personality;
-pub use stream::Stream;
 pub use synth::SR;
 
 /// Bump when the synth changes enough that existing banks should re-render on the next
@@ -130,11 +127,7 @@ pub fn render_all(p: &Personality, out_dir: &Path) -> Result<Vec<PathBuf>> {
 /// board without one. sha256 decorrelates consecutive factory serials so two robots from
 /// the same batch don't get neighbouring (and thus meaninglessly different) seeds.
 pub fn hardware_seed() -> Result<u32> {
-    // **One machine, several ducks** — the one situation where deriving identity from hardware is
-    // wrong. The simulator runs a robot per container, or several on one laptop, and they would
-    // otherwise share a serial and therefore a voice *and a chorale id*: that id is how a duck
-    // recognises its own beacon reflected back, so identical ducks drop each other's beacons as
-    // their own and can never hear anybody. Nothing on a robot sets this.
+    // Simulated robots sharing a machine can select independent voice seeds.
     if let Some(named) = std::env::var_os("DUCK_IDENTITY") {
         return Ok(seed_from_id(&named.to_string_lossy()));
     }

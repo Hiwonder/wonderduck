@@ -1,51 +1,4 @@
-//! Frames out to a WebSocket **this robot dials**, for a Space that runs a model on them.
-//!
-//! # This is the fallback, and WebRTC is the default
-//!
-//! **A consumer should use WebRTC**, which carries encrypted media, a control channel on the same
-//! session and a return path, and which reaches a data centre because the robot offers a relay
-//! candidate. `docs/faq.md` is the decision, in the shape somebody
-//! arrives at it. This module is for the narrow case WebRTC serves badly: a **program** consuming
-//! **frames only** on a **long-running** stream, where a relay's metered bandwidth is the cost
-//! that matters.
-//!
-//! In that case an outbound WebSocket needs nobody's relay. **The robot already proves this every
-//! second it is reachable**: `relay.rs` holds an outbound HTTPS stream to a Space right now, and
-//! nothing about a home router objects. So the frames go the same way the registration does —
-//! outward — and NAT stops being a participant.
-//!
-//! ```text
-//!   Space  ──media.stream {url: "wss://…/frames"}──►  rendezvous  ──►  this robot
-//!   robot  ═══════════ JPEG frames, outbound wss, direct ═══════════►  Space
-//! ```
-//!
-//! The rendezvous carries **the instruction and not the pixels**, which is the property that makes
-//! this scale where relaying payload through a shared service would not: one small envelope per
-//! session, on a service the mini fleet also depends on, and the bytes go point to point.
-//! The caller selects the frame receiver. Its WebSocket handshake is anonymous even when the
-//! robot has signed in to the rendezvous service.
-//!
-//! **This was written when the relay endpoint was dead and WebRTC could not connect from a data
-//! centre at all.** That is fixed (§6), so the reason this exists is now the narrow one above and
-//! not "the alternative does not work". What survives of the original argument is the cost: a
-//! relay is metered per Hugging Face account at 10 GB a month, and a stream that runs all day
-//! spends an allowance its owner also needs for being *watched*.
-//!
-//! # What it is not
-//!
-//! **Not a replacement for WebRTC, and not the path to reach for first.** There is no return
-//! media path and no control channel, so nothing here helps a browser *watch* a robot, carries
-//! audio, or closes a teleop loop; driving means a separate JSON-RPC call over the rendezvous.
-//! Encryption is the receiver's TLS rather than DTLS-SRTP, terminating at a server instead of at
-//! the peer. A consumer that is not all three of program, frames-only and long-running wants §6.
-//!
-//! # This half is portable, and that is deliberate
-//!
-//! [`pump`] takes a channel of already-encoded frames and knows nothing about GStreamer, so the
-//! reconnect, the backoff, the framing and the counters are all exercised on a laptop against a
-//! fake server. What touches [`crate::pipeline::Frames`] is [`encode_frames`], which is the thin
-//! linux-only half: read a frame, turn it upright, JPEG it, hand it over. The same split
-//! `session.rs` has, for the same reason — every failure worth testing here is a timing failure.
+//! On-demand JPEG and H.264 frames sent to a caller-selected anonymous WebSocket receiver.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -167,7 +120,7 @@ pub struct Counters {
 
 /// How long to wait before redialling, and how much of itself to add as jitter.
 ///
-/// A struct rather than constants for the reason `relay::Timings` is one: every failure worth
+/// A struct rather than constants because each failure worth
 /// testing here is a timing failure, and a test that waited two real seconds per reconnect would
 /// be a test nobody runs. `tokio`'s paused clock would do it too, at the cost of a feature on the
 /// dependency for the whole crate.
@@ -192,9 +145,7 @@ impl Default for Timings {
 
 /// Dial `url`, send `hello`, then forward every frame until told to stop.
 ///
-/// Reconnects for as long as `running` says so: a Space restarts on every push and sleeps when
-/// nobody is looking at it, so a receiver going away is the ordinary case rather than the end of
-/// the stream. Frames encoded while there is no socket are dropped, not queued — see
+/// Reconnects while the stream is enabled. Frames encoded during a disconnect count towards
 /// [`Counters::dropped`].
 pub async fn pump(
     url: String,
@@ -466,11 +417,7 @@ impl Streamer {
             return Err("quality is 1..=100".to_owned());
         }
 
-        // **Logged before anything is sent, at info.** This is the one call that makes a robot
-        // hand its camera to somewhere it was told about rather than somewhere it knows, so where
-        // that was has to be in the journal whether or not anybody was watching the page that
-        // asked. `remote-webrtc.md` §4 leaves this transport ungated on purpose; a line in the
-        // log is what makes that decision auditable rather than invisible.
+        // Record the destination requested by the local peer before starting the stream.
         tracing::info!(
             url = %config.url, fps = config.fps, longest = config.longest,
             "asked to stream frames out"
@@ -684,15 +631,7 @@ pub fn h264_encoder(branch: crate::pipeline::StreamBranch) -> Encode {
 
 /// The linux half: read a frame off the tee, turn it upright, and JPEG it.
 ///
-/// **The only part of this module that knows a pipeline exists.** Everything above takes bytes
-/// from a channel, which is what lets the reconnect and the framing be tested on a laptop; this is
-/// four lines of pixels and a call into `duck-detect`, where the UYVY arithmetic already lives
-/// because the detector needed exactly the same conversion.
-///
-/// `next_frame` blocks on a condvar until the *next* capture, so this runs on its own thread —
-/// [`Streamer::start`] gives it one, the same way the detector and the exposure loop have theirs.
-/// A frame is asked for rather than published, which is the whole design of `Frames`: at 5 fps
-/// this copies five of thirty rather than all thirty.
+/// The encoder thread requests a fresh frame for each sample and applies the mount rotation.
 #[cfg(any(target_os = "linux", feature = "gstreamer"))]
 pub fn jpeg_encoder(frames: crate::pipeline::Frames, turn: uyvy::Turn) -> Encode {
     // Reused across frames: at 640×480 the RGB buffer is 920 KB, and allocating that five times a

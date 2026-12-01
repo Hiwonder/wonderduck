@@ -13,23 +13,14 @@
 #     the one step that can make a headless board unreachable, and it needs a reboot to take
 #     effect. That belongs behind an explicit decision rather than inside routine bring-up.
 #
-# Why NetworkManager at all: netplan is a config *generator*, not a runtime network manager.
-# It has no scan API, and `netplan apply` reports "config applied" rather than whether
-# association actually succeeded. "Show me the networks" and "that password was wrong" are
-# the two things a phone provisioning a robot needs most, so wifi goes to NetworkManager —
-# which owns wifi credentials. Ethernet
-# stays with netplan and networkd, untouched.
+# Studio uses NetworkManager to scan and connect to Wi-Fi. Ethernet remains managed
+# by netplan and networkd. Run this on a stock Armbian board that needs migration.
 #
 # Run it twice, either side of the reboot — the second run retires the backstop:
 #
-#   sudo sh /tmp/migrate-network.sh
+#   sudo sh scripts/migrate-network.sh
 #   sudo reboot
 #   sudo /usr/local/sbin/robot-migrate-network
-#
-# Full paths, because this advice gets copy-pasted: `sh migrate-network.sh` only works from
-# whichever directory happens to hold the file, and it is fetched to /tmp.
-#
-# Then continue with `setup-board.sh`.
 #
 # Idempotent, and safe to re-run. It never reboots on its own.
 set -eu
@@ -44,42 +35,12 @@ NET_CHECK_UNIT=/etc/systemd/system/robot-net-check.service
 # Where this script puts itself so it is still around after the reboot it asks for.
 SELF=/usr/local/sbin/robot-migrate-network
 
-# Where this script came from, for the commands it prints. Same override names as install.sh
-# and setup-board.sh, so a fork or a pinned tag is one decision for the whole bring-up.
-REPO="${DUCK_REPO:-pollen-robotics/microduck}"
-REF="${DUCK_REF:-main}"
-RAW="https://raw.githubusercontent.com/${REPO}/${REF}/scripts"
-# For a private repository. Only ever interpolated into printed commands, and by name rather
-# than by value: a bring-up log gets pasted into chat.
-TOKEN="${DUCK_TOKEN:-}"
-
 # Whether this run staged the cutover, which decides what the closing advice must warn about.
 cutover=0
 
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
-
-# These helpers are duplicated from setup-board.sh rather than sourced. Both scripts are
-# fetched and run standalone — `curl … | sh` cannot source a sibling — so sharing them would
-# cost a delivery mechanism to save twenty lines of shell.
-
-# The command that puts this script back on the board, as a string to print. Needed because a
-# piped invocation leaves no file to persist, and the reboot below clears /tmp — so the one
-# state where the operator has nothing is also the one that used to print a comment instead of
-# a command. Two forms, keyed on whether this run was given a token: a private repo 404s
-# without the header, and a public one sent an unset or stale token gets an auth failure
-# rather than the file.
-fetch_cmd() {
-    # $1 script name
-    if [ -n "$TOKEN" ]; then
-        # shellcheck disable=SC2016  # $DUCK_TOKEN must stay literal.
-        printf 'curl -fsSL -H "Authorization: Bearer $DUCK_TOKEN" %s/%s -o /tmp/%s' \
-            "$RAW" "$1" "$1"
-    else
-        printf 'curl -fsSL %s/%s -o /tmp/%s' "$RAW" "$1" "$1"
-    fi
-}
 
 # Write stdin to $1, and say whether that changed anything.
 #
@@ -193,9 +154,7 @@ EOF
 
 # DNS, which is the wrinkle in letting NM own an interface on a networkd box.
 #
-# It matters more than it looks: a robot whose wifi associates but cannot resolve names looks
-# connected and cannot reach GitHub, so `updaterd` fails in a way that reads as a broken
-# release rather than a broken resolver.
+# Keep name resolution after switching Wi-Fi to NetworkManager.
 configure_nm_dns() {
     if systemctl is-active --quiet systemd-resolved; then
         # NM registers per-link DNS with resolved over D-Bus and leaves /etc/resolv.conf —
@@ -443,7 +402,7 @@ cut_over() {
     fi
 
     # Only arm the backstop when there is a wifi network to come back up on. On a board with
-    # no credentials at all — ethernet-only, or waiting to be provisioned over BLE — wlan0
+    # no Wi-Fi credentials, wlan0
     # will never get an address, and an armed backstop would reboot it forever.
     if [ -n "$_netplan_wifi" ]; then
         arm_net_check
@@ -483,10 +442,7 @@ report() {
         if [ "$persisted" = 1 ]; then
             echo "  sudo ${SELF}"
         else
-            # Piped in, so there was no file to copy anywhere persistent, and the reboot
-            # clears /tmp. Print the fetch rather than a note saying one is needed.
-            printf '  %s\n' "$(fetch_cmd migrate-network.sh)"
-            echo "  sudo sh /tmp/migrate-network.sh"
+            echo "  From the WonderDuck checkout: sudo sh scripts/migrate-network.sh"
         fi
         cat <<EOF
 
@@ -513,7 +469,7 @@ EOF
     if [ -x /usr/local/sbin/robot-setup-board ]; then
         echo "  sudo /usr/local/sbin/robot-setup-board"
     else
-        echo "  sudo sh /tmp/setup-board.sh"
+        echo "  From the WonderDuck checkout: sudo sh scripts/setup-board.sh"
     fi
 }
 

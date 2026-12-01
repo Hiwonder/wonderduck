@@ -1,25 +1,7 @@
 //! One peer's control channel, as a pipe to the services that own the answers.
 //!
-//! Transport-agnostic on purpose: this takes lines in and gives lines out, and knows nothing about
-//! datachannels. That is what makes it testable without a WebRTC peer — the tests below drive it
-//! over channels against fake daemons on real unix sockets — and it is also what lets the
-//! rendezvous control lane reuse it unchanged.
-//!
-//! ## What it does not do
-//!
-//! **It never parses a reply.** Requests are read far enough to route them and no further;
-//! everything a service emits is forwarded verbatim. Two things follow, and both matter:
-//!
-//! - A subscription works with no special case. It is a stream of notifications on an open
-//!   connection, and every one has to reach the peer — which correlating replies to requests would
-//!   break, keeping the first and dropping the rest.
-//! - Adding a method to the API costs nothing here. `duck-ipc-proto` stays the only place a method
-//!   is defined, and this file does not grow a case for it.
-//!
-//! **It does not authenticate.** `remote-webrtc.md` §4: there is no gate on the robot. A LAN peer
-//! may drive it, and a bridged peer authenticated to the rendezvous service — on both sides —
-//! before arriving. `route::permits` refuses `system.authenticate` by name rather than answering
-//! it, so a client that asks gets a clear no instead of a lie.
+//! Local media calls are answered here. Approved service calls share per-lane Unix sockets,
+//! and all replies and subscription notifications are forwarded verbatim.
 
 use duck_ipc_proto as proto;
 use tokio::sync::mpsc;
@@ -27,11 +9,6 @@ use tokio::sync::mpsc;
 use crate::route::{self, Route};
 use crate::upstream::Pool;
 
-/// Drive one peer's control channel until its inbound stream ends.
-///
-/// `inbound` carries one JSON-RPC object per item, as the peer sent it. `outbound` is where replies
-/// and notifications go, merged from every service — the peer sorts them out by `id`, which is its
-/// business rather than ours.
 /// What the video is: the frame the encoder sends, and how far the camera is mounted from upright.
 ///
 /// Held by the session because a peer has to be able to *ask*. Pushing it when the channel appears
@@ -71,12 +48,7 @@ impl Video {
 pub(crate) const VIDEO_METHOD: &str = "media.video";
 const STREAM_METHOD: &str = "media.stream";
 
-/// What this daemon can answer about its own media, when it has a pipeline to answer from.
-///
-/// One handle rather than two Options, because the two arrive together: both are known only once
-/// the pipeline is up — `sensor_mode()` is not truthful before then, and there are no frames to
-/// encode either — and both are absent for the same reasons, a board with no camera or a lane
-/// opened before the pipeline started. A peer asking either gets a refusal that says which.
+/// Geometry and stream control for the live pipeline.
 #[derive(Clone)]
 pub struct Media {
     pub video: Video,
@@ -127,25 +99,19 @@ pub(crate) fn video_params(video: &Video) -> serde_json::Value {
     params
 }
 
-/// `media` is `None` when there is no pipeline to answer for.
-///
-/// A datachannel always has one — it exists because `webrtcsink` handed over a consumer — but the
-/// rendezvous control lane (`relay::Relay::control`) is JSON-RPC with no media beside it, and it
-/// can open before the pipeline has started. Answering `media.video` with zeros in that case would
-/// be a consumer told the picture is 0×0 and upright, which is worse than being told there is no
-/// picture: one is actionable, the other is a wrong number that looks like a right one.
+/// Drive a peer’s data channel until it closes.
 pub async fn run(
     mut inbound: mpsc::Receiver<String>,
     outbound: mpsc::Sender<String>,
     mut pool: Pool,
-    media: Option<Media>,
+    media: Media,
 ) {
     while let Some(line) = inbound.recv().await {
         let line = line.trim().to_string();
         if line.is_empty() {
             continue;
         }
-        if let Some(reply) = handle(&line, &mut pool, media.as_ref()).await {
+        if let Some(reply) = handle(&line, &mut pool, &media).await {
             // A closed outbound means the peer is gone; there is nothing left to do for it.
             if outbound.send(reply).await.is_err() {
                 break;
@@ -155,9 +121,8 @@ pub async fn run(
     tracing::debug!("control channel ended");
 }
 
-/// Route one line. Returns a reply to send back only when this transport answers it itself —
-/// which is to say, only when it refuses.
-async fn handle(line: &str, pool: &mut Pool, media: Option<&Media>) -> Option<String> {
+/// Return local replies directly and forward approved service calls through the pool.
+async fn handle(line: &str, pool: &mut Pool, media: &Media) -> Option<String> {
     let request: proto::Request = match serde_json::from_str(line) {
         Ok(request) => request,
         Err(e) => {
@@ -179,37 +144,12 @@ async fn handle(line: &str, pool: &mut Pool, media: Option<&Media>) -> Option<St
     // Answered here, before anything tries to make a `Call` of it: this is `mediad`'s own question
     // about `mediad`'s own pipeline, and there is no service to route it to.
     if request.method == VIDEO_METHOD {
-        return Some(match media {
-            Some(media) => {
-                serde_json::to_string(&proto::Response::ok(id, &video_params(&media.video)))
-                    .expect("Response serialises")
-            }
-            None => error_line(
-                id,
-                proto::Error::new(
-                    proto::code::INTERNAL_ERROR,
-                    "this robot is not publishing video, so there is no geometry to describe",
-                ),
-            ),
-        });
+        return Some(
+            serde_json::to_string(&proto::Response::ok(id, &video_params(&media.video)))
+                .expect("Response serialises"),
+        );
     }
-
-    // **The one call that makes this robot send its camera somewhere it was told about.**
-    //
-    // Answered here rather than routed for the same reason `media.video` is — the pipeline is
-    // `mediad`'s and no service owns it — and it is the reason a frame stream needs no relay
-    // candidate: the robot dials out, so a NAT is not a participant. `stream.rs`'s header has the
-    // argument; this is where a peer asks for it.
     if request.method == STREAM_METHOD {
-        let Some(media) = media else {
-            return Some(error_line(
-                id,
-                proto::Error::new(
-                    proto::code::INTERNAL_ERROR,
-                    "this robot has no camera to stream",
-                ),
-            ));
-        };
         let request = stream_request(&request.params);
         let streamer = std::sync::Arc::clone(&media.streamer);
         // Replacing a stream waits for the preceding encoder's in-flight frame to finish.
@@ -239,6 +179,13 @@ async fn handle(line: &str, pool: &mut Pool, media: Option<&Media>) -> Option<St
             return Some(error_line(id, e));
         }
     };
+
+    if let proto::Call::Hello(_) = call {
+        return Some(
+            serde_json::to_string(&proto::Response::ok(id, &crate::hello_result()))
+                .expect("Response serialises"),
+        );
+    }
 
     match route::route_for(&call) {
         Route::Refused => {

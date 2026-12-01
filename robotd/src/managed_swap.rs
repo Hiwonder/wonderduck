@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use crate::managed_models::{self, CommitError, Request, StagedConfig};
 use crate::{
-    Bringup, BusProtocol, Controller, Driving, Intents, NUM_JOINTS, PolicyNames, RobotState, Slot,
+    Bringup, Controller, Driving, Intents, NUM_JOINTS, PolicyNames, RobotState, Slot,
     SlotErrors, params, proto, publish_managed_models, slot_report, transfer_precision,
     try_controller_with_candidate,
 };
@@ -214,7 +214,6 @@ impl ManagedSwap {
         state: &RobotState,
         params_path: &Path,
         limp_fall: bool,
-        protocol: BusProtocol,
         home: [f64; NUM_JOINTS],
     ) -> Result<Self, String> {
         let candidate = managed_candidate(current, &request.model, &request.path)?;
@@ -237,7 +236,6 @@ impl ManagedSwap {
                     &load_config,
                     &params_path,
                     limp_fall,
-                    protocol,
                     home,
                 ));
             })
@@ -344,7 +342,6 @@ fn prepare(
     config: &params::ResolvedPolicy,
     params_path: &Path,
     limp_fall: bool,
-    protocol: BusProtocol,
     home: [f64; NUM_JOINTS],
 ) -> Result<Option<Prepared<Box<Controller>>>, String> {
     let path = &request.path;
@@ -368,7 +365,6 @@ fn prepare(
     let replacement = try_controller_with_candidate(
         config,
         limp_fall,
-        protocol,
         Some(home),
         bytes.as_deref().map(|bytes| (path.as_path(), bytes)),
     )
@@ -579,7 +575,6 @@ mod tests {
             &state,
             &params_path,
             false,
-            BusProtocol::Dynamixel,
             crate::DEFAULT_POSITION,
         )
         .unwrap();
@@ -658,29 +653,17 @@ mod tests {
         let remove = proto::Call::RobotRemoveSkill(proto::SkillNameParams {
             name: "first".into(),
         });
-        let mode = proto::Call::RobotSetMode(proto::SetModeParams {
-            mode: "roller".into(),
-        });
-
         assert!(accepted(&proto::Call::RobotReloadPolicies));
         assert!(!apply());
         assert!(!accepted(&remove));
         let loading = intents.take_policy_change().unwrap();
-        assert!(!accepted(&mode));
         assert!(!apply());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
         drop(loading);
 
-        assert!(accepted(&mode));
-        let homing = intents.take_mode_switch().unwrap();
-        assert!(!apply());
-        assert!(!accepted(&remove));
-        drop(homing);
-
         assert!(apply());
         let update = state.managed_models.take().unwrap();
         assert!(!accepted(&remove));
-        assert!(!accepted(&mode));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), initial);
         state
             .managed_models

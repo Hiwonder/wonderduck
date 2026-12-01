@@ -2,7 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn reboot_is_admitted_by_the_active_motor_backend_before_changing_control() {
-    for physical_bus in [Some(BusProtocol::Hx), Some(BusProtocol::Dynamixel), None] {
+    for physical_bus in [Some(BusProtocol::Hx), None] {
         let mut params = Params::default();
         // Fake and simulator backends may run with an HX configuration.
         params.bus.protocol = physical_bus.unwrap_or(BusProtocol::Hx);

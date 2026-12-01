@@ -82,9 +82,7 @@ pub struct Model {
     pub pending: BTreeMap<&'static str, Edit>,
     /// What has actually been written, across every save this session.
     ///
-    /// Kept because `pending` is *cleared* by a save, and what wants restarting is decided after
-    /// the editor has closed — reading `pending` there found nothing every time, so nothing was
-    /// ever restarted and a `[duck_detector]` change looked like a no-op.
+    /// Used to select which services need to reload after the editor closes.
     written: Vec<String>,
 }
 
@@ -109,12 +107,29 @@ impl Model {
     /// testing any caller, which is what it is mostly for: building a config from a string beats
     /// a temporary file for saying what a case is about. [`Model::load`] is this plus the read.
     pub fn from_text(path: &Path, text: &str) -> Result<Self, String> {
-        // The daemon's own parse first: a file robotd would refuse is not a file to edit
-        // blind, and the error names the line.
-        toml::from_str::<Params>(text).map_err(|e| format!("{}: {e}", path.display()))?;
         let mut doc: DocumentMut = text
             .parse()
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        for section in ["theremin", "chorale", "duck_detector", "detect"] {
+            doc.remove(section);
+        }
+        if let Some(safety) = doc.get_mut("safety").and_then(toml_edit::Item::as_table_like_mut) {
+            safety.remove("battery_empty_shutdown");
+        }
+        if let Some(audio) = doc.get_mut("audio").and_then(toml_edit::Item::as_table_like_mut) {
+            for key in ["pet_detect", "pet_model", "pet_enter_threshold", "pet_exit_threshold"] {
+                audio.remove(key);
+            }
+        }
+        if let Some(bus) = doc.get_mut("bus").and_then(toml_edit::Item::as_table_like_mut)
+            && bus.contains_key("fast_sync_read")
+        {
+            if !bus.contains_key("protocol") {
+                return Err(format!("{}: set bus.protocol explicitly before migrating fast_sync_read", path.display()));
+            }
+            bus.remove("fast_sync_read");
+        }
+        toml::from_str::<Params>(&doc.to_string()).map_err(|e| format!("{}: {e}", path.display()))?;
         Self::migrate_renamed_sections(&mut doc);
         Ok(Self {
             path: path.to_path_buf(),
@@ -218,13 +233,6 @@ impl Model {
             "policy.ground_pick_end_phase" => float(policy.ground_pick_end_phase),
             "policy.ground_pick_action_scale" => float(policy.ground_pick_action_scale),
             "media.bitrate" => Some(params.media.bitrate_resolved().to_string()),
-            "audio.pet_detect" => Some(
-                params
-                    .audio
-                    .pet_detect_resolved(params.policy.mode)
-                    .to_string(),
-            ),
-            "audio.pet_model" => path(params.audio.pet_model_resolved()),
             _ => None,
         }
     }
@@ -466,11 +474,8 @@ impl Model {
     /// whatever the file says.
     pub fn save(&mut self) -> Result<(), String> {
         let lock = lock(&self.path)?;
-        if let Ok(fresh) = std::fs::read_to_string(&self.path)
-            && let Ok(mut doc) = fresh.parse::<DocumentMut>()
-        {
-            Self::migrate_renamed_sections(&mut doc);
-            self.doc = doc;
+        if let Ok(fresh) = std::fs::read_to_string(&self.path) {
+            self.doc = Self::from_text(&self.path, &fresh)?.doc;
         }
         let text = self.rendered();
         self.write_through(&lock, &text)?;
@@ -624,14 +629,7 @@ fn writable_hint(path: &Path, e: &std::io::Error) -> String {
 
 /// The pad's button bindings as the daemon resolves them — config over the defaults.
 pub fn pad_bindings(path: &Path) -> Result<crate::PadParams, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
-    };
-    toml::from_str::<Params>(&text)
-        .map(|params| params.pad)
-        .map_err(|e| format!("{}: {e}", path.display()))
+    Params::load(path, false).map(|params| params.pad).map_err(|error| error.to_string())
 }
 
 /// Put a skill on a button, or clear it.

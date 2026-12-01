@@ -254,9 +254,6 @@ pub struct Policy {
     skills: Vec<Network>,
     standing_threshold: f64,
     active: Option<Net>,
-    /// Roller mode and fall-recovery mode reserve the standing network (roller has none;
-    /// fall recovery keeps it for getting up), so command magnitude must never select it.
-    standing_disabled: bool,
 }
 
 fn parse_joint_home(
@@ -451,15 +448,8 @@ impl Policy {
                     .collect::<Result<Vec<_>, _>>()?,
                 standing_threshold,
                 active: None,
-                standing_disabled: false,
             })
         })
-    }
-
-    /// Reserve the standing network: command magnitude no longer selects it, and only an
-    /// explicit [`Net::Stand`] from the caller (fall recovery, body pose) reaches it.
-    pub fn set_standing_disabled(&mut self, disabled: bool) {
-        self.standing_disabled = disabled;
     }
 
     /// Whether the standing policy would be chosen for this command.
@@ -468,7 +458,6 @@ impl Policy {
     /// gains and action scale, and asking twice must not be able to disagree.
     pub fn will_stand(&self, twist_magnitude: f64) -> bool {
         self.stand.is_some()
-            && !self.standing_disabled
             && (self.walk.is_none() || twist_magnitude <= self.standing_threshold)
     }
 

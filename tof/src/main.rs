@@ -192,11 +192,7 @@ async fn main() -> std::process::ExitCode {
         )
         .init();
 
-    // The shared one, not a private copy: as well as the journal line, it publishes
-    // `/run/tofd/identity.json`, which is where `robotctl health` and
-    // `scripts/dev-push.sh` read the release a daemon is actually running from.
-    // `tofd` was the one daemon that published nothing, so both reported it as
-    // silent — the exact gap the macro was written for, one daemon later.
+    // Publish the running service identity for local diagnostics.
     duck_ipc_proto::log_startup_identity!("tofd");
 
     let args = Args::parse();

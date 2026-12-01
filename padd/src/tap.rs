@@ -48,18 +48,7 @@
 //!
 //! Unlike a stick it is never silent: the clone streams several hundred samples a second whether
 //! or not anyone touches it. That is why a sample is six integers rather than an event list, why it
-//! has its own drop counter, and why the IMU is not opened at all unless someone is watching —
-//! or unless `padd` itself is, which is the second reader below.
-//!
-//! ## The IMU as a control, not only a stream
-//!
-//! With `[pad_imu_head_control] enabled`, `padd` poses the robot's head from the pad's tilt. The attitude that
-//! needs comes from the same node the tap streams, so rather than a second reader on the same
-//! device this reader runs a `pad_imu::Imu` filter over every batch it reads and the main loop asks
-//! for the attitude ([`Tap::attitude`]). [`Tap::imu_control`] is the main loop saying "keep the
-//! IMU open for me": the node then stays open with or without a subscriber, and closes again when
-//! the feature goes off. One reader, one filter, and `robotctl monitor` draws the same attitude
-//! `padd` steers by.
+//! has its own drop counter and opens the IMU only while a subscriber is watching.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -119,10 +108,6 @@ struct Shared {
     state: Mutex<State>,
     /// Signalled whenever the reader might have work: a pad appeared, or someone subscribed.
     wake: Condvar,
-    /// The IMU's attitude, kept by the IMU reader for the main loop. `None` while no IMU is
-    /// open. Its own lock, not `state`'s: the main loop reads it fifty times a second and must not
-    /// queue behind a subscriber's send.
-    attitude: Mutex<Option<pad_imu::Imu>>,
 }
 
 struct State {
@@ -131,9 +116,6 @@ struct State {
     /// The pad's IMU node, when the pad has one — see [`imu_sibling`]. Resolved once per pad node
     /// rather than per tick, because it is a walk through sysfs.
     wanted_imu: Option<PathBuf>,
-    /// Does `padd` itself want the IMU read, for head control? A second reason to hold the node
-    /// open, beside a subscriber.
-    control: bool,
     subscribers: Vec<Subscriber>,
     /// The `Attached` report for the device currently open.
     ///
@@ -188,13 +170,11 @@ impl Tap {
             state: Mutex::new(State {
                 wanted: None,
                 wanted_imu: None,
-                control: false,
                 subscribers: Vec::new(),
                 attached: None,
                 imu_attached: None,
             }),
             wake: Condvar::new(),
-            attitude: Mutex::new(None),
         });
 
         let accepting = Arc::clone(&shared);
@@ -239,25 +219,6 @@ impl Tap {
     /// No pad. The readers close their devices and say so to whoever is watching.
     pub fn idle(&self) {
         self.want(None, None);
-    }
-
-    /// Keep the pad's IMU open for `padd`'s own use, or stop. Safe to call every tick.
-    pub fn imu_control(&self, on: bool) {
-        let mut state = self.shared.lock();
-        if state.control == on {
-            return;
-        }
-        state.control = on;
-        drop(state);
-        self.shared.wake.notify_all();
-    }
-
-    /// The pad's orientation relative to the world, when the IMU has a valid sample.
-    pub fn attitude(&self) -> Option<[f32; 4]> {
-        self.shared
-            .attitude_slot()
-            .as_ref()
-            .and_then(pad_imu::Imu::quaternion)
     }
 
     fn want(&self, node: Option<PathBuf>, imu: Option<PathBuf>) {
@@ -374,13 +335,11 @@ impl Shared {
         None
     }
 
-    /// The IMU reader's [`Self::wait_for_work`]: a pad with an IMU, and somebody to read it for —
-    /// a subscriber, or `padd` itself.
     fn wait_for_imu_work(&self) -> PathBuf {
         let mut state = self.lock();
         loop {
             if let Some(node) = state.wanted_imu.clone()
-                && (!state.subscribers.is_empty() || state.control)
+                && !state.subscribers.is_empty()
             {
                 return node;
             }
@@ -394,7 +353,7 @@ impl Shared {
     /// The IMU reader's [`Self::done_with`].
     fn done_with_imu(&self, node: &Path) -> Option<&'static str> {
         let state = self.lock();
-        if state.subscribers.is_empty() && !state.control {
+        if state.subscribers.is_empty() {
             return Some("nobody is watching any more");
         }
         if state.wanted_imu.as_deref() != Some(node) {
@@ -404,7 +363,6 @@ impl Shared {
     }
 
     fn attach_imu(&self, device: proto::PadImuDevice) {
-        *self.attitude_slot() = Some(pad_imu::Imu::new(device.clone()));
         let report = Arc::new(proto::PadReport::ImuAttached {
             device: Box::new(device),
         });
@@ -414,26 +372,18 @@ impl Shared {
     }
 
     fn detach_imu(&self, why: String) {
-        *self.attitude_slot() = None;
         let mut state = self.lock();
         state.imu_attached = None;
         state.send(&Arc::new(proto::PadReport::ImuDetached { why }));
     }
 
-    /// One batch: into the filter first, then out to whoever is watching.
+    /// Forward one batch to the raw input subscribers.
     fn samples(&self, samples: Vec<proto::PadImuSample>) {
         let batch = proto::PadImuBatch {
             samples,
             socket_dropped: 0,
         };
-        if let Some(imu) = self.attitude_slot().as_mut() {
-            imu.absorb(&batch);
-        }
         self.lock().send(&Arc::new(proto::PadReport::Imu(batch)));
-    }
-
-    fn attitude_slot(&self) -> MutexGuard<'_, Option<pad_imu::Imu>> {
-        self.attitude.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn attach(&self, device: proto::PadInputDevice) {

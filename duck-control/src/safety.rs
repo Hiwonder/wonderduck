@@ -145,7 +145,7 @@ pub struct Safety<T: RobotIo> {
     /// Tracks the last gain written so an unchanged one is not rewritten every tick — that
     /// would be fifteen bus writes per tick for no reason.
     gain: Option<u16>,
-    /// Separate units and confirmation from the legacy Dynamixel gain cache.
+    /// Separate units and confirmation from the policy gain cache.
     position_p_gain: Option<u8>,
     /// Trip counts, for rate-limiting what the layer says about itself.
     runs: LimitRuns,

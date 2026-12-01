@@ -199,7 +199,6 @@ impl Metadata {
             .collect();
         let (imu_source, imu_sequence_basis, imu_acquisition_basis) = match params.bus.protocol {
             BusProtocol::Hx => ("i2c", "host_sampler", "host_i2c_read_start"),
-            BusProtocol::Dynamixel => ("dynamixel", "not_recorded", "not_recorded"),
         };
 
         Self {

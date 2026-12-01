@@ -315,7 +315,7 @@ pub fn coo(p: &Personality, variant: u32) -> Vec<f32> {
     sig
 }
 
-/// (start, loop, end) for the held-trigger joy ride on roller blades.
+/// (start, loop, end) for the held-trigger sound.
 ///
 /// Rendered as ONE continuous master and sliced, so jitter / breath / wobble carry across
 /// the start→loop cut with no seam. The loop file's tail is then crossfaded onto the sample

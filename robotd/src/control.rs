@@ -371,7 +371,7 @@ impl Controller {
     }
 
     /// When automatic stand selection is enabled, settle after it actually takes over.
-    /// Walk-only and roller bundles must remain usable without automatic stand selection.
+    /// Walk-only bundles must remain usable without automatic stand selection.
     pub fn target_correction_policy_ready(&self) -> bool {
         if self.policy.has_velstand() {
             self.last_net == Some(Net::Velstand)

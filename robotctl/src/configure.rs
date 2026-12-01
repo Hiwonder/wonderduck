@@ -79,25 +79,10 @@ impl Apply {
 
 /// What a change to `section.key` needs, and from which daemon.
 ///
-/// `robotd` parses this file for itself; `[media]` and `[duck_detector]` are `mediad` reading the same
-/// file, because a per-board setting belongs in the per-board config rather than on a unit file the
-/// release installer rewrites — and because the camera frames `[duck_detector]` is about are on `mediad`'s
-/// tee. Being wrong here is an edit that appears to do nothing until the next reboot — which is
-/// exactly what the offer exists to prevent, so it is derived from the keys that changed rather
-/// than assumed.
-///
-/// **Every section is listed, and there is no fallback.** `[head_imu]` shipped reading as `robotd`
-/// because a `_ => "robotd"` arm answered for it: enabling the head IMU restarted the daemon that
-/// does not read the key and left `tofd` on the old value, so the switch did nothing and said
-/// nothing. A section with no arm here now fails `every_registry_key_says_how_it_applies` rather
-/// than picking up whichever daemon the catch-all happened to name.
-///
-/// Keyed by the whole `section.key` rather than the section because `[policy]` is not of one
-/// mind: the daemon re-reads that section on a call, all of it but the two keys below.
 fn apply_for(key: &str) -> Option<Apply> {
     let (section, name) = key.split_once('.')?;
     Some(match section {
-        "media" | "duck_detector" => Apply::Restart("mediad"),
+        "media" => Apply::Restart("mediad"),
         // `padd` stats the file once a second and re-reads both of its sections when the mtime
         // moves — `padd/src/main.rs`, where the reload is a line above `tap.imu_control()` and
         // says why it is on every tick. So there is nothing to offer, and offering a restart
@@ -110,17 +95,11 @@ fn apply_for(key: &str) -> Option<Apply> {
         // `tofd` reads `[head_imu]` out of robotd's file — see `tof/src/config.rs` for why it
         // reads that file rather than one of its own — and reads it once, at startup.
         "head_imu" => Apply::Restart("tofd"),
-        // `[policy]` is the one section a running daemon takes back: `PolicyChange::Reload`
-        // re-reads it whole and rebuilds the controller from it, which is how `robotctl policy
-        // add` lands a skill without a restart. Two keys are not in that promise:
-        //
-        // - `mode` is deliberately kept across a reload, because `robot.setMode` does not write
-        //   config and adopting the file's mode would undo a live switch as a side effect.
-        // - `enabled` is read once into `RobotState`, and the reload call is *refused* while it
-        //   is false — so the one direction anybody cares about, off to on, cannot be a reload.
-        "policy" if name != "mode" && name != "enabled" => Apply::Reload("robotd"),
-        "bus" | "control" | "update_gate" | "policy" | "safety" | "chorale" | "theremin"
-        | "audio" | "idle" => Apply::Restart("robotd"),
+        // The policy reload can change models, but enabling the control loop requires a restart.
+        "policy" if name != "enabled" => Apply::Reload("robotd"),
+        "bus" | "control" | "update_gate" | "policy" | "safety" | "audio" | "idle" => {
+            Apply::Restart("robotd")
+        }
         _ => return None,
     })
 }
@@ -631,10 +610,7 @@ fn layout_items(model: &Model) -> Vec<Item> {
             })
             .map(|(index, _)| index)
             .collect();
-        // A section whose every key is a feature switch — `[chorale]`, which is one opt-in bool
-        // and nothing else — has all of them hoisted into the features block above. Drawing its
-        // header anyway leaves a heading with nothing under it, which reads as "this section has
-        // no settings" rather than "its setting is up there".
+        // Feature switches already appear in the section above.
         if keys.is_empty() {
             continue;
         }
@@ -684,8 +660,7 @@ fn search(items: &[Item], rows: &[Row], query: &str) -> Vec<usize> {
 /// How well one row answers `query`, or `None`. Every whitespace-separated word must hit; a
 /// word hits when it is *typed into* the key name (subsequence, `actsc` → `action_scale`), or
 /// appears verbatim anywhere else the row shows — section, value, default, doc. Only the name
-/// gets the fuzzy treatment: letters in order across a sentence of doc match nearly every row,
-/// which is what made `tof` land on `theremin.enabled` with forty hits behind it.
+/// gets the fuzzy treatment because letters in order across documentation match too many rows.
 fn row_score(row: &Row, query: &str) -> Option<i32> {
     let name = row.entry.key.split_once('.').expect("section.key").1;
     let text = searchable(row).to_lowercase();

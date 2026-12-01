@@ -1,7 +1,6 @@
 //! HX bus backend.
 //!
-//! HX-30HM uses the same compact `0xFF 0xFF` frame shape as the bench driver, but its
-//! production control path is deliberately kept separate from the Dynamixel implementation.
+//! HX-30HM uses compact frames starting with 0xFF 0xFF.
 //! Each control tick reads all model joints with one broadcast `SYNC_READ`;
 //! the IMU either joins it as ID200 or supplies an independent I2C sample.
 //! targets use one broadcast `SYNC_WRITE`.
@@ -94,8 +93,7 @@ enum ServoRelease {
 /// whole robot into slow motion whatever the policy asks for: measured on ours, 14 joints
 /// read 1000 while the mouth read 5, and a 200-count step that settles in 40 ms elsewhere
 /// took the full window and stopped 100 counts short. Nothing in this runtime writes these
-/// registers, so a board that powers up that way stays that way until somebody reads them —
-/// which is the same reason the Dynamixel backend asserts its EEPROM registers.
+/// registers during motion, so startup checks them.
 ///
 /// Zero means "no limit" in all three; the policy owns the timing.
 const MOTION_REGISTERS: &[(u8, u8, u16)] = &[
@@ -230,9 +228,7 @@ pub struct HxIo {
     /// The last all-joint torque state confirmed from the servos.
     ///
     /// HX servos resume holding when they receive goal-position traffic after torque has been
-    /// disabled. Keep the bus silent after a verified relax so that its physical result matches
-    /// the torque-off request rather than relying on the Dynamixel-specific behavior of ignoring
-    /// goals while torque is disabled.
+    /// disabled. Keep the bus silent after a verified relax.
     torque_enabled: Option<bool>,
     limp_mouth_goal: Option<u16>,
     accessory_motion: AccessoryMotion,
@@ -637,7 +633,7 @@ impl HxIo {
     }
 
     pub fn set_gain(&mut self, kp: u16) -> Result<()> {
-        // The shared safety layer passes the Dynamixel kP value here. HX has a different
+        // The shared policy uses a legacy kP scale. HX has a different
         // PID register contract, so treating that number as an HX P byte would silently
         // retune every actuator. Walking uses the motor's configured PID instead.
         tracing::debug!(kp, "HX backend ignores incompatible runtime position gain");
@@ -1047,7 +1043,7 @@ impl HxIo {
         error
     }
 
-    /// Match the official Dynamixel transport: discard only unexpected input, then enqueue
+    /// Discard unexpected input, then enqueue
     /// the packet without a transmit drain. The physical half-duplex interface switches
     /// direction below this process; `write_all` must not be followed by `tcdrain`, whose
     /// current RK3568 UART driver turns a sub-millisecond wire transmission into ~12 ms.

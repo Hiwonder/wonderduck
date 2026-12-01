@@ -24,9 +24,17 @@ python3 <(curl -fsSL --connect-timeout 10 https://gitee.com/hiwonder_official/wo
 
 安装时会覆盖开机启动配置，保留设备标定、模型和动作组。如果本地文件与新版本冲突，更新会停止并提示，原文件会保留。处理问题后可重新执行更新命令。
 
+## 板级配置
+
+下方编译和部署命令使用已配置的 RK3566 镜像及其 `wonderduck` 账户。Studio 预览使用镜像内的媒体运行库。局域网信令默认使用 8443 端口，采集运行时可通过 `http://<设备IP>:8080/frame` 读取 PNG 快照。
+
+在使用 Armbian 厂商内核的 Radxa Zero 3W 上，可从仓库根目录运行 `sudo sh scripts/setup-board.sh` 配置电机串口、音频、ToF、摄像头设备树和 ONNX Runtime。如果原版 Armbian 使用 netplan 管理 Wi-Fi，可通过 `scripts/migrate-network.sh` 将 Wi-Fi 移交给 Studio 使用的 NetworkManager，再按脚本提示重启并验证。
+
+Arduino UNO Q 使用 `arduino` 账户、MCU 通信桥和高通摄像头管线。该板的服务定义、摄像头启动器和固件见 [deploy/unoq](deploy/unoq/)。
+
 ## 在电脑上交叉编译
 
-x86-64 Ubuntu 20.04 与 x86-64 WSL 2 Ubuntu 使用同一套交叉编译命令。构建需要一台已配置 WonderDuck 镜像的设备。在电脑上安装 Git、curl、rsync、pkg-config、带 `venv` 的 Python 3、C 编译器和 Node.js 20。在 WSL 2 中，请在 Ubuntu 的 Bash 终端执行命令，并将仓库克隆到 Linux 家目录。
+x86-64 Ubuntu 20.04 与 x86-64 WSL 2 Ubuntu 使用同一套交叉编译命令。构建需要一台已配置 WonderDuck 镜像的 RK3566 设备。在电脑上安装 Git、curl、rsync、pkg-config、带 `venv` 的 Python 3、C 编译器和 Node.js 20。在 WSL 2 中，请在 Ubuntu 的 Bash 终端执行命令，并将仓库克隆到 Linux 家目录。
 
 ```bash
 git clone --branch develop --recurse-submodules https://gitee.com/hiwonder_official/wonderduck.git
