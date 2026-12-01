@@ -170,8 +170,6 @@ pub struct Model {
     /// What the model wants fed to it: `[height, width, channels]`, from the model itself rather
     /// than from a constant that can disagree with it.
     pub input: (usize, usize, usize),
-    /// How many floats come back, so the caller can size its own buffer once.
-    pub output_len: usize,
     /// Output tensor shapes, in the order reported by the runtime.
     pub output_shapes: Vec<Vec<usize>>,
     pub api_version: String,
@@ -201,7 +199,7 @@ fn why_init_failed() -> String {
             "The NPU is DISABLED in this board's device \
              tree, which is how Armbian ships the Radxa Zero 3 — so the driver never bound and \
              there is nothing to open. Enable it and reboot: sudo sh \
-             /opt/robot/daemon/current/scripts/setup-npu.sh"
+             scripts/setup-npu.sh"
                 .to_owned()
         }
         // No node at all: not an RK3566, or a kernel whose device tree does not describe one.
@@ -215,16 +213,6 @@ fn why_init_failed() -> String {
 }
 
 impl Model {
-    /// Load `librknnrt.so`, then the model, and ask the model what shape it wants.
-    pub fn open(path: &Path) -> Result<Self> {
-        Self::open_outputs(path, 1)
-    }
-
-    /// Open a model with an explicitly expected number of output tensors.
-    pub fn open_outputs(path: &Path, expected_outputs: usize) -> Result<Self> {
-        Self::open_outputs_with_library(path, expected_outputs, None)
-    }
-
     /// Select a dedicated runtime for models that require a different runtime version.
     pub fn open_outputs_with_library(
         path: &Path,
@@ -394,7 +382,6 @@ impl Model {
                 outputs_get,
                 outputs_release,
                 input: shape,
-                output_len: outputs.first().map_or(0, |output| output.n_elems as usize),
                 output_shapes: outputs
                     .iter()
                     .map(|output| {
@@ -409,33 +396,6 @@ impl Model {
                 _library: library,
             })
         }
-    }
-
-    /// One frame in, the raw head out as floats.
-    ///
-    /// `frame` is `height × width × channels` of uint8 in the model's own layout — exactly what
-    /// [`Model::input`] describes. The runtime does the normalisation the conversion baked in
-    /// (mean 0, std 255), so this hands it bytes and gets scores back.
-    pub fn infer(&mut self, frame: &[u8], out: &mut Vec<f32>) -> Result<()> {
-        if self.output_shapes.len() != 1 {
-            bail!("single-output inference requires a single-output model");
-        }
-        let mut outputs = vec![std::mem::take(out)];
-        let result = self.infer_all(frame, &mut outputs);
-        *out = outputs.pop().unwrap_or_default();
-        result
-    }
-
-    /// Infer all model outputs, dequantised to floats in runtime order.
-    pub fn infer_all(&mut self, frame: &[u8], out: &mut Vec<Vec<f32>>) -> Result<()> {
-        self.infer_with(frame, |outputs| {
-            out.resize_with(outputs.len(), Vec::new);
-            for (source, destination) in outputs.iter().zip(out.iter_mut()) {
-                destination.clear();
-                destination.extend_from_slice(source);
-            }
-            Ok(())
-        })
     }
 
     /// Process dequantised outputs while they remain owned by the runtime.

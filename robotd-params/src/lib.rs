@@ -26,9 +26,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Where a release is mounted.
-pub const RELEASE_DIR: &str = "/opt/robot/daemon/current";
-
 /// Where the official policy set lives — **outside the release directory**, on purpose.
 ///
 /// A gait retrain should not need a daemon release, and a daemon fix should not re-download six
@@ -58,9 +55,11 @@ pub mod gamepad_idle;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Params {
+    #[serde(deserialize_with = "configuration_table")]
     pub bus: Bus,
     pub control: Control,
     pub update_gate: UpdateGate,
+    #[serde(deserialize_with = "configuration_table")]
     pub policy: PolicyParams,
     pub safety: SafetyParams,
     pub audio: AudioParams,
@@ -79,6 +78,18 @@ pub struct Params {
     pub pad_imu_head_control: PadImuHeadControlParams,
     /// How fast full stick deflection drives the robot. `padd` reads this as well.
     pub pad_drive: PadDriveParams,
+}
+
+/// Hardware and drive configuration use named fields. Serde's struct visitor also
+/// accepts positional arrays, including an empty array that would select all defaults.
+fn configuration_table<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    toml::Table::deserialize(deserializer)?
+        .try_into()
+        .map_err(serde::de::Error::custom)
 }
 
 /// The pad's walking speed limits: what full stick deflection asks for, per axis and per
@@ -1984,19 +1995,18 @@ fn without_unknown_keys(text: &str) -> Option<(Result<Params, toml::de::Error>, 
     }
 
     table.retain(|section, value| {
-        let Some(fields) = value.as_table_mut() else {
-            // A bare value at the top level — `hz = 50` written outside any section, which is
-            // the shape a hand-edit takes when someone forgets the header. No registry key can
-            // name it, and reporting it by its bare name is what tells them why.
-            ignored.push(section.to_string());
-            return false;
-        };
         if !registry::has_section(section) {
-            // Reported as the section rather than as each of its keys: `[chorale]` is one
-            // decision someone made, not four mistakes.
-            ignored.push(format!("[{section}]"));
+            ignored.push(if value.is_table() {
+                format!("[{section}]")
+            } else {
+                section.to_string()
+            });
             return false;
         }
+        let Some(fields) = value.as_table_mut() else {
+            // Keep known sections for typed deserialization, even if they have the wrong shape.
+            return true;
+        };
         fields.retain(|key, _| {
             if registry::entry_for(&format!("{section}.{key}")).is_some() {
                 true
@@ -2020,6 +2030,19 @@ fn without_unknown_keys(text: &str) -> Option<(Result<Params, toml::de::Error>, 
 #[cfg(test)]
 mod migration_tests {
     use super::*;
+
+    #[test]
+    fn unknown_settings_cannot_mask_malformed_bus_or_policy_sections() {
+        let path = std::env::temp_dir().join(format!("robotd-invalid-section-{}.toml", std::process::id()));
+        for invalid in ["bus = 'dynamixel'", "[[bus]]\nprotocol = 'dynamixel'", "bus = []",
+                        "bus = ['hx']", "policy = 'roller'", "policy = []"] {
+            let text = format!("{invalid}\n[theremin]\nenabled = false\n");
+            std::fs::write(&path, &text).unwrap();
+            assert!(Params::load(&path, true).is_err(), "{invalid}");
+            assert!(edit::Model::from_text(&path, &text).is_err(), "{invalid}");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn current_boards_accept_legacy_feature_settings_and_reject_incompatible_hardware() {

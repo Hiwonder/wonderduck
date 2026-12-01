@@ -6,7 +6,7 @@
 use duck_ipc_proto as proto;
 use tokio::sync::mpsc;
 
-use crate::route::{self, Route};
+use crate::route;
 use crate::upstream::Pool;
 
 /// What the video is: the frame the encoder sends, and how far the camera is mounted from upright.
@@ -188,11 +188,11 @@ async fn handle(line: &str, pool: &mut Pool, media: &Media) -> Option<String> {
     }
 
     match route::route_for(&call) {
-        Route::Refused => {
+        None => {
             tracing::debug!(method = call.method(), "refused over WebRTC");
             Some(error_line(id, route::refusal(&call)))
         }
-        Route::To(service, lane) => {
+        Some((service, lane)) => {
             match pool.send(service, lane, line).await {
                 Ok(()) => None,
                 Err(e) => {

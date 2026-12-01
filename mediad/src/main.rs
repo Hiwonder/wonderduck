@@ -245,6 +245,15 @@ fn main() -> ExitCode {
     };
 
     runtime.block_on(async move {
+        // Claim this camera before starting capture, signalling or HTTP.
+        let (frame_lock, frame_listener) = match mediad::frame::bind(&args.frame_socket).await {
+            Ok(bound) => bound,
+            Err(error) => {
+                tracing::error!(error = %error, "cannot bind media.frame; refusing a partial start");
+                return ExitCode::FAILURE;
+            }
+        };
+
         let (web_host, web_port) = (args.host.clone(), args.web_port);
         let web_frame_socket = args.frame_socket.clone();
         tokio::spawn(async move {
@@ -328,16 +337,6 @@ fn main() -> ExitCode {
             }
         };
 
-        // A recorder or perception process asks the local Unix socket for one raw frame. It is
-        // deliberately not the datachannel: a snapshot is camera-sized, and control has to stay
-        // prompt even while a slow local reader is being served. `npu-bringup.md` names this.
-        let (frame_lock, frame_listener) = match mediad::frame::bind(&args.frame_socket).await {
-            Ok(bound) => bound,
-            Err(error) => {
-                tracing::error!(error = %error, "cannot bind media.frame; refusing a partial start");
-                return ExitCode::FAILURE;
-            }
-        };
         // After the pipeline, because it meters the pipeline's own frames — and only with a real
         // camera, since a test pattern has no sensor to write and the loop would spend the daemon's
         // life reporting that it cannot.

@@ -3,7 +3,7 @@
 pub mod camera;
 pub mod config;
 pub mod producer;
-pub mod route;
+mod route;
 pub mod session;
 mod snapshot;
 pub mod stream;

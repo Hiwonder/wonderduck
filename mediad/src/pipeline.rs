@@ -753,7 +753,7 @@ pub fn start(
     link_tee_branch(&tee, &video_queue).context("could not attach the video branch to the tee")?;
     link_tee_branch(&tee, &raw_queue).context("could not attach the raw branch to the tee")?;
     if let Some(branch) = stream_branch.as_ref() {
-        link_tee_branch(&tee, branch.head())
+        link_tee_branch(&tee, &branch.head)
             .context("could not attach the H.264 branch to the tee")?;
     }
 
@@ -977,8 +977,6 @@ struct EncodedQueue {
     /// Set when the queue overflowed: everything until the next keyframe is unusable to a reader
     /// that missed what came before it.
     awaiting_key: bool,
-    /// How many units were discarded, for the stream's own counters.
-    dropped: u64,
 }
 
 /// How many access units to hold. Two seconds at 15 fps, which is longer than any keyframe
@@ -991,31 +989,11 @@ impl Encoded {
     /// `None` means the encoder produced nothing in that time, which on a valved branch is the
     /// ordinary state: nobody is streaming, so nothing is being encoded.
     pub fn next_unit(&self) -> Option<(Vec<u8>, bool)> {
-        let mut units = self.0.units.lock().expect("not poisoned");
-        loop {
-            while let Some((bytes, keyframe)) = units.ready.pop_front() {
-                if units.awaiting_key && !keyframe {
-                    units.dropped += 1;
-                    continue;
-                }
-                units.awaiting_key = false;
-                return Some((bytes, keyframe));
-            }
-            let (again, timed_out) = self
-                .0
-                .arrived
-                .wait_timeout(units, FRAME_TIMEOUT)
-                .expect("not poisoned");
-            units = again;
-            if timed_out.timed_out() && units.ready.is_empty() {
-                return None;
-            }
-        }
-    }
-
-    /// Units discarded because a reader was behind. Cumulative.
-    pub fn dropped(&self) -> u64 {
-        self.0.units.lock().expect("not poisoned").dropped
+        let units = self.0.units.lock().expect("not poisoned");
+        let (mut units, _) = self.0.arrived
+            .wait_timeout_while(units, FRAME_TIMEOUT, |units| units.ready.is_empty())
+            .expect("not poisoned");
+        units.ready.pop_front()
     }
 
     fn push(&self, bytes: Vec<u8>, keyframe: bool) {
@@ -1024,10 +1002,13 @@ impl Encoded {
             // Behind by two seconds of video. Throwing away one unit would leave a hole that
             // corrupts everything referring across it, so the queue is emptied and the stream
             // resumes at the next keyframe.
-            units.dropped += units.ready.len() as u64;
             units.ready.clear();
             units.awaiting_key = true;
         }
+        if units.awaiting_key && !keyframe {
+            return;
+        }
+        units.awaiting_key = false;
         units.ready.push_back((bytes, keyframe));
         drop(units);
         self.0.arrived.notify_one();
@@ -1057,11 +1038,6 @@ pub struct StreamBranch {
 }
 
 impl StreamBranch {
-    /// What the tee links to: the head of the branch, not the valve behind it.
-    pub fn head(&self) -> &gst::Element {
-        &self.head
-    }
-
     /// Open the valve, and ask for a keyframe so a receiver has something to start on.
     ///
     /// Without the request a receiver waits for the encoder's own keyframe interval before its
@@ -2383,6 +2359,37 @@ fn open_control_channel(
 #[cfg(test)]
 mod stream_tests {
     use super::*;
+
+    #[test]
+    fn overflowing_h264_queue_waits_for_a_decodable_frame() {
+        let encoded = Encoded::default();
+        encoded.push(vec![0], true);
+        for _ in 0..ENCODED_DEPTH {
+            encoded.push(vec![1], false);
+        }
+        // A continuing stream of deltas must not extend a caller's wait for a keyframe.
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let writer = encoded.clone();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                // Finite even if a regression leaves next_unit waiting for every delta.
+                for _ in 0..10 {
+                    if stopped.recv_timeout(FRAME_TIMEOUT / 3).is_ok() {
+                        return;
+                    }
+                    writer.push(vec![2], false);
+                }
+                writer.push(vec![3], true);
+            });
+            let next = encoded.next_unit();
+            let _ = stop.send(());
+            assert_eq!(next, None);
+        });
+        encoded.push(vec![4], true);
+        encoded.push(vec![5], false);
+        assert_eq!(encoded.next_unit(), Some((vec![4], true)));
+        assert_eq!(encoded.next_unit(), Some((vec![5], false)));
+    }
 
     #[test]
     #[ignore = "requires the deployment webrtcsink plugin"]

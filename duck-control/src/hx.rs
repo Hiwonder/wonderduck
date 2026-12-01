@@ -331,24 +331,6 @@ impl HxIo {
         self.read_control_blocks(PRESENT_POSITION, PRESENT_POSITION_LEN).map(|_| ())
     }
 
-    /// Verify servo motion shaping without querying the IMU.
-    pub fn check_servo_motion_registers(&mut self) -> Result<usize> {
-        let mut fixed = 0;
-        let mut failed = Vec::new();
-        for id in HX_BUS_JOINT_IDS {
-            let result = self.read_register_block(id, ACCELERATION, 7)
-                .and_then(|block| self.check_servo_motion_registers_of(id, &block));
-            match result {
-                Ok(count) => fixed += count,
-                Err(error) => {
-                    failed.push(startup_config::servo_failure(id, &error));
-                    if self.status_unconfirmed { break; }
-                }
-            }
-        }
-        startup_config::startup_check_result(fixed, failed)
-    }
-
     fn check_servo_motion_registers_of(&mut self, id: u8, block: &[u8]) -> Result<usize> {
         let mut fixed = 0;
         for &(address, width, want) in MOTION_REGISTERS {
@@ -543,28 +525,6 @@ impl HxIo {
         Ok(ServoRelease::Verified)
     }
 
-    /// Encode the configured home pose for an explicit diagnostic ID list.
-    ///
-    /// The caller may omit joints, such as the mouth, or order IDs for a physical bus. Each ID
-    /// is looked up in `JOINT_IDS` before using the matching home angle and direction. Unknown
-    /// IDs have no defined home pose and are rejected before any serial I/O is attempted.
-    pub fn diagnostic_home_positions(ids: &[u8]) -> Result<Vec<u16>> {
-        let home = home_target();
-        ids.iter()
-            .map(|id| {
-                let index = JOINT_IDS
-                    .iter()
-                    .position(|configured| configured == id)
-                    .ok_or_else(|| {
-                        IoError::Bus(format!(
-                            "HX diagnostic home has no configured joint for ID {id}"
-                        ))
-                    })?;
-                encode_position(index, home[index])
-            })
-            .collect()
-    }
-
     /// Write raw position registers for a diagnostic probe.
     ///
     /// This deliberately does not enable torque, change gains, or wait for acknowledgements:
@@ -621,15 +581,6 @@ impl HxIo {
             self.accessory_motion = AccessoryMotion::default();
         }
         Ok(())
-    }
-
-    /// Set torque on an explicit diagnostic servo list and verify each servo's register.
-    ///
-    /// HX uses addressed `WRITE` for torque changes. A broadcast `SYNC_WRITE` never returns a
-    /// status frame, so a serial write alone cannot establish that a servo actually released.
-    /// ID 200 is an IMU and is never part of a torque list.
-    pub fn diagnostic_set_torque(&mut self, ids: &[u8], on: bool) -> Result<()> {
-        self.set_torque_ids(ids, on)
     }
 
     pub fn set_gain(&mut self, kp: u16) -> Result<()> {

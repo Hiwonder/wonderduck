@@ -394,7 +394,8 @@ impl Streamer {
         }
     }
 
-    pub fn with_timings(mut self, timings: Timings) -> Self {
+    #[cfg(test)]
+    fn with_timings(mut self, timings: Timings) -> Self {
         self.timings = timings;
         self
     }

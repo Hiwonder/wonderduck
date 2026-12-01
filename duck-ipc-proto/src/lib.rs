@@ -415,15 +415,10 @@ pub enum Call {
     /// Re-read every slot from disk; see [`method::ROBOT_RELOAD_POLICIES`].
     RobotReloadPolicies,
 
-    // ── policy.* ─────────────────────────────────────────────────────────────
 
-    // ── detector.* ───────────────────────────────────────────────────────────
 
-    // ── account.* ────────────────────────────────────────────────────────────
     RobotSubscribe(SubscribeParams),
-    // ── net.* ────────────────────────────────────────────────────────────────
 
-    // ── system.* ─────────────────────────────────────────────────────────────
 
     // ── pad.* ────────────────────────────────────────────────────────────────
     PadBindings,
@@ -519,11 +514,10 @@ impl Call {
         }
     }
 
-    pub fn destination(&self) -> Option<(Service, Lane)> {
+    pub fn destination(&self) -> (Service, Lane) {
         use Lane::*;
         use Service::*;
-        Some(match self {
-
+        match self {
             Call::Hello(_) => (Robot, Prompt),
 
             Call::RobotSafeToRestart
@@ -579,8 +573,7 @@ impl Call {
             Call::PadInput => (Pad, Stream),
             Call::TofStream => (Tof, Stream),
             Call::HeadImuStream => (Tof, Stream),
-
-        })
+        }
     }
 
     /// Parameters as they go on the wire. Methods that take none send `{}`, so every
@@ -2734,9 +2727,7 @@ pub struct ModelApiResult {
     pub model_api: u32,
 }
 
-// ── net.* results ────────────────────────────────────────────────────────────
 
-// ── system.* results ─────────────────────────────────────────────────────────
 
 // ── pad.* results ────────────────────────────────────────────────────────────
 

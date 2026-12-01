@@ -214,12 +214,12 @@ enum RobotCommand {
         json: bool,
     },
 
-    /// Reboot servos: every one of them, or only the ids given.
+    /// Request a servo reboot from the active motor backend.
     ///
-    /// The way back from a servo in hardware error (overload, overheating) without pulling the
-    /// battery. Torque goes off on every joint first, so hold the robot or have it down; the
-    /// rebooted servos come back with torque off and their gains restored on the next write.
-    /// Then `robot init` or Start.
+    /// Physical HX servos do not support this command. The daemon refuses the request
+    /// and leaves torque unchanged. On a backend that supports a reboot, support the
+    /// robot before sending it: torque is released on every joint, including when
+    /// only specific IDs are requested.
     RebootMotors {
         /// Servo ids, space separated. None means all.
         ids: Vec<u8>,
@@ -1021,32 +1021,35 @@ fn run_robot(socket: &Path, command: RobotCommand) -> Result<(), Failure> {
     let result = result_of(client.call(&call)?)?;
     if json {
         println!("{}", compact(&result));
-        return Ok(());
     }
 
-    // `mode` answers with a mode, not an intent result.
-    if let RobotCommand::Mode { .. } = command {
-        let mode: proto::ModeResult = decode(&result)?;
-        println!("{}", mode.mode);
-        return Ok(());
-    }
-
-    // `look` answers with the joints it chose, not an intent result.
-    if let RobotCommand::Look { .. } = command {
-        let look: proto::LookResult = decode(&result)?;
-        println!(
-            "head → neck_pitch {:+.2}  head_pitch {:+.2}  head_yaw {:+.2}  head_roll {:+.2} rad{}",
-            look.head.neck_pitch,
-            look.head.head_pitch,
-            look.head.head_yaw,
-            look.head.head_roll,
-            if look.clamped {
-                "\nout of reach — this is the closest the head can look"
-            } else {
-                ""
+    match &command {
+        RobotCommand::Mode { .. } => {
+            if !json {
+                let mode: proto::ModeResult = decode(&result)?;
+                println!("{}", mode.mode);
             }
-        );
-        return Ok(());
+            return Ok(());
+        }
+        RobotCommand::Look { .. } => {
+            if !json {
+                let look: proto::LookResult = decode(&result)?;
+                println!(
+                    "head → neck_pitch {:+.2}  head_pitch {:+.2}  head_yaw {:+.2}  head_roll {:+.2} rad{}",
+                    look.head.neck_pitch,
+                    look.head.head_pitch,
+                    look.head.head_yaw,
+                    look.head.head_roll,
+                    if look.clamped {
+                        "\nout of reach — this is the closest the head can look"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            return Ok(());
+        }
+        _ => {}
     }
 
     // An intent is a successful call that may report a refusal, and the exit code has to tell them
@@ -1057,6 +1060,9 @@ fn run_robot(socket: &Path, command: RobotCommand) -> Result<(), Failure> {
             .reason
             .unwrap_or_else(|| "the robot refused".to_owned());
         return Err(Failure::new(exit::REFUSED, reason));
+    }
+    if json {
+        return Ok(());
     }
     match command {
         RobotCommand::Init { .. } => println!("standing up — about two seconds to the home pose"),
