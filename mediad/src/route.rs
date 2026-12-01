@@ -64,6 +64,8 @@ fn permits(call: &proto::Call) -> bool {
         // Accessory pressure and Select are sent by the local gamepad daemon.
         RobotAccessoryTrigger(_) | RobotGamepadSelect => false,
         RobotWingFlap(_) => false,
+        // The local controller owns its speed limits and debug setting.
+        RobotManualSpeed(_) => false,
         // This assistance is owned by the local browser's short-lived control session.
         RobotObstacleStatus | RobotSetObstacle(_) | RobotHeadTracking(_) | RobotMotionTracking(_) | RobotCoordinatedTracking(_) | RobotMaze(_) => false,
         RobotLowVoltageStatus | RobotSetLowVoltage(_) | RobotLowVoltageRearm => false,

@@ -690,7 +690,7 @@ pub fn start(
     // the header): with pre-encoded input its congestion control cannot reach the encoder. So
     // there is nothing to tap and this is a second encoder — cheap on a VPU at a few frames a
     // second, and the reason the rate and the size are pinned here rather than left to the caller.
-    let stream_branch = build_stream_branch(&pipeline, out_width, out_height, fps)
+    let stream_branch = build_stream_branch(&pipeline, out_width, out_height, capture_rate)
         .inspect_err(|error| {
             tracing::warn!(
                 error = %format!("{error:#}"),
@@ -799,12 +799,14 @@ fn build_stream_branch(
     pipeline: &gst::Pipeline,
     width: u32,
     height: u32,
-    fps: u32,
+    capture_rate: gst::Fraction,
 ) -> Result<StreamBranch> {
-    // Rate and size for the streamed copy, independent of what the video track carries. Five a
-    // second at 640 is what a model wants and a fraction of the encode the WebRTC branch does.
-    const STREAM_FPS: u32 = 5;
-    const STREAM_LONGEST: u32 = 640;
+    let output_rate = capture_rate.min(gst::Fraction::new(crate::stream::H264Format::MAX_FPS, 1));
+    let output = crate::stream::H264Format::from_capture(
+        width,
+        height,
+        f64::from(capture_rate.numer()) / f64::from(capture_rate.denom()),
+    );
 
     let make = |name: &str| -> Result<gst::Element> {
         gst::ElementFactory::make(name)
@@ -831,30 +833,23 @@ fn build_stream_branch(
     // encoder a whole access unit to say nothing happened.
     let rate = gst::ElementFactory::make("videorate")
         .property("drop-only", true)
-        .property("max-rate", STREAM_FPS as i32)
+        .property("max-rate", crate::stream::H264Format::MAX_FPS)
         .build()
         .map_err(|_| anyhow!("no videorate element"))?;
 
     let scale = make("videoscale")?;
 
-    // The turn already happened before the tee, so this branch's input is upright and the aspect
-    // ratio here is the upright one.
-    let scale = (scale, {
-        let longest = width.max(height) as f32;
-        let factor = (STREAM_LONGEST as f32 / longest).min(1.0);
-        // Even dimensions: H.264 chroma is subsampled, and an odd width is a negotiation failure
-        // on some encoders and a green column on others.
-        let even = |value: f32| ((value.round() as u32).max(2) / 2) * 2;
-        gst::Caps::builder("video/x-raw")
-            .field("width", even(width as f32 * factor) as i32)
-            .field("height", even(height as f32 * factor) as i32)
-            .build()
-    });
     let caps = gst::ElementFactory::make("capsfilter")
-        .property("caps", &scale.1)
+        .property(
+            "caps",
+            gst::Caps::builder("video/x-raw")
+                .field("width", output.width as i32)
+                .field("height", output.height as i32)
+                .field("framerate", output_rate)
+                .build(),
+        )
         .build()
         .map_err(|_| anyhow!("no capsfilter element"))?;
-    let scale = scale.0;
 
     // The tee carries `UYVY` (see the capture caps above) and neither encoder takes it: `x264enc`
     // wants planar YUV, `mpph264enc` NV12. Without this the branch **fails to link at build time**,
@@ -950,11 +945,11 @@ fn build_stream_branch(
 
     tracing::info!(
         encoder = %encoder.factory().map(|f| f.name().to_string()).unwrap_or_default(),
-        fps = STREAM_FPS,
+        fps = output.fps,
         "an H.264 branch is available for streaming, shut until something asks"
     );
-    let _ = fps;
     Ok(StreamBranch {
+        output,
         head: queue,
         valve,
         encoder,
@@ -1053,6 +1048,7 @@ impl Encoded {
 /// at all, and `pipeline.rs`'s own history with a `videoflip` is why it is not rebuilt.
 #[derive(Clone)]
 pub struct StreamBranch {
+    pub output: crate::stream::H264Format,
     /// The branch's first element — its `queue`, which is what the tee's request pad links to.
     ///
     /// **Separate from the valve, and it cost a panic on the board to learn why.** Both were one
@@ -1079,6 +1075,11 @@ impl StreamBranch {
     /// working. `h264parse config-interval=-1` puts SPS and PPS in front of it, so that keyframe
     /// is enough on its own.
     pub fn open(&self) {
+        {
+            let mut units = self.encoded.0.units.lock().expect("not poisoned");
+            units.ready.clear();
+            units.awaiting_key = true;
+        }
         self.gate(false);
         self.request_keyframe();
     }
@@ -1110,9 +1111,8 @@ impl StreamBranch {
 
     /// Ask the encoder for a keyframe now.
     pub fn request_keyframe(&self) {
-        if let Some(pad) = self.encoder.static_pad("sink") {
-            // Upstream, on the encoder's sink pad: the event travels to the encoder, which is the
-            // element that can honour it. `all_headers` is what repeats SPS/PPS with it.
+        if let Some(pad) = self.encoder.static_pad("src") {
+            // The encoder handles upstream events arriving at its source pad.
             let event = gst_video::UpstreamForceKeyUnitEvent::builder()
                 .all_headers(true)
                 .build();
@@ -2779,4 +2779,37 @@ fn open_control_channel(
 
     tracing::info!(peer, "control channel open");
     Ok(Channel { inbound, outbound })
+}
+
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    #[test]
+    fn keyframe_request_reaches_the_encoder_source_pad() {
+        gst::init().unwrap();
+        let encoder: gst::Element = gst::Bin::new().upcast();
+        let (seen, received) = std::sync::mpsc::channel();
+        let pad = gst::Pad::builder(gst::PadDirection::Src)
+            .name("src")
+            .event_function(move |_, _, event| {
+                if let Ok(key) = gst_video::UpstreamForceKeyUnitEvent::parse(&event) {
+                    seen.send(key.all_headers).unwrap();
+                }
+                true
+            })
+            .build();
+        encoder.add_pad(&pad).unwrap();
+        pad.set_active(true).unwrap();
+        let branch = StreamBranch {
+            head: encoder.clone(),
+            valve: encoder.clone(),
+            encoder,
+            encoded: Encoded::default(),
+            output: crate::stream::H264Format::from_capture(640, 360, 30.0),
+        };
+        branch.request_keyframe();
+        assert!(received.try_recv().unwrap());
+    }
 }

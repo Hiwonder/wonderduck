@@ -786,6 +786,7 @@ impl Server {
             | Call::RobotPrecisionMove(_)
             | Call::RobotObstacleStatus
             | Call::RobotSetObstacle(_)
+            | Call::RobotManualSpeed(_)
             | Call::RobotLowVoltageStatus
             | Call::RobotSetLowVoltage(_)
             | Call::RobotLowVoltageRearm

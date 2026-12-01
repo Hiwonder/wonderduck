@@ -238,7 +238,7 @@ fn permits(call: &proto::Call) -> bool {
         // about the stream, not about any one of them.
         RobotHumanControl(_) | RobotMove(_) | RobotPrecisionMove(_) | RobotHead(_) | RobotHeadTracking(_) | RobotMotionTracking(_) | RobotCoordinatedTracking(_) | RobotMaze(_) | RobotLook(_) | RobotPose(_) | RobotMouth(_)
         | RobotAccessoryTrigger(_) | RobotGamepadSelect | RobotWingFlap(_)
-        | RobotObstacleStatus | RobotSetObstacle(_)
+        | RobotObstacleStatus | RobotSetObstacle(_) | RobotManualSpeed(_)
         | RobotLowVoltageStatus | RobotSetLowVoltage(_) | RobotLowVoltageRearm => false,
 
         // **Not teleop either, and it sat in that group for the same reason a skill did**: it was

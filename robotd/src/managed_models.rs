@@ -135,7 +135,7 @@ pub fn load(params_path: &Path) -> Result<Paths, String> {
 }
 
 /// Prepare a replacement configuration without changing what a restart would load.
-pub fn stage(params_path: &Path, id: &str, model: &str, path: &Path, sha256: &str) -> Result<(PathBuf, PathBuf), String> {
+pub fn stage(params_path: &Path, id: &str, model: &str, path: &Path, sha256: &str) -> Result<StagedConfig, String> {
     let mut paths = load(params_path)?;
     if proto::is_custom_model_id(model) && crate::params::is_none_sentinel(path) {
         if paths.remove(model).is_none() {
@@ -147,15 +147,18 @@ pub fn stage(params_path: &Path, id: &str, model: &str, path: &Path, sha256: &st
     stage_paths(params_path, id, &paths)
 }
 
-fn stage_paths(params_path: &Path, id: &str, paths: &Paths) -> Result<(PathBuf, PathBuf), String> {
+fn stage_paths(params_path: &Path, id: &str, paths: &Paths) -> Result<StagedConfig, String> {
     let final_path = config_path(params_path);
     let staged = final_path.with_extension(format!("models.{id}.tmp"));
     let data = serde_json::to_vec_pretty(paths).map_err(|e| e.to_string())?;
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&staged)
         .map_err(|e| format!("{}: {e}", staged.display()))?;
+    // Own the name only after create_new succeeds. A write error must not remove an
+    // earlier operation's file if the exclusive open itself failed.
+    let config = StagedConfig { temporary: staged, destination: final_path, renamed: false };
     file.write_all(&data).and_then(|()| file.sync_all())
-        .map_err(|e| format!("{}: {e}", staged.display()))?;
-    Ok((staged, final_path))
+        .map_err(|e| format!("{}: {e}", config.temporary.display()))?;
+    Ok(config)
 }
 
 /// Keep the established slot API and managed paths consistent on later restarts.
@@ -177,34 +180,53 @@ pub fn record_legacy(params_path: &Path, slots: &[crate::params::Slot], path: Op
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?.as_nanos();
     let id = format!("legacy-{}-{nonce}", std::process::id());
-    let (staged, destination) = stage_paths(params_path, &id, &paths)?;
-    commit(&staged, &destination).map_err(|error| match error {
+    stage_paths(params_path, &id, &paths)?.commit().map_err(|error| match error {
         CommitError::NotApplied(error) | CommitError::Uncertain(error) => error,
     })
 }
 
 pub enum CommitError { NotApplied(String), Uncertain(String) }
 
-pub fn commit(staged: &Path, final_path: &Path) -> Result<(), CommitError> {
-    std::fs::rename(staged, final_path)
-        .map_err(|e| CommitError::NotApplied(format!("{}: {e}", final_path.display())))?;
-    let directory = final_path.parent().unwrap_or_else(|| Path::new("."));
-    std::fs::File::open(directory).and_then(|directory| directory.sync_all())
-        .map_err(|e| CommitError::Uncertain(format!("配置已替换，但无法同步目录 {}: {e}", directory.display())))
+/// Dropping an unpublished configuration, including one left in a worker channel,
+/// removes only the unique temporary file this operation created.
+pub struct StagedConfig {
+    temporary: PathBuf,
+    destination: PathBuf,
+    renamed: bool,
 }
 
-pub fn commit_checked(staged: &Path, final_path: &Path, candidate: &Path, expected: &str) -> Result<(), CommitError> {
-    if crate::params::is_none_sentinel(candidate) {
-        return commit(staged, final_path);
+impl Drop for StagedConfig {
+    fn drop(&mut self) {
+        if !self.renamed && let Err(error) = std::fs::remove_file(&self.temporary)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(%error, path = %self.temporary.display(), "cannot remove staged model configuration");
+        }
     }
-    use sha2::{Digest, Sha256};
-    let bytes = std::fs::read(candidate)
-        .map_err(|error| CommitError::NotApplied(format!("{}: {error}", candidate.display())))?;
-    let digest = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
-    if digest != expected {
-        return Err(CommitError::NotApplied("模型文件在校验期间发生变化".into()));
+}
+
+impl StagedConfig {
+    fn commit(mut self) -> Result<(), CommitError> {
+        std::fs::rename(&self.temporary, &self.destination)
+            .map_err(|e| CommitError::NotApplied(format!("{}: {e}", self.destination.display())))?;
+        self.renamed = true;
+        let directory = self.destination.parent().unwrap_or_else(|| Path::new("."));
+        std::fs::File::open(directory).and_then(|directory| directory.sync_all())
+            .map_err(|e| CommitError::Uncertain(format!("配置已替换，但无法同步目录 {}: {e}", directory.display())))
     }
-    commit(staged, final_path)
+
+    pub fn commit_checked(self, candidate: &Path, expected: &str) -> Result<(), CommitError> {
+        if !crate::params::is_none_sentinel(candidate) {
+            use sha2::{Digest, Sha256};
+            let bytes = std::fs::read(candidate)
+                .map_err(|error| CommitError::NotApplied(format!("{}: {error}", candidate.display())))?;
+            let digest = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
+            if digest != expected {
+                return Err(CommitError::NotApplied("模型文件在校验期间发生变化".into()));
+            }
+        }
+        self.commit()
+    }
 }
 
 pub fn apply_paths(policy: &mut crate::params::PolicyParams, paths: &Paths) {
@@ -248,4 +270,40 @@ pub fn verify_loaded(models: &[proto::ManagedModel], paths: &Paths) -> Result<()
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::*;
+
+    #[test]
+    fn failed_and_abandoned_stages_preserve_the_last_published_configuration() {
+        let directory = std::env::temp_dir().join(format!("robotd-model-stage-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let params = directory.join("robotd.toml");
+        let live = config_path(&params);
+        std::fs::write(&live, "{}").unwrap();
+        let candidate = directory.join("model");
+        std::fs::write(&candidate, "changed model").unwrap();
+        let make_stage = || stage(&params, "check", "walk", &candidate, "expected").unwrap();
+
+        let queued = make_stage();
+        let temporary = queued.temporary.clone();
+        // A create_new collision cannot unlink the first owner's file.
+        assert!(stage(&params, "check", "walk", &candidate, "expected").is_err());
+        assert!(temporary.is_file());
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        assert!(send.send(queued).is_ok());
+        drop(receive);
+        assert!(!temporary.exists());
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "{}");
+
+        assert!(matches!(make_stage().commit_checked(&candidate, "expected"), Err(CommitError::NotApplied(_))));
+        assert!(!temporary.exists());
+        assert_eq!(std::fs::read_to_string(&live).unwrap(), "{}");
+        assert!(make_stage().commit().is_ok());
+        assert!(!temporary.exists());
+        assert_eq!(load(&params).unwrap()["walk"].path, candidate);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }

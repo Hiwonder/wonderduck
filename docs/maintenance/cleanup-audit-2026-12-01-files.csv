@@ -1,0 +1,646 @@
+﻿仓库,相对主仓路径,工作树状态,字节,上游 main 同路径比较,上游 11月16日同路径比较,Cargo 包,产品入口的包级依赖闭包,建议,报告分组,依据或用途
+主仓,.cargo/config.toml,已跟踪,1231,同路径相同,同路径相同,,,保留/局部审查,工程文件,README、许可证或构建、版本管理配置
+主仓,.gitignore,已跟踪,2303,同路径不同,同路径不同,,,保留/局部审查,工程文件,README、许可证或构建、版本管理配置
+主仓,.gitmodules,已跟踪,127,上游无此路径,上游无此路径,,,保留/局部审查,工程文件,README、许可证或构建、版本管理配置
+主仓,Cargo.lock,已跟踪,133776,同路径不同,同路径不同,,,保留/局部审查,工程文件,README、许可证或构建、版本管理配置
+主仓,Cargo.toml,已跟踪,6158,同路径不同,同路径不同,,,局部整理,A4 / D,重复默认成员、上游工作流说明，保留包与共享约束
+主仓,LICENSE,已跟踪,11357,同路径相同,同路径相同,,,保留/局部审查,工程文件,README、许可证或构建、版本管理配置
+主仓,README.md,已跟踪,9259,同路径不同,同路径不同,,,保留/局部审查,工程文件,README、许可证或构建、版本管理配置
+主仓,README_zh.md,已跟踪,8891,上游无此路径,上游无此路径,,,保留/局部审查,工程文件,README、许可证或构建、版本管理配置
+主仓,assets/prompt-sounds/duck1.wav,已跟踪,83716,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck10.wav,已跟踪,94304,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck11.wav,已跟踪,141988,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck12.wav,已跟踪,91860,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck13.wav,已跟踪,92160,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck14.wav,已跟踪,86024,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck15.wav,已跟踪,122584,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck16.wav,已跟踪,98676,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck2.wav,已跟踪,97320,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck3.wav,已跟踪,189300,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck4.wav,已跟踪,89856,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck5.wav,已跟踪,60080,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck6.wav,已跟踪,90728,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck7.wav,已跟踪,104988,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck8.wav,已跟踪,55576,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/duck9.wav,已跟踪,117792,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/low_battery.wav,已跟踪,144044,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/0.wav,已跟踪,21674,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/1.wav,已跟踪,19812,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/2.wav,已跟踪,21630,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/3.wav,已跟踪,24450,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/4.wav,已跟踪,24784,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/5.wav,已跟踪,20958,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/6.wav,已跟踪,21458,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/7.wav,已跟踪,23576,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/8.wav,已跟踪,21004,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/9.wav,已跟踪,21604,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/a.wav,已跟踪,21352,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/b.wav,已跟踪,20256,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/c.wav,已跟踪,25072,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/d.wav,已跟踪,20086,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/e.wav,已跟踪,20490,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/f.wav,已跟踪,23574,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/g.wav,已跟踪,20780,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/h.wav,已跟踪,27312,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/i.wav,已跟踪,21144,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/j.wav,已跟踪,21068,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/k.wav,已跟踪,21962,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/l.wav,已跟踪,24096,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/m.wav,已跟踪,23932,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/n.wav,已跟踪,18436,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/o.wav,已跟踪,19424,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/p.wav,已跟踪,23208,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/q.wav,已跟踪,24276,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/r.wav,已跟踪,23546,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/s.wav,已跟踪,25368,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/t.wav,已跟踪,22626,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/u.wav,已跟踪,22356,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/v.wav,已跟踪,22156,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/w.wav,已跟踪,33110,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/x.wav,已跟踪,25940,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/y.wav,已跟踪,20824,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/network/z.wav,已跟踪,24116,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,assets/prompt-sounds/startup.wav,已跟踪,147884,上游无此路径,上游无此路径,,,保留,C2,发布清单或按字符/音效动态加载
+主仓,btd/Cargo.toml,已跟踪,2575,同路径不同,同路径不同,btd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,btd/src/bluez.rs,已跟踪,56829,同路径不同,同路径不同,btd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,btd/src/chorale.rs,已跟踪,20127,同路径不同,同路径不同,btd,,按功能退役,B7,合唱；声音库与普通提示音另有消费者
+主仓,btd/src/lib.rs,已跟踪,2119,同路径不同,同路径不同,btd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,btd/src/link.rs,已跟踪,5353,同路径不同,同路径不同,btd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,btd/src/main.rs,已跟踪,8134,同路径不同,同路径不同,btd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,btd/src/pairing.rs,已跟踪,5756,同路径不同,同路径不同,btd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,btd/src/route.rs,已跟踪有修改,34409,同路径不同,同路径不同,btd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,btd/src/session.rs,已跟踪,13121,同路径不同,同路径不同,btd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,btd/src/upstream.rs,已跟踪,11365,同路径不同,同路径不同,btd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,btd/systemd/btd.service,已跟踪,3802,同路径不同,同路径不同,btd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,btd/systemd/sysusers.d/btd.conf,已跟踪,1201,同路径不同,同路径不同,btd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/Cargo.toml,已跟踪,2332,同路径不同,同路径不同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/src/bluez.rs,已跟踪,42217,同路径不同,同路径不同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/src/identity.rs,已跟踪,3388,同路径不同,同路径不同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/src/lib.rs,已跟踪,1907,同路径不同,同路径不同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/src/logs.rs,已跟踪,10347,同路径不同,同路径不同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/src/main.rs,已跟踪,25738,同路径不同,同路径不同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/src/net.rs,已跟踪,8798,同路径不同,同路径不同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/src/nm.rs,已跟踪,33990,同路径不同,同路径不同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/src/pad.rs,已跟踪,12214,同路径不同,同路径不同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/src/power.rs,已跟踪,2527,同路径相同,同路径相同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/src/store.rs,已跟踪,8466,同路径不同,同路径不同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/src/units.rs,已跟踪,8779,同路径不同,同路径不同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,configd/systemd/configd.service,已跟踪,5583,同路径不同,同路径不同,configd,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,deploy/aic8800-logging.conf,已跟踪,125,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/audio/aic3104-i2c3.dts,已跟踪,3039,同路径相同,同路径相同,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/audio/aic3104-init.sh,已跟踪,2301,同路径相同,同路径相同,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/audio/aic3x-dkms/Makefile,已跟踪,420,同路径相同,同路径相同,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/audio/aic3x-dkms/dkms.conf,已跟踪,440,同路径相同,同路径相同,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/audio/aic3x-dkms/tlv320aic3x-i2c.c,已跟踪,1824,同路径相同,同路径相同,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/audio/aic3x-dkms/tlv320aic3x.c,已跟踪,63877,同路径相同,同路径相同,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/audio/aic3x-dkms/tlv320aic3x.h,已跟踪,8781,同路径相同,同路径相同,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/audio/i2c3-pihat.dts,已跟踪,2946,同路径相同,同路径相同,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/audio/i2c4-sensor.dts,已跟踪,354,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/audio/i2c5-sensor.dts,已跟踪,338,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/audio/rk3566-i2s1-audio.dts,已跟踪,2902,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/input/99-device-access.rules,已跟踪,202,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/input/99-gamepad-pairing.rules,已跟踪,196,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/journald.conf.d/10-robot.conf,已跟踪,2338,同路径不同,同路径不同,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/overlays/rk3568-npu-enable.dts,已跟踪,1375,同路径相同,同路径相同,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/rk3566/imx219-binning.patch,已跟踪,5484,上游无此路径,上游无此路径,,,确认外部镜像后决定,B12,仓内未找到自动应用者
+主仓,deploy/robotd.toml,已跟踪,29562,同路径不同,同路径不同,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/00-header,已跟踪,43,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/10-help-text,已跟踪,153,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/clean-pulse-default,已跟踪,521,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/cups-filters.conf,已跟踪,55,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/device-version.json,已跟踪,62,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/expand-rootfs,已跟踪,2193,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/fstab-root-uuid.py,已跟踪,3564,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/locale,已跟踪,13,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/logrotate-rsyslog,已跟踪,607,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/media-runtime-run,已跟踪,499,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/regulatory-db.pub,已跟踪,451,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/reset-bluetooth-pairings,已跟踪,1413,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/runtime-release.pub,已跟踪,178,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/terminal-status.bash,已跟踪,209,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/usbmount-if-needed,已跟踪,296,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/system/wonderduck-policy-manifest.json,已跟踪,237,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/systemd/bluetooth-auto-trust.service,已跟踪,284,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/systemd/bluetooth-pairable.service,已跟踪,544,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/systemd/journald.conf.d/90-storage-limits.conf,已跟踪,197,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/systemd/logrotate.timer.d/hourly.conf,已跟踪,139,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/systemd/padd.service.d/source.conf,已跟踪,382,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/systemd/robotd.service.d/source.conf,已跟踪,870,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/systemd/usbmount@.service.d/skip-mounted.conf,已跟踪,102,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/systemd/webpadd.service.d/recording.conf,已跟踪,116,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/systemd/wonderduck-prompt-sounds.service,已跟踪,379,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/trusted_keys/release-1.pub,已跟踪,114,同路径相同,同路径相同,,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,deploy/trusted_keys/release-2.pub,已跟踪,114,同路径相同,同路径相同,,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,deploy/trusted_keys/release-3.pub,已跟踪,114,同路径相同,同路径相同,,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,deploy/unoq/99-wonderduck-ps3-led.rules,已跟踪,323,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/arduino-router-affinity.conf,已跟踪,164,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/board.env,已跟踪,380,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/build-camera-dtb.sh,已跟踪,3349,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/build-libcamera-ope.sh,已跟踪,1729,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/camera-launch,已跟踪,2552,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/convert-object-gpu-param.py,已跟踪,3841,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/firmware/bridge_buffers.h,已跟踪,259,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/firmware/build.py,已跟踪,3558,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/firmware/feedback-investigation.md,已跟踪,30299,上游无此路径,上游无此路径,,,可归档,B12,实测资料，有维护价值
+主仓,deploy/unoq/firmware/rpclite/duck_msgpack_frame.h,已跟踪,2784,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/firmware/rpclite/parse_packet.txt,已跟踪,1417,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/firmware/wonderduck_bridge/tof_i2c.h,已跟踪,6090,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/firmware/wonderduck_bridge/wonderduck_bridge.ino,已跟踪,14016,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/gpu-runner/CMakeLists.txt,已跟踪,294,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/gpu-runner/README.md,已跟踪,1463,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/imx219-raw-denoise.h,已跟踪,3640,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/imx219.yaml,已跟踪,2185,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/install-camera-library.sh,已跟踪,1376,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/install-services.sh,已跟踪,3605,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/install-wifi-manager.sh,已跟踪,980,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/libcamera-imx219-denoise.patch,已跟踪,5445,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/libcamera-ope.patch,已跟踪,6685,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/object-gpu-runner.cpp,已跟踪,8261,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/overlays/wonderduck-exp-camera.dts,已跟踪,1561,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/ps3-player-led.py,已跟踪,1234,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/recover-audio.sh,已跟踪,1412,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/rest.csv,已跟踪,1206,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/robotd.service,已跟踪,842,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/run-robotd.sh,已跟踪,1214,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/set-uart-affinity.sh,已跟踪,269,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/test_unoq_io.py,已跟踪,5719,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/unoq_io.py,已跟踪,16159,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/wifi-hotspot-band.conf,已跟踪,54,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/wonderduck-unoq-audio-recover.service,已跟踪,274,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/wonderduck-unoq-bridge.service,已跟踪,572,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/unoq/wonderduck-unoq.sudoers,已跟踪,816,上游无此路径,上游无此路径,,,保留/核对部署,板级支持,安装、固件、镜像或维护输入；外部镜像依赖另核
+主仓,deploy/updater.toml,已跟踪,9219,同路径不同,同路径不同,,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,duck-ble/Cargo.toml,已跟踪,1052,同路径相同,同路径相同,duck-ble,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,duck-ble/src/adv.rs,已跟踪,5518,同路径不同,同路径不同,duck-ble,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,duck-ble/src/framing.rs,已跟踪,8753,同路径不同,同路径不同,duck-ble,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,duck-ble/src/gatt.rs,已跟踪,2510,同路径不同,同路径不同,duck-ble,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,duck-ble/src/lib.rs,已跟踪,1184,同路径不同,同路径不同,duck-ble,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,duck-control/Cargo.toml,已跟踪,2810,同路径不同,同路径不同,duck-control,"robotd,padd,webpadd",局部整理,A3,只移除报告点名的直接依赖
+主仓,duck-control/src/accel_calibration.rs,已跟踪,10318,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/bus.rs,已跟踪,31033,同路径不同,同路径不同,duck-control,"robotd,padd,webpadd",保留/局部决策,B5,Dynamixel 后端及换件逻辑；该包还有控制主链
+主仓,duck-control/src/execution_timing.rs,已跟踪,5745,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/fall.rs,已跟踪,7600,同路径不同,同路径不同,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/gyro_calibration.rs,已跟踪,5314,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/gyro_gains.rs,已跟踪,2870,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx.rs,已跟踪,76006,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx/calibration_recovery.rs,已跟踪,11649,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx/diagnostics.rs,已跟踪,8429,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx/frames.rs,已跟踪,3649,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx/gyro_gains.rs,已跟踪,2949,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx/imu_reference.rs,已跟踪,5632,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx/imu_source.rs,已跟踪,12066,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx/observations.rs,已跟踪,29387,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx/position_gain.rs,已跟踪,1994,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx/sensing.rs,已跟踪,21813,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx/servo_diagnostics.rs,已跟踪,1657,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx/startup_config.rs,已跟踪,9489,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/hx/unoq_feedback_tests.rs,已跟踪,3981,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留,测试,硬件适配的无硬件回归或测试输入
+主仓,duck-control/src/i2c_imu.rs,已跟踪,20051,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/imu.rs,已跟踪,11588,同路径不同,同路径不同,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/imu_host.rs,已跟踪,12592,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/imu_timing.rs,已跟踪,6586,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/io.rs,已跟踪,26960,同路径不同,同路径不同,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/lib.rs,已跟踪,1202,同路径不同,同路径不同,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/manual_head.rs,已跟踪,2260,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/model.rs,已跟踪,12083,同路径不同,同路径不同,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/obs.rs,已跟踪,11221,同路径不同,同路径不同,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/policy.rs,已跟踪,39403,同路径不同,同路径不同,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/policy/precision.rs,已跟踪,5289,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/read_diagnostic.rs,已跟踪,3727,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/roll_phase.rs,已跟踪,4873,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/safety.rs,已跟踪,25597,同路径不同,同路径不同,duck-control,"robotd,padd,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-control/src/servo_diagnostics.rs,已跟踪,4662,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",局部整理,A5,候选限于私有离线解码，保留公开记录格式
+主仓,duck-control/src/sim.rs,已跟踪,12560,同路径不同,同路径不同,duck-control,"robotd,padd,webpadd",开发能力决策,B6,MuJoCo/TCP 或多机模拟广播，与 --fake 分开
+主仓,duck-control/tests/hx_individual_observation.rs,已跟踪,10673,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留,测试,硬件适配的无硬件回归或测试输入
+主仓,duck-control/tests/hx_startup_individual.rs,已跟踪,11838,上游无此路径,上游无此路径,duck-control,"robotd,padd,webpadd",保留,测试,硬件适配的无硬件回归或测试输入
+主仓,duck-detect/Cargo.toml,已跟踪,1223,同路径不同,同路径不同,duck-detect,"mediad,webpadd",局部整理,A3,只移除报告点名的直接依赖
+主仓,duck-detect/src/lib.rs,已跟踪,6311,同路径不同,同路径不同,duck-detect,"mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-detect/src/objects.rs,已跟踪,2608,上游无此路径,上游无此路径,duck-detect,"mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-detect/src/onnx.rs,已跟踪,4500,同路径不同,同路径不同,duck-detect,"mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-detect/src/rga.rs,已跟踪,5518,上游无此路径,上游无此路径,duck-detect,"mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-detect/src/rknn.rs,已跟踪,22171,同路径不同,同路径不同,duck-detect,"mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-ether/Cargo.toml,已跟踪,568,同路径相同,同路径相同,duck-ether,,局部整理,A3,只移除报告点名的直接依赖
+主仓,duck-ether/src/main.rs,已跟踪,16338,同路径不同,同路径不同,duck-ether,,开发能力决策,B6,MuJoCo/TCP 或多机模拟广播，与 --fake 分开
+主仓,duck-ipc-proto/Cargo.toml,已跟踪,746,同路径不同,同路径不同,duck-ipc-proto,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-ipc-proto/src/lib.rs,已跟踪,309031,同路径不同,同路径不同,duck-ipc-proto,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-ipc-proto/src/mouth_audio.rs,已跟踪,2324,上游无此路径,上游无此路径,duck-ipc-proto,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duck-ipc-proto/src/mouth_gesture.rs,已跟踪,3198,上游无此路径,上游无此路径,duck-ipc-proto,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,duckctl/Cargo.toml,已跟踪,4275,同路径不同,同路径不同,duckctl,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,duckctl/src/main.rs,已跟踪,126426,同路径不同,同路径不同,duckctl,,按套件决策,B2,旧 BLE、配置或上位机功能
+主仓,extensions/network/wifi-manager.service,已跟踪,316,上游无此路径,上游无此路径,,,保留,C4,WonderDuck Wi-Fi 管理
+主仓,extensions/network/wifi_conf.py,已跟踪,3042,上游无此路径,上游无此路径,,,保留,C4,WonderDuck Wi-Fi 管理
+主仓,extensions/network/wifi_manager.py,已跟踪,11321,上游无此路径,上游无此路径,,,保留,C4,WonderDuck Wi-Fi 管理
+主仓,extensions/network/wifi_network.py,已跟踪,6991,上游无此路径,上游无此路径,,,保留,C4,WonderDuck Wi-Fi 管理
+主仓,hooks/postinstall,已跟踪,9180,同路径不同,同路径不同,,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,hooks/preinstall.in,已跟踪,10071,同路径不同,同路径不同,,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,kinematics/Cargo.toml,已跟踪,792,同路径不同,同路径不同,kinematics,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,kinematics/assets/alpha/robot_walk.xml,已跟踪,6881,同路径相同,同路径相同,kinematics,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,kinematics/src/hand.rs,已跟踪,9182,同路径不同,同路径不同,kinematics,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,kinematics/src/head.rs,已跟踪,9769,同路径不同,同路径不同,kinematics,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,kinematics/src/lib.rs,已跟踪,9849,同路径不同,同路径不同,kinematics,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,kinematics/src/math.rs,已跟踪,4703,同路径不同,同路径不同,kinematics,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,kinematics/src/mjcf.rs,已跟踪,7298,同路径相同,同路径相同,kinematics,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,kinematics/src/tof.rs,已跟踪,9692,同路径不同,同路径不同,kinematics,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,kinematics/src/visual_tracking.rs,已跟踪,20579,上游无此路径,上游无此路径,kinematics,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/Cargo.toml,已跟踪,9009,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/camera.rs,已跟踪,13027,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/config.rs,已跟踪,2054,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/detect.rs,已跟踪,14609,同路径不同,同路径不同,mediad,mediad,可选退役或部分拆分,B4,独立对外入口；文件可能还服务于本地快照/诊断
+主仓,mediad/src/exposure.rs,已跟踪,22854,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/frame.rs,已跟踪,11464,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/lib.rs,已跟踪,3343,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/main.rs,已跟踪有修改,36124,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/pipeline.rs,已跟踪有修改,129587,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/preview_filter.rs,已跟踪,21045,上游无此路径,上游无此路径,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/producer.rs,已跟踪,7949,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/relay.rs,已跟踪,66427,同路径不同,同路径不同,mediad,mediad,可选退役,B3,HF/TURN/远程桥接，须先明确远程能力支持范围
+主仓,mediad/src/route.rs,已跟踪有修改,20492,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/session.rs,已跟踪有修改,16156,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/snapshot.rs,已跟踪,4486,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/stream.rs,已跟踪有修改,41716,同路径不同,同路径不同,mediad,mediad,可选退役或部分拆分,B4,独立对外入口；文件可能还服务于本地快照/诊断
+主仓,mediad/src/turn.rs,已跟踪,14718,同路径不同,同路径不同,mediad,mediad,可选退役,B3,HF/TURN/远程桥接，须先明确远程能力支持范围
+主仓,mediad/src/upstream.rs,已跟踪,9365,同路径不同,同路径不同,mediad,mediad,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,mediad/src/web.rs,已跟踪,6357,同路径不同,同路径不同,mediad,mediad,可选退役或部分拆分,B4,独立对外入口；文件可能还服务于本地快照/诊断
+主仓,mediad/systemd/mediad.service,已跟踪,8340,同路径不同,同路径不同,mediad,mediad,确认镜像契约,B1,包内独立 unit/用户模板，另有 WonderDuck 启动链
+主仓,mediad/systemd/sysusers.d/mediad.conf,已跟踪,1068,同路径相同,同路径相同,mediad,mediad,确认镜像契约,B1,包内独立 unit/用户模板，另有 WonderDuck 启动链
+主仓,mediad/webclient/index.html,已跟踪,88667,同路径不同,同路径不同,mediad,mediad,可选退役或部分拆分,B4,独立对外入口；文件可能还服务于本地快照/诊断
+主仓,odometry/Cargo.toml,已跟踪,751,同路径相同,同路径相同,odometry,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,odometry/src/anchors.rs,已跟踪,3217,同路径不同,同路径不同,odometry,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,odometry/src/lib.rs,已跟踪,9282,同路径不同,同路径不同,odometry,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,pad-imu/Cargo.toml,已跟踪,528,同路径相同,同路径相同,pad-imu,"padd,robotctl",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,pad-imu/src/lib.rs,已跟踪,15735,同路径不同,同路径不同,pad-imu,"padd,robotctl",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,padd/Cargo.toml,已跟踪,2457,同路径不同,同路径不同,padd,padd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,padd/src/connection.rs,已跟踪,8352,上游无此路径,上游无此路径,padd,padd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,padd/src/control.rs,已跟踪,10806,上游无此路径,上游无此路径,padd,padd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,padd/src/head_feedback.rs,已跟踪,3213,上游无此路径,上游无此路径,padd,padd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,padd/src/main.rs,已跟踪,65995,同路径不同,同路径不同,padd,padd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,padd/src/precision_drive.rs,已跟踪,9635,上游无此路径,上游无此路径,padd,padd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,padd/src/precision_input.rs,已跟踪,8967,上游无此路径,上游无此路径,padd,padd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,padd/src/ps3_idle.rs,已跟踪,7332,上游无此路径,上游无此路径,padd,padd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,padd/src/ps3_trigger.rs,已跟踪,3557,上游无此路径,上游无此路径,padd,padd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,padd/src/tap.rs,已跟踪,40269,同路径不同,同路径不同,padd,padd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,padd/systemd/padd.service,已跟踪,5328,同路径不同,同路径不同,padd,padd,确认镜像契约,B1,包内独立 unit/用户模板，另有 WonderDuck 启动链
+主仓,padd/systemd/sysusers.d/padd.conf,已跟踪,1126,同路径相同,同路径相同,padd,padd,确认镜像契约,B1,包内独立 unit/用户模板，另有 WonderDuck 启动链
+主仓,pet-detect/Cargo.toml,已跟踪,865,同路径不同,同路径不同,pet-detect,robotd,按功能退役,B9,主程序条件调用分类库，并有独立诊断命令
+主仓,pet-detect/src/bin/detect.rs,已跟踪,2726,同路径相同,同路径相同,pet-detect,robotd,按功能退役,B9,主程序条件调用分类库，并有独立诊断命令
+主仓,pet-detect/src/lib.rs,已跟踪,12324,同路径不同,同路径不同,pet-detect,robotd,按功能退役,B9,主程序条件调用分类库，并有独立诊断命令
+主仓,pet-detect/src/worker.rs,已跟踪,17654,同路径不同,同路径不同,pet-detect,robotd,按功能退役,B9,主程序条件调用分类库，并有独立诊断命令
+主仓,robotctl/Cargo.toml,已跟踪,2897,同路径不同,同路径不同,robotctl,robotctl,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotctl/assets/duck.bin,已跟踪,68622,同路径不同,同路径不同,robotctl,robotctl,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotctl/src/camera.rs,已跟踪,8290,同路径不同,同路径不同,robotctl,robotctl,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotctl/src/cells.rs,已跟踪,1847,同路径相同,同路径相同,robotctl,robotctl,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotctl/src/configure.rs,已跟踪,40953,同路径不同,同路径不同,robotctl,robotctl,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotctl/src/duck.rs,已跟踪,27324,同路径不同,同路径不同,robotctl,robotctl,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotctl/src/frame.rs,已跟踪,2926,同路径不同,同路径不同,robotctl,robotctl,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotctl/src/imu_view.rs,已跟踪,8734,同路径不同,同路径不同,robotctl,robotctl,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotctl/src/main.rs,已跟踪,226858,同路径不同,同路径不同,robotctl,robotctl,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotctl/src/monitor.rs,已跟踪,142440,同路径不同,同路径不同,robotctl,robotctl,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotctl/src/path_map.rs,已跟踪,9239,同路径不同,同路径不同,robotctl,robotctl,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotctl/src/show.rs,已跟踪,16041,同路径不同,同路径不同,robotctl,robotctl,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd-params/Cargo.toml,已跟踪,1411,同路径不同,同路径不同,robotd-params,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd-params/src/edit.rs,已跟踪,30294,同路径不同,同路径不同,robotd-params,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd-params/src/gamepad_idle.rs,已跟踪,1221,上游无此路径,上游无此路径,robotd-params,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd-params/src/idle.rs,已跟踪,2137,上游无此路径,上游无此路径,robotd-params,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd-params/src/lib.rs,已跟踪,104913,同路径不同,同路径不同,robotd-params,"robotd,padd,robotctl,mediad,webpadd",保留/局部决策,B5 / B7 / B8 / B9,共享配置与可选功能默认值
+主仓,robotd-params/src/registry.rs,已跟踪,21948,同路径不同,同路径不同,robotd-params,"robotd,padd,robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/Cargo.toml,已跟踪,1452,同路径不同,同路径不同,robotd,robotd,局部整理,A3,只移除报告点名的直接依赖
+主仓,robotd/assets/README.md,已跟踪,227,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/assets/identified-robot.xml,已跟踪,43745,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/camera_process.rs,已跟踪,16451,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/chorale.rs,已跟踪,28364,同路径不同,同路径不同,robotd,robotd,按功能退役,B7,合唱；声音库与普通提示音另有消费者
+主仓,robotd/src/control.rs,已跟踪,63968,同路径不同,同路径不同,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/control_scheduling.rs,已跟踪,3257,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/coordinated_mouth.rs,已跟踪,5712,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/coordinated_tracking.rs,已跟踪,80153,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/device_version.rs,已跟踪,3824,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/emergency_relax.rs,已跟踪,1993,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/gamepad_process.rs,已跟踪,5240,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/head_tracking.rs,已跟踪,13650,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/human_control.rs,已跟踪,28071,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/idle_yawn.rs,已跟踪,3574,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/imu_calibration.rs,已跟踪,8719,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/imu_input.rs,已跟踪,9218,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/intents.rs,已跟踪有修改,72229,同路径不同,同路径不同,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/log_output.rs,已跟踪,24798,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/low_voltage.rs,已跟踪,5785,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/low_voltage_lock.rs,已跟踪,8691,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/main.rs,已跟踪有修改,611334,同路径不同,同路径不同,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/managed_models.rs,已跟踪有修改,13250,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/managed_swap.rs,未跟踪源码,25030,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/maze.rs,已跟踪,21552,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/motion_cpu.rs,已跟踪有修改,10347,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/motion_tracking.rs,已跟踪,3320,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/motor_reboot_tests.rs,未跟踪源码,2812,上游无此路径,上游无此路径,robotd,robotd,保留,测试,硬件适配的无硬件回归或测试输入
+主仓,robotd/src/obstacle.rs,已跟踪,10463,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/params.rs,已跟踪,361,同路径相同,同路径相同,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/policy_gravity.rs,已跟踪,6239,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/precision_motion.rs,已跟踪,1496,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/record.rs,已跟踪,26538,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/rest_action.rs,已跟踪,10239,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/soc.rs,已跟踪,7693,同路径不同,同路径不同,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/sound.rs,已跟踪,47415,同路径不同,同路径不同,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/sound/board.rs,已跟踪,5895,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/sound/clip.rs,已跟踪,10605,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/status_bus.rs,已跟踪,3172,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/status_stop.rs,已跟踪,1791,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/studio_process.rs,已跟踪,3513,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/target_follow_stability.rs,已跟踪,23681,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/telemetry.rs,已跟踪,9806,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/theremin.rs,已跟踪,12441,同路径不同,同路径不同,robotd,robotd,按功能退役,B8,多区 ToF 音乐，不含日常避障
+主仓,robotd/src/velocity_command.rs,已跟踪,3620,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/src/web_process.rs,已跟踪,4836,上游无此路径,上游无此路径,robotd,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,robotd/systemd/robotd.service,已跟踪,4060,同路径不同,同路径不同,robotd,robotd,确认镜像契约,B1,包内独立 unit/用户模板，另有 WonderDuck 启动链
+主仓,robotd/tests/fixtures/feedforward.onnx,已跟踪,247,上游无此路径,上游无此路径,robotd,robotd,保留,测试,硬件适配的无硬件回归或测试输入
+主仓,robotd/tests/fixtures/kick_completion.onnx,已跟踪,18140,上游无此路径,上游无此路径,robotd,robotd,保留,测试,硬件适配的无硬件回归或测试输入
+主仓,scripts/audio-output.py,已跟踪,11122,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/audio_speaker.py,已跟踪,3677,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/backup-tf-image.py,已跟踪,33753,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/bluetooth_auto_trust.py,已跟踪,9120,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/bluetooth_sixaxis.py,已跟踪,7184,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/imu-live.py,已跟踪,40867,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/imu_gyro_gains.py,已跟踪,5806,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/install.sh,已跟踪,51426,同路径不同,同路径不同,,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,scripts/migrate-network.sh,已跟踪,22854,同路径不同,同路径不同,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/network_announcement.py,已跟踪,14569,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/prompt-sounds.py,已跟踪,32447,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/provision.sh,已跟踪,39588,同路径不同,同路径不同,,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,scripts/read_registers.py,已跟踪,5165,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/record_velocity.py,已跟踪,25832,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/recover-status-bus.py,已跟踪,12470,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/rk3566-asr-test.py,已跟踪,3441,上游无此路径,上游无此路径,,,可选退役,B12,RK3566 离线语音工具或其共享模块
+主仓,scripts/rk3566-kws-test.py,已跟踪,2395,上游无此路径,上游无此路径,,,可选退役,B12,RK3566 离线语音工具或其共享模块
+主仓,scripts/rk3566-tts-test.py,已跟踪,2202,上游无此路径,上游无此路径,,,可选退役,B12,RK3566 离线语音工具或其共享模块
+主仓,scripts/rk3566-vad-test.py,已跟踪,1880,上游无此路径,上游无此路径,,,可选退役,B12,RK3566 离线语音工具或其共享模块
+主仓,scripts/rk3566-voice-demo.json,已跟踪,910,上游无此路径,上游无此路径,,,可选退役,B12,RK3566 离线语音工具或其共享模块
+主仓,scripts/rk3566-voice-demo.py,已跟踪,257,上游无此路径,上游无此路径,,,可选退役,B12,RK3566 离线语音工具或其共享模块
+主仓,scripts/rk3566-voice-echo-test.py,已跟踪,269,上游无此路径,上游无此路径,,,可选退役,B12,RK3566 离线语音工具或其共享模块
+主仓,scripts/rk3566_tts.py,已跟踪,5616,上游无此路径,上游无此路径,,,可选退役,B12,RK3566 离线语音工具或其共享模块
+主仓,scripts/rk3566_voice.py,已跟踪,13589,上游无此路径,上游无此路径,,,可选退役,B12,RK3566 离线语音工具或其共享模块
+主仓,scripts/rk3566_voice_pipeline.py,已跟踪,4176,上游无此路径,上游无此路径,,,可选退役,B12,RK3566 离线语音工具或其共享模块
+主仓,scripts/rkaiq-modinfo-shim.c,已跟踪,3457,同路径相同,同路径相同,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/robot-boot-check,已跟踪,5583,同路径不同,同路径不同,,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,scripts/robot-rescue,已跟踪,9573,同路径不同,同路径不同,,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,scripts/run-web-camera.sh,已跟踪,2775,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/runtime_release.py,已跟踪,59657,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/seed-detector.sh,已跟踪,6294,同路径不同,同路径相同,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/seed-policies.sh,已跟踪,11732,同路径不同,同路径不同,,,按功能退役,B10,旧安装及 HF 模型工具；保留 Studio 模型路径
+主仓,scripts/servo-live.py,已跟踪,8289,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/setup-board.sh,已跟踪,51705,同路径不同,同路径不同,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/setup-gstreamer.sh,已跟踪,32689,同路径相同,同路径相同,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/setup-login.sh,已跟踪,9918,同路径不同,同路径不同,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/setup-npu.sh,已跟踪,11974,同路径不同,同路径不同,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/setup-quiet-boot.sh,已跟踪,4505,同路径不同,同路径不同,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/setup-rkaiq.sh,已跟踪,18192,同路径不同,同路径不同,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/terminal-status.py,已跟踪,6603,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/tests/test_software_update.py,已跟踪,18427,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/tf_image_sanitize.py,已跟踪,20677,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/tof-distance-service.py,已跟踪,8425,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/update-source.py,已跟踪,13621,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,scripts/update.py,已跟踪,63930,上游无此路径,上游无此路径,,,保留/核对入口,脚本,含直接运行的开发/维护脚本，调用数不足以判死
+主仓,sounds/Cargo.toml,已跟踪,649,同路径不同,同路径不同,sounds,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,sounds/scores/duck_strut.mid,已跟踪,2958,同路径相同,同路径相同,sounds,robotd,按功能退役,B7,合唱；声音库与普通提示音另有消费者
+主仓,sounds/scores/wistful.duckscore,已跟踪,4171,同路径相同,同路径相同,sounds,robotd,按功能退役,B7,合唱；声音库与普通提示音另有消费者
+主仓,sounds/src/chorale/beat.rs,已跟踪,12554,同路径不同,同路径不同,sounds,robotd,按功能退役,B7,合唱；声音库与普通提示音另有消费者
+主仓,sounds/src/chorale/midi.rs,已跟踪,18519,同路径不同,同路径不同,sounds,robotd,按功能退役,B7,合唱；声音库与普通提示音另有消费者
+主仓,sounds/src/chorale/mod.rs,已跟踪,37796,同路径不同,同路径不同,sounds,robotd,按功能退役,B7,合唱；声音库与普通提示音另有消费者
+主仓,sounds/src/chorale/text.rs,已跟踪,11414,同路径不同,同路径不同,sounds,robotd,按功能退役,B7,合唱；声音库与普通提示音另有消费者
+主仓,sounds/src/lib.rs,已跟踪,6742,同路径不同,同路径不同,sounds,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,sounds/src/main.rs,已跟踪,17967,同路径相同,同路径相同,sounds,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,sounds/src/personality.rs,已跟踪,5552,同路径不同,同路径不同,sounds,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,sounds/src/rng.rs,已跟踪,3922,同路径不同,同路径不同,sounds,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,sounds/src/stream.rs,已跟踪,25033,同路径不同,同路径不同,sounds,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,sounds/src/synth.rs,已跟踪,7261,同路径不同,同路径不同,sounds,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,sounds/src/voices.rs,已跟踪,14789,同路径不同,同路径不同,sounds,robotd,保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,tof/Cargo.toml,已跟踪,2241,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/build.rs,已跟踪,4669,同路径相同,同路径相同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/src/config.rs,已跟踪,1714,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/src/imu.rs,已跟踪,10757,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/src/lib.rs,已跟踪,5268,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/src/main.rs,已跟踪,35433,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/src/sensor.rs,已跟踪,12972,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/src/status.rs,已跟踪,2421,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/systemd/sysusers.d/tofd.conf,已跟踪,638,同路径相同,同路径相同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/systemd/tofd.service,已跟踪,1909,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/LICENSE.txt,已跟踪,383,同路径相同,同路径相同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/platform.c,已跟踪,4208,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/probe.c,已跟踪,2504,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/vl53l5cx/platform.h,已跟踪,2168,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/vl53l5cx/shim.c,已跟踪,2770,同路径相同,同路径相同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/vl53l5cx/vl53l5cx_api.c,已跟踪,37790,同路径相同,同路径相同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/vl53l5cx/vl53l5cx_api.h,已跟踪,26858,同路径相同,同路径相同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/vl53l5cx/vl53l5cx_buffers.h,已跟踪,552567,同路径相同,同路径相同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/vl53l8cx/platform.h,已跟踪,2168,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/vl53l8cx/shim.c,已跟踪,2770,同路径不同,同路径不同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/vl53l8cx/vl53l8cx_api.c,已跟踪,39102,同路径相同,同路径相同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/vl53l8cx/vl53l8cx_api.h,已跟踪,27401,同路径相同,同路径相同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,tof/vendor/vl53l8cx/vl53l8cx_buffers.h,已跟踪,549954,同路径相同,同路径相同,tof,,按功能退役,B8,tofd 多区深度、手势或监控
+主仓,updater/Cargo.lock,已跟踪,3408,同路径相同,同路径相同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/Cargo.toml,已跟踪,2638,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/account.rs,已跟踪,5296,同路径不同,同路径不同,updater,,可选退役,B3,HF/TURN/远程桥接，须先明确远程能力支持范围
+主仓,updater/src/config.rs,已跟踪,20241,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/engine.rs,已跟踪,147671,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/fsutil.rs,已跟踪,2357,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/hooks.rs,已跟踪,7842,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/ipc.rs,已跟踪有修改,50017,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/journal.rs,已跟踪,20925,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/lib.rs,已跟踪,14557,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/main.rs,已跟踪,28830,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/manifest.rs,已跟踪,6151,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/orphan.rs,已跟踪,9470,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/policy.rs,已跟踪,46355,同路径不同,同路径不同,updater,,按功能退役,B10,旧安装及 HF 模型工具；保留 Studio 模型路径
+主仓,updater/src/preflight.rs,已跟踪,9262,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/reconcile.rs,已跟踪,8757,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/robot.rs,已跟踪,15121,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/source/github.rs,已跟踪,16031,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/source/hf_hub.rs,已跟踪,6539,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/source/http.rs,已跟踪,14268,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/source/local.rs,已跟踪,7375,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/source/mod.rs,已跟踪,4715,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/spawn.rs,已跟踪,3257,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/store.rs,已跟踪,11189,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/transcript.rs,已跟踪,12390,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/unix.rs,已跟踪,1974,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/src/verify.rs,已跟踪,12013,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/systemd/robot-boot-check.service,已跟踪,1675,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/systemd/robot-boot-check.timer,已跟踪,1448,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/systemd/sysusers.d/robot.conf,已跟踪,535,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,updater/systemd/updaterd.service,已跟踪,3880,同路径不同,同路径不同,updater,,按套件决策,B1,旧更新、镜像供应或救援，有现存调用方
+主仓,uyvy/Cargo.toml,已跟踪,858,同路径相同,同路径相同,uyvy,"robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+主仓,uyvy/src/lib.rs,已跟踪,11706,同路径不同,同路径不同,uyvy,"robotctl,mediad,webpadd",保留/局部审查,Cargo 包,见包级依赖列；同包可含选配功能
+Studio,extensions/wonderduck_studio/.gitignore,已跟踪,70,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/LICENSE,已跟踪,34523,上游无此路径,上游无此路径,,,保留,授权,子模块独立分发或页面提供许可证
+Studio,extensions/wonderduck_studio/README.md,已跟踪,1427,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/README_zh.md,已跟踪,2474,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/.gitignore,已跟踪,304,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/README.md,已跟踪,384,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/__init__.py,已跟踪,0,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/actions/__init__.py,已跟踪,0,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/actions/action_documents.py,已跟踪,8496,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/actions/action_playback.py,已跟踪,5696,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/actions/target_export.py,已跟踪,4988,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/models/__init__.py,已跟踪,0,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/models/http_api.py,未跟踪源码,5183,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/models/model_management.py,已跟踪有修改,36820,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/models/online_update.py,已跟踪,25189,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/models/update_control.py,已跟踪,7213,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/paths.py,已跟踪,204,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/robot/__init__.py,已跟踪,0,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/robot/controller.py,已跟踪,51948,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/robot/hardware.py,已跟踪,39711,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/robot/home_pose.py,已跟踪,3298,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/robot/manual_page_guard.py,已跟踪,6183,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/robot/parameter_batch.py,已跟踪,9483,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/robot/protocol.py,已跟踪,16153,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/robot/robotd_state.py,已跟踪,31539,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/robot/studio.py,已跟踪,59013,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/robot/workspace_rest.py,已跟踪,3156,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/sensors/__init__.py,已跟踪,0,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/sensors/calibration.py,已跟踪,10813,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/sensors/camera.py,已跟踪,16032,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/sensors/i2c_imu.py,已跟踪,6933,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/sensors/qmi_calibration.py,已跟踪,17012,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/sensors/qmi_config.py,已跟踪,290,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/sensors/qmi_imu.py,已跟踪,38520,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/sensors/tof.py,已跟踪,7300,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/system/__init__.py,已跟踪,0,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/system/network.py,已跟踪,9004,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/system/resources.py,已跟踪,2532,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/system/runtime_config.py,已跟踪,7825,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/system/secure_transport.py,已跟踪,4818,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/system/service_control.py,已跟踪,3613,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/app/system/software_update.py,已跟踪,6272,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/model_deploy.py,已跟踪,17828,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/reference/home-pose.json,已跟踪,287,上游无此路径,上游无此路径,,,保留,运行/维护,运行时导入、相对路径或资源加载，A2 除外
+Studio,extensions/wonderduck_studio/console/reference/imu-i2c-probe.py,已跟踪,4395,上游无此路径,上游无此路径,,,保留,运行/维护,运行时导入、相对路径或资源加载，A2 除外
+Studio,extensions/wonderduck_studio/console/reference/imu-live.py,已跟踪,14956,上游无此路径,上游无此路径,,,保留,运行/维护,运行时导入、相对路径或资源加载，A2 除外
+Studio,extensions/wonderduck_studio/console/robot_model_deploy.py,已跟踪,21202,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/server.py,已跟踪有修改,43014,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/tests/test_emergency_release.py,已跟踪,10292,上游无此路径,上游无此路径,,,保留,测试,Studio 后端或前端回归
+Studio,extensions/wonderduck_studio/console/tests/test_online_update.py,已跟踪,6787,上游无此路径,上游无此路径,,,保留,测试,Studio 后端或前端回归
+Studio,extensions/wonderduck_studio/console/tests/test_pending_models.py,已跟踪有修改,21982,上游无此路径,上游无此路径,,,保留,测试,Studio 后端或前端回归
+Studio,extensions/wonderduck_studio/console/tests/test_servo_isolation.py,已跟踪,10391,上游无此路径,上游无此路径,,,保留,测试,Studio 后端或前端回归
+Studio,extensions/wonderduck_studio/console/tests/test_software_update.py,已跟踪,4726,上游无此路径,上游无此路径,,,保留,测试,Studio 后端或前端回归
+Studio,extensions/wonderduck_studio/console/tests/test_studio_language.py,已跟踪,2690,上游无此路径,上游无此路径,,,保留,测试,Studio 后端或前端回归
+Studio,extensions/wonderduck_studio/console/tests/test_workspace_leave.py,已跟踪,7718,上游无此路径,上游无此路径,,,保留,测试,Studio 后端或前端回归
+Studio,extensions/wonderduck_studio/console/tools/sync_viewer_model.py,已跟踪,11705,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/vendor/action_editor/LICENSE,已跟踪,7651,上游无此路径,上游无此路径,,,保留,授权,子模块独立分发或页面提供许可证
+Studio,extensions/wonderduck_studio/console/vendor/action_editor/NOTICE.md,已跟踪,316,上游无此路径,上游无此路径,,,保留,授权,子模块独立分发或页面提供许可证
+Studio,extensions/wonderduck_studio/console/vendor/action_editor/__init__.py,已跟踪,74,上游无此路径,上游无此路径,,,保留,运行/维护,运行时导入、相对路径或资源加载，A2 除外
+Studio,extensions/wonderduck_studio/console/vendor/action_editor/csv_document.py,已跟踪,22046,上游无此路径,上游无此路径,,,保留,运行/维护,运行时导入、相对路径或资源加载，A2 除外
+Studio,extensions/wonderduck_studio/console/vendor/action_editor/editing.py,已跟踪,11175,上游无此路径,上游无此路径,,,可直接清理,A2,隔离删除验证通过，生产产物逐字节相同
+Studio,extensions/wonderduck_studio/console/vendor/action_editor/models.py,已跟踪,2523,上游无此路径,上游无此路径,,,保留,运行/维护,运行时导入、相对路径或资源加载，A2 除外
+Studio,extensions/wonderduck_studio/console/vendor/action_editor/offset_profile.py,已跟踪,9405,上游无此路径,上游无此路径,,,保留,运行/维护,运行时导入、相对路径或资源加载，A2 除外
+Studio,extensions/wonderduck_studio/console/vendor/imu/imu-calibrate-gyro.py,已跟踪,28670,上游无此路径,上游无此路径,,,保留,运行/维护,运行时导入、相对路径或资源加载，A2 除外
+Studio,extensions/wonderduck_studio/console/vendor/imu/imu-live.py,已跟踪,18487,上游无此路径,上游无此路径,,,保留,运行/维护,运行时导入、相对路径或资源加载，A2 除外
+Studio,extensions/wonderduck_studio/console/vendor/imu/imu_accel_calibration.py,已跟踪,37282,上游无此路径,上游无此路径,,,保留,运行/维护,运行时导入、相对路径或资源加载，A2 除外
+Studio,extensions/wonderduck_studio/console/vendor/imu/imu_gyro_gains.py,已跟踪,5806,上游无此路径,上游无此路径,,,保留,运行/维护,运行时导入、相对路径或资源加载，A2 除外
+Studio,extensions/wonderduck_studio/console/web/debug.html,已跟踪,11474,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/web/index.html,已跟踪,39760,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/web/package-lock.json,已跟踪,36002,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/web/package.json,已跟踪有修改,349,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/console/web/public/assets/imu-viewer-resources/CC-BY-NC-SA-4.0.txt,已跟踪,19018,上游无此路径,上游无此路径,,,保留,C1,按板型选择 GLB，并保留配置和授权资料
+Studio,extensions/wonderduck_studio/console/web/public/assets/imu-viewer-resources/NOTICE.txt,已跟踪,834,上游无此路径,上游无此路径,,,保留,C1,按板型选择 GLB，并保留配置和授权资料
+Studio,extensions/wonderduck_studio/console/web/public/assets/imu-viewer-resources/attitude-model-wings.json,已跟踪,2534,上游无此路径,上游无此路径,,,保留,C1,按板型选择 GLB，并保留配置和授权资料
+Studio,extensions/wonderduck_studio/console/web/public/assets/imu-viewer-resources/attitude-model.json,已跟踪,2534,上游无此路径,上游无此路径,,,保留,C1,按板型选择 GLB，并保留配置和授权资料
+Studio,extensions/wonderduck_studio/console/web/public/assets/imu-viewer-resources/robot-2d3c35ec4919.glb,已跟踪,92641496,上游无此路径,上游无此路径,,,保留,C1,按板型选择 GLB，并保留配置和授权资料
+Studio,extensions/wonderduck_studio/console/web/public/assets/imu-viewer-resources/robot-f3ce92c68e5f.glb,已跟踪,73695360,上游无此路径,上游无此路径,,,保留,C1,按板型选择 GLB，并保留配置和授权资料
+Studio,extensions/wonderduck_studio/console/web/src/action-editor.js,已跟踪有修改,30727,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/action-reference-view.js,已跟踪,5241,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/action-speed.js,未跟踪源码,1039,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/calibration-charts.js,已跟踪,13369,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/calibration-controls.js,已跟踪,8374,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/calibration-view.css,已跟踪,1349,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/calibration-view.js,已跟踪,17715,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/camera-preview.js,已跟踪,5811,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/debug/embedded.css,已跟踪,4334,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/debug/live-parameter.js,已跟踪,1593,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/debug/main.js,已跟踪,44491,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/debug/state-status.js,已跟踪,332,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/debug/style.css,已跟踪,30003,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/default-servo-layout.json,已跟踪,416,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/device-status.js,已跟踪,13529,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/font.css,已跟踪,205,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/ground-placement.js,已跟踪,5128,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/interaction.css,已跟踪,947,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/joint-highlights.js,已跟踪,3080,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/linked-target.js,已跟踪,2421,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/live-parameter.js,已跟踪,1256,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/live-target.js,已跟踪,1269,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/main.js,已跟踪,59582,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/media-preview.js,已跟踪,7344,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/model-palette.js,已跟踪,1186,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/model-resource.js,已跟踪,264,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/models.css,已跟踪,5657,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/models.js,已跟踪有修改,29818,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/network.css,已跟踪,5069,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/network.js,已跟踪,10189,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/notifications.css,已跟踪,1019,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/notifications.js,已跟踪,2565,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/parameter-save.js,已跟踪,14034,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/release-confirm.css,已跟踪,162,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/release-confirm.js,已跟踪,1459,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/robot-viewer.js,已跟踪,17699,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/servo-controls.js,已跟踪,2673,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/servo-debug-mode.js,已跟踪,3132,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/servo-layout.js,已跟踪,15028,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/servo-panel.js,已跟踪,28529,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/sidebar.js,已跟踪,6734,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/simple-controls.css,已跟踪,20309,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/slider-track.js,已跟踪,3698,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/state-status.js,已跟踪,8125,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/style.css,已跟踪,31216,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/target-actions.js,已跟踪,3506,上游无此路径,上游无此路径,,,可直接清理,A1,隔离删除验证通过，生产产物逐字节相同
+Studio,extensions/wonderduck_studio/console/web/src/theme.css,已跟踪,6676,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/user-messages.js,已跟踪,658,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/viewer-environment.js,已跟踪,1570,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/workspace-controller.js,已跟踪,13820,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/workspace-frames.js,已跟踪,6133,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/workspace-visuals.js,已跟踪,5138,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/src/workspaces.css,已跟踪,22215,上游无此路径,上游无此路径,,,保留,构建,Vite 双入口模块图；A1 已单列
+Studio,extensions/wonderduck_studio/console/web/tests/action-mirror.test.js,未跟踪源码,3413,上游无此路径,上游无此路径,,,保留,测试,Studio 后端或前端回归
+Studio,extensions/wonderduck_studio/console/web/tests/action-speed.test.js,未跟踪源码,1254,上游无此路径,上游无此路径,,,保留,测试,Studio 后端或前端回归
+Studio,extensions/wonderduck_studio/console/web/vite.config.js,已跟踪,326,上游无此路径,上游无此路径,,,保留/核对用途,Studio,维护、运行或工程支持文件
+Studio,extensions/wonderduck_studio/webpadd/Cargo.lock,已跟踪,44517,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/Cargo.toml,已跟踪有修改,929,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/audio.rs,已跟踪,6525,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/audio_record.rs,已跟踪有修改,14294,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/browser_session.rs,已跟踪,29504,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/color_detection.rs,已跟踪,17646,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/commands.rs,已跟踪,39937,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/control.rs,已跟踪,49654,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/frame_prefetch.rs,已跟踪,12761,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/ipc.rs,已跟踪,33495,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/main.rs,已跟踪有修改,42961,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/mouth_audio.rs,已跟踪,4658,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/object_detection.rs,已跟踪,21466,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/object_detection_ncnn.rs,已跟踪,5148,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/person_models.rs,已跟踪,11358,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/settings.rs,已跟踪,27395,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/telemetry.rs,已跟踪,13675,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/vision_record.rs,已跟踪,7893,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/vision_relay.rs,已跟踪,14455,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/src/voice.rs,已跟踪有修改,8351,上游无此路径,上游无此路径,webpadd,webpadd,保留或决定兼容期,B11,在 /voice.js 或 /voice-message 对外提供
+Studio,extensions/wonderduck_studio/webpadd/systemd/sysusers.d/webpadd.conf,已跟踪,266,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/systemd/webpadd.service,已跟踪,1176,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板
+Studio,extensions/wonderduck_studio/webpadd/web/action-library.js,已跟踪,7130,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/color-picker.js,已跟踪,23235,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/console.css,已跟踪,116585,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/console.js,已跟踪,25148,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/control-pages.js,已跟踪,2794,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/control-session.js,已跟踪,1974,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/controls.js,已跟踪,170205,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/index.html,已跟踪,53568,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/language.js,已跟踪有修改,181326,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/licenses/apache-2.0.txt,已跟踪,11357,上游无此路径,上游无此路径,webpadd,webpadd,保留,授权,子模块独立分发或页面提供许可证
+Studio,extensions/wonderduck_studio/webpadd/web/licenses/gpl.txt,已跟踪,35147,上游无此路径,上游无此路径,webpadd,webpadd,保留,授权,子模块独立分发或页面提供许可证
+Studio,extensions/wonderduck_studio/webpadd/web/licenses/lgpl.txt,已跟踪,7651,上游无此路径,上游无此路径,webpadd,webpadd,保留,授权,子模块独立分发或页面提供许可证
+Studio,extensions/wonderduck_studio/webpadd/web/licenses/lucide.txt,已跟踪,880,上游无此路径,上游无此路径,webpadd,webpadd,保留,授权,子模块独立分发或页面提供许可证
+Studio,extensions/wonderduck_studio/webpadd/web/licenses/onnxruntime.txt,已跟踪,1073,上游无此路径,上游无此路径,webpadd,webpadd,保留,授权,子模块独立分发或页面提供许可证
+Studio,extensions/wonderduck_studio/webpadd/web/licenses/three.txt,已跟踪,1081,上游无此路径,上游无此路径,webpadd,webpadd,保留,授权,子模块独立分发或页面提供许可证
+Studio,extensions/wonderduck_studio/webpadd/web/motion-input.js,已跟踪,7884,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/mouth-audio.js,已跟踪,4950,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/objects.js,已跟踪,10904,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/theme.js,已跟踪,1940,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/video.js,已跟踪,14412,上游无此路径,上游无此路径,webpadd,webpadd,保留,网页操控,HTML、JS、静态或 HTTP 路由
+Studio,extensions/wonderduck_studio/webpadd/web/voice.js,已跟踪有修改,6383,上游无此路径,上游无此路径,webpadd,webpadd,保留或决定兼容期,B11,在 /voice.js 或 /voice-message 对外提供
+Studio,extensions/wonderduck_studio/webpadd/worker/color_detection.py,已跟踪,14970,上游无此路径,上游无此路径,webpadd,webpadd,保留/核对部署,网页操控,独立 Cargo 工作区、运行资源或服务模板

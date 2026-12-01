@@ -28,10 +28,15 @@ mod device_version;
 mod gamepad_process;
 mod head_tracking;
 mod human_control;
+#[cfg(test)]
+mod motor_reboot_tests;
 mod motion_cpu;
 mod motion_tracking;
 mod maze;
 mod managed_models;
+mod managed_swap;
+
+use managed_swap::ManagedSwap;
 
 
 
@@ -1053,6 +1058,8 @@ struct RobotState {
     bus_read_timeouts: AtomicU64,
     /// The HX transport reports receive timeouts as a distinct error type.
     has_hx_bus: bool,
+    /// None when fake or simulator I/O replaces the configured motor bus.
+    physical_bus: Option<BusProtocol>,
     wing_flap_enabled: AtomicBool,
     /// Failed attempts to bring the bus up — opening it, verifying its registers, or
     /// reading the startup pose. Non-zero means the loop is still waiting for a robot to
@@ -1257,6 +1264,7 @@ impl RobotState {
         params: &Params,
         config_path: &std::path::Path,
         intents: Arc<Intents>,
+        physical_bus: Option<BusProtocol>,
     ) -> Self {
         Self {
             status_journal: PathBuf::new(),
@@ -1270,6 +1278,7 @@ impl RobotState {
             consecutive_errors: AtomicU32::new(0),
             bus_read_timeouts: AtomicU64::new(0),
             has_hx_bus: params.bus.protocol == BusProtocol::Hx,
+            physical_bus,
             wing_flap_enabled: AtomicBool::new(false),
             startup_bus_failures: AtomicU32::new(0),
             startup_servo_configuration_failures: ArcSwapOption::empty(),
@@ -1617,7 +1626,8 @@ async fn run_robotd() -> ExitCode {
     if let Some(port) = args.port.clone() {
         params.bus.port = port;
     }
-    let physical_status_bus = !args.fake && args.sim.is_none() && params.bus.protocol == BusProtocol::Hx;
+    let physical_bus = (!args.fake && args.sim.is_none()).then_some(params.bus.protocol);
+    let physical_status_bus = physical_bus == Some(BusProtocol::Hx);
     let status_journal = status_bus::journal_path(&args.socket, physical_status_bus);
     // Do not clear an interrupted session until recovery has also verified that
     // the servos are released. The control thread retries this with IPC available.
@@ -1815,7 +1825,7 @@ async fn run_robotd() -> ExitCode {
     ));
 
     let requires_voltage_recovery = physical_status_bus && low_voltage_lock.requires_rearm();
-    let mut state = RobotState::new(&params, &params_path, Arc::clone(&intents));
+    let mut state = RobotState::new(&params, &params_path, Arc::clone(&intents), physical_bus);
     #[cfg(target_os = "linux")]
     if physical_status_bus {
         state.wing_flap_enabled.store(
@@ -3940,7 +3950,7 @@ mod partial_maintenance_tests {
     #[test]
     fn recovered_voltage_allows_maintenance_to_verify_bus_before_manual_start() {
         let intents = Arc::new(Intents::new());
-        let state = RobotState::new(&Params::default(), Path::new("/test/robotd.toml"), intents);
+        let state = RobotState::new(&Params::default(), Path::new("/test/robotd.toml"), intents, None);
         state.startup_read_only.store(true, Ordering::Relaxed);
         state.startup_voltage_ready.store(false, Ordering::Relaxed);
         state.low_voltage_lock.trip().unwrap();
@@ -4010,7 +4020,7 @@ mod partial_maintenance_tests {
     #[test]
     fn faulted_partial_maintenance_checks_voltage_on_each_reachable_servo() {
         let intents = Arc::new(Intents::new());
-        let state = RobotState::new(&Params::default(), Path::new("/test/robotd.toml"), intents);
+        let state = RobotState::new(&Params::default(), Path::new("/test/robotd.toml"), intents, None);
         let mut scan = observations(proto::clock::monotonic_ns());
         for servo in scan.servos.iter_mut().filter(|servo| servo.valid) {
             servo.voltage = Some(7.9);
@@ -4626,7 +4636,7 @@ async fn finish_startup_exit<T: RobotIo>(safety: &mut Safety<T>, state: &RobotSt
 /// a change to a network that is not driving now happens wherever the robot is — mid-sit,
 /// mid-stride — and a walking robot whose targets stop arriving for a second falls over.
 struct PendingSwap {
-    change: intents::PolicyChange,
+    change: Arc<intents::PolicyWork<intents::PolicyChange>>,
     /// The config the change asks for, from the one that is running.
     candidate: params::PolicyParams,
     cfg: params::ResolvedPolicy,
@@ -4638,67 +4648,6 @@ struct PendingSwap {
     loading: std::sync::mpsc::Receiver<Result<Option<Controller>, String>>,
     /// What the thread came back with, once it has.
     built: Option<Result<Option<Controller>, String>>,
-}
-
-struct ManagedPrepared {
-    controller: Option<Controller>,
-    staged: PathBuf,
-    destination: PathBuf,
-}
-
-struct ManagedSwap {
-    request: Arc<managed_models::Request>,
-    candidate: params::PolicyParams,
-    cfg: params::ResolvedPolicy,
-    loading: Option<std::sync::mpsc::Receiver<Result<Option<ManagedPrepared>, String>>>,
-    prepared: Option<ManagedPrepared>,
-    committing: Option<std::sync::mpsc::Receiver<Result<(), managed_models::CommitError>>>,
-    committed: bool,
-    disturbs: bool,
-    home_started: bool,
-}
-
-fn managed_candidate(
-    current: &params::PolicyParams,
-    model: &str,
-    path: &Path,
-) -> Result<params::PolicyParams, String> {
-    let mut candidate = current.clone();
-    if proto::is_custom_model_id(model) && params::is_none_sentinel(path) {
-        candidate.skills.retain(|skill| skill.name != model);
-    } else if let Some(slot) = Slot::parse(model) {
-        let cfg = current.resolved();
-        if slot == Slot::Velstand && cfg.velstand_available {
-            let path = (!params::is_none_sentinel(path)).then(|| path.to_owned());
-            candidate.set_slot(slot, path);
-        } else if cfg.slot(slot).is_some() {
-            candidate.set_slot(slot, Some(path.to_owned()));
-        } else {
-            return Err(format!("{model} is not enabled"));
-        }
-    } else if let Some(skill) = candidate.skills.iter_mut().find(|skill| skill.name == model) {
-        skill.path = Some(path.to_owned());
-    } else if let Some(mut skill) = candidate.resolved_skills().into_iter().find(|skill| skill.name == model) {
-        skill.path = Some(path.to_owned());
-        candidate.skills.push(skill);
-    } else if proto::is_custom_model_id(model) {
-        candidate.skills.push(managed_models::custom_skill(model, path));
-    } else {
-        return Err(format!("{model} is not enabled"));
-    }
-    Ok(candidate)
-}
-
-fn managed_disturbs(model: &str, driving: Option<&Driving>) -> bool {
-    match driving {
-        Some(Driving::Walk) => matches!(model, "walk" | "velstand"),
-        Some(Driving::Stand) => matches!(model, "stand" | "velstand"),
-        Some(Driving::Velstand) => model == "velstand",
-        Some(Driving::SitStand) => model == "sitstand",
-        Some(Driving::Seated) | None => false,
-        Some(Driving::GroundPick) => model == "ground_pick",
-        Some(Driving::Skill(name)) => model == name,
-    }
 }
 
 impl PendingSwap {
@@ -5227,7 +5176,7 @@ async fn control_loop<T: RobotIo>(
     let mut bringup = Bringup::Limp;
     // A mode switch in flight: the mode to end up in, once the robot is home. `None` the rest of
     // the time, which is nearly always.
-    let mut mode_change: Option<Mode> = None;
+    let mut mode_change: Option<Arc<intents::PolicyWork<Mode>>> = None;
     // A policy load in flight, for the same reason and on the same path as `mode_change`: the
     // robot goes home first, and the swap happens there.
     let mut pending_swap: Option<PendingSwap> = None;
@@ -5507,193 +5456,22 @@ async fn control_loop<T: RobotIo>(
             {
                 state.managed_models.finish(&request.operation, "failed", Some("另一个策略操作正在进行或机器人正在关闭".into()));
             } else {
-                match managed_candidate(&policy_params, &request.model, &request.path) {
+                match ManagedSwap::start(Arc::clone(&request), &policy_params, &state, &params_path,
+                                         params.safety.limp_fall, params.bus.protocol, policy_home) {
+                    Ok(pending) => managed_swap = Some(pending),
                     Err(error) => state.managed_models.finish(&request.operation, "failed", Some(error)),
-                    Ok(candidate) => {
-                        let cfg = candidate.resolved();
-                        let load_cfg = cfg.clone();
-                        let file = request.path.clone();
-                        let model = request.model.clone();
-                        let operation_id = request.operation.id.clone();
-                        let expected_candidate_digest = request.candidate_sha256.clone();
-                        let config_path = params_path.clone();
-                        let current_digest = request.expected_sha256.clone();
-                        if !state.managed_models.matches_current(&model, &current_digest) {
-                            state.managed_models.finish(&request.operation, "failed", Some("模型已变化，请刷新后重试".into()));
-                        } else {
-                        let limp_fall = params.safety.limp_fall;
-                        let protocol = params.bus.protocol;
-                        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                        let started = std::thread::Builder::new().name("model-prepare".into()).spawn(move || {
-                            use sha2::{Digest, Sha256};
-                            let result = (|| {
-                                let bytes = if params::is_none_sentinel(&file) {
-                                    None
-                                } else {
-                                    Some(std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?)
-                                };
-                                let digest = bytes.as_ref().map_or_else(String::new, |bytes|
-                                    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect());
-                                if digest != expected_candidate_digest {
-                                    return Err("模型文件摘要与上传内容不一致".to_owned());
-                                }
-                                if current_digest == digest {
-                                    return Ok(None);
-                                }
-                                let controller = try_controller_with_candidate(&load_cfg, limp_fall, protocol,
-                                    Some(policy_home), bytes.as_deref().map(|bytes| (file.as_path(), bytes)))
-                                    .map_err(|e| e.to_string())?;
-                                if controller.is_none() { return Err("策略未启用".to_owned()); }
-                                let (staged, destination) = managed_models::stage(&config_path, &operation_id, &model, &file, &digest)?;
-                                Ok(Some(ManagedPrepared { controller, staged, destination }))
-                            })();
-                            let _ = tx.send(result);
-                        });
-                        match started {
-                            Ok(_) => managed_swap = Some(ManagedSwap {
-                                request, candidate, cfg, loading: Some(rx), prepared: None,
-                                committing: None, committed: false, disturbs: false, home_started: false,
-                            }),
-                            Err(error) => state.managed_models.finish(&request.operation, "failed", Some(error.to_string())),
-                        }
-                        }
-                    }
                 }
             }
         }
-        if let Some(mut pending) = managed_swap.take() {
-            let mut done = false;
-            if !done && let Some(rx) = pending.loading.as_ref() {
-                match rx.try_recv() {
-                    Ok(Ok(None)) => {
-                        state.managed_models.finish(&pending.request.operation, "unchanged", None);
-                        done = true;
-                    }
-                    Ok(Ok(prepared @ Some(_))) => { pending.prepared = prepared; pending.loading = None; }
-                    Ok(Err(error)) => {
-                        state.managed_models.finish(&pending.request.operation, "failed", Some(error));
-                        done = true;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        state.managed_models.finish(&pending.request.operation, "failed", Some("模型准备线程异常退出".into()));
-                        done = true;
-                    }
-                }
-            }
-            if !done && !pending.committed && pending.loading.is_none() && pending.committing.is_none() && pending.prepared.is_some() {
-                let prepared = pending.prepared.as_ref().expect("checked above");
-                let transfer_check = match (prepared.controller.as_ref(), controller.as_ref()) {
-                    (Some(new), Some(old)) => new.check_precision_transfer_from(old).map_err(|error| error.to_string()),
-                    _ => Ok(()),
-                };
-                let current_matches = state.managed_models.matches_current(
-                    &pending.request.model, &pending.request.expected_sha256);
-                if !current_matches {
-                    state.managed_models.finish(&pending.request.operation, "failed", Some("模型已变化，请刷新后重试".into()));
-                    done = true;
-                } else if proto::is_custom_model_id(&pending.request.model)
-                    && params::is_none_sentinel(&pending.request.path) && intents.enabled()
-                {
-                    let _ = std::fs::remove_file(&prepared.staged);
-                    state.managed_models.finish(&pending.request.operation, "failed", Some("停用策略后才能删除自定义模型".into()));
-                    done = true;
-                } else if state.stopping.load(Ordering::Acquire) || powered_off
-                    || shutdown_sit.is_some() || shutdown_rest.is_some()
-                    || state.exit_sit.load(Ordering::Acquire) != 0 || model_feedback_lost {
-                    let _ = std::fs::remove_file(&prepared.staged);
-                    state.managed_models.finish(&pending.request.operation, "failed", Some("机器人正在关闭或设备采样中断".into()));
-                    done = true;
-                } else if let Err(error) = transfer_check {
-                    let _ = std::fs::remove_file(&prepared.staged);
-                    state.managed_models.finish(&pending.request.operation, "failed", Some(error));
-                    done = true;
-                } else {
-                    let staged = prepared.staged.clone();
-                    let destination = prepared.destination.clone();
-                    let candidate = pending.request.path.clone();
-                    let expected_digest = pending.request.candidate_sha256.clone();
-                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                    match std::thread::Builder::new().name("model-commit".into()).spawn(move || {
-                        let result = managed_models::commit_checked(&staged, &destination, &candidate, &expected_digest);
-                        let _ = tx.send(result);
-                    }) {
-                        Ok(_) => pending.committing = Some(rx),
-                        Err(error) => {
-                            state.managed_models.finish(&pending.request.operation, "failed", Some(error.to_string()));
-                            done = true;
-                        }
-                    }
-                }
-            }
-            if !done && let Some(rx) = pending.committing.as_ref() {
-                match rx.try_recv() {
-                    Ok(Ok(())) => {
-                        pending.committing = None;
-                        pending.committed = true;
-                    }
-                    Ok(Err(managed_models::CommitError::NotApplied(error))) => {
-                        state.managed_models.finish(&pending.request.operation, "failed", Some(error));
-                        done = true;
-                    }
-                    Ok(Err(managed_models::CommitError::Uncertain(error))) => {
-                        state.managed_models.finish(&pending.request.operation, "uncertain", Some(error));
-                        done = true;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        state.managed_models.finish(&pending.request.operation, "uncertain", Some("模型配置提交结果未知；请检查当前模型配置".into()));
-                        done = true;
-                    }
-                }
-            }
-            if !done && pending.committed {
-                if state.stopping.load(Ordering::Acquire) || powered_off
-                    || shutdown_sit.is_some() || shutdown_rest.is_some()
-                    || state.exit_sit.load(Ordering::Acquire) != 0 || model_feedback_lost
-                {
-                    if pending.home_started && matches!(bringup, Bringup::Homing { .. }) {
-                        hold = last_targets;
-                        bringup = Bringup::Ready;
-                    }
-                    state.managed_models.finish(&pending.request.operation, "uncertain",
-                        Some("服务正在关闭或设备采样中断，模型已写入配置但尚未确认切换".into()));
-                    done = true;
-                }
-            }
-            if !done && pending.committed {
-                let driving = if model_motion_active { controller.as_ref().and_then(Controller::driving) } else { None };
-                pending.disturbs |= managed_disturbs(&pending.request.model, driving.as_ref());
-                if model_motion_active && pending.disturbs && bringup == Bringup::Ready && !pending.home_started {
-                    let age_ns = proto::clock::monotonic_ns().saturating_sub(sensors_read_ns);
-                    if sensors_read_ns != 0 && age_ns <= (period * 2).as_nanos() as u64
-                        && let Some(sensors) = coast.last.as_ref()
-                    {
-                        bringup = Bringup::Homing { from: sensors.positions, since: tick_start };
-                        pending.home_started = true;
-                    }
-                } else if !intents.enabled() || !matches!(bringup, Bringup::Homing { .. }) {
-                    let mut prepared = pending.prepared.take().expect("committed model exists");
-                    let result = transfer_precision(&state, &mut controller, &mut prepared.controller);
-                    match result {
-                        Err(error) => state.managed_models.finish(&pending.request.operation, "uncertain", Some(error.to_string())),
-                        Ok(()) => {
-                            if !pending.disturbs && let (Some(new), Some(old)) = (prepared.controller.as_mut(), controller.as_ref()) {
-                                new.carry_over(old);
-                            }
-                            controller = prepared.controller;
-                            policy_params = pending.candidate.clone();
-                            policy_cfg = pending.cfg.clone();
-                            state.policies.store(Arc::new(PolicyNames::of(&policy_cfg)));
-                            state.policy_slots.store(Arc::new(slot_report(&policy_params, &policy_cfg, &slot_errors)));
-                            publish_managed_models(&state, &intents, &controller, &policy_cfg);
-                            state.managed_models.finish(&pending.request.operation, "applied", None);
-                        }
-                    }
-                    done = true;
-                }
-            }
-            if !done { managed_swap = Some(pending); }
+        if let Some(pending) = managed_swap.take() {
+            managed_swap = pending.poll(managed_swap::Tick {
+                state: &state, intents: &intents, controller: &mut controller,
+                policy_params: &mut policy_params, policy_cfg: &mut policy_cfg, slot_errors: &slot_errors,
+                motion_active: model_motion_active,
+                stopping_or_feedback_lost: powered_off || shutdown_sit.is_some() || shutdown_rest.is_some() || model_feedback_lost,
+                bringup: &mut bringup, hold: &mut hold, last_targets: &last_targets,
+                last_sample: coast.last.as_ref(), sensors_read_ns, period, now: tick_start,
+            });
         }
 
         if state.status_bus_fault.load(Ordering::Acquire) {
@@ -7142,8 +6920,8 @@ async fn control_loop<T: RobotIo>(
         // the prototype relaunched into pose 0: swapping the network under a moving gait means the
         // next tick is a different policy's idea of what the legs were doing. Torque stays on
         // throughout — the robot holds itself up across the swap rather than sitting down.
-        if let Some(code) = intents.take_mode_switch() {
-            let target = mode_of(code);
+        if let Some(request) = intents.take_mode_switch() {
+            let target = request.value;
             if target == policy_params.mode {
                 tracing::info!(
                     mode = target.as_str(),
@@ -7194,7 +6972,7 @@ async fn control_loop<T: RobotIo>(
                         voice.play("chirp", false);
                     }
                 }
-                mode_change = Some(target);
+                mode_change = Some(request);
             }
         }
 
@@ -7211,7 +6989,7 @@ async fn control_loop<T: RobotIo>(
         // without one. The request site refuses a switch on a robot that is shutting down; a
         // switch that was already waiting when the shutdown began is that same request arriving
         // late, and `robot.init` is turned away on this path for the same reason.
-        if let Some(target) = mode_change {
+        if let Some(target) = mode_change.as_ref().map(|request| request.value) {
             if shutdown_sit.is_some() || powered_off {
                 mode_change = None;
                 tracing::warn!(
@@ -7229,7 +7007,6 @@ async fn control_loop<T: RobotIo>(
                     // Start found no bring-up to do and the policy drove a robot that could
                     // not move.
                     Bringup::Limp => {
-                        mode_change = None;
                         load_mode(
                             target,
                             &intents,
@@ -7242,6 +7019,7 @@ async fn control_loop<T: RobotIo>(
                             params.bus.protocol,
                             Some(policy_home),
                         );
+                        mode_change = None;
                     }
                     // Home the robot with the machinery `init` and a fall recovery already use: it
                     // ramps per tick, and `driving` is false until it reaches Ready. From a sample,
@@ -7272,11 +7050,11 @@ async fn control_loop<T: RobotIo>(
                 tracing::warn!("a policy change is already in flight; ignoring this one");
             } else if shutdown_sit.is_some() {
                 tracing::warn!(
-                    change = describe_change(&change),
+                    change = describe_change(&change.value),
                     "policy change refused: the robot is shutting down"
                 );
             } else if let Some(candidate) = candidate_params(
-                &change,
+                &change.value,
                 &policy_params,
                 &params_path,
                 &mut slot_errors,
@@ -7291,7 +7069,7 @@ async fn control_loop<T: RobotIo>(
                     None
                 };
                 let disturbs = controller.as_ref().is_some_and(Controller::precision_active)
-                    || change_disturbs(driving.as_ref(), &change, &policy_cfg, &cfg);
+                    || change_disturbs(driving.as_ref(), &change.value, &policy_cfg, &cfg);
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
                 let load_cfg = cfg.clone();
                 let limp_fall = params.safety.limp_fall;
@@ -7308,14 +7086,14 @@ async fn control_loop<T: RobotIo>(
                     });
                 match spawned {
                     Err(e) => tracing::error!(
-                        change = describe_change(&change),
+                        change = describe_change(&change.value),
                         error = %e,
                         "cannot start loading the policy; keeping what is running"
                     ),
                     Ok(_) => {
                         if disturbs {
                             tracing::warn!(
-                                change = describe_change(&change),
+                                change = describe_change(&change.value),
                                 driving = %driving.as_ref().map_or_else(String::new, |d| d.to_string()),
                                 "policy change replaces the network driving: going home before swapping"
                             );
@@ -7336,7 +7114,7 @@ async fn control_loop<T: RobotIo>(
                             }
                         } else {
                             tracing::warn!(
-                                change = describe_change(&change),
+                                change = describe_change(&change.value),
                                 driving = %driving.as_ref().map_or_else(|| "nothing".to_owned(), |d| d.to_string()),
                                 "policy change leaves the network driving alone: swapping in place"
                             );
@@ -7934,9 +7712,9 @@ async fn control_loop<T: RobotIo>(
             // up each network, so this blocks the loop for a moment — deliberately, and in the one
             // place where a stalled command stream costs nothing, because the robot is holding a
             // pose rather than mid-stride. Missed ticks in that window are expected.
-            if let Some(target) = mode_change.take() {
+            if let Some(request) = mode_change.take() {
                 load_mode(
-                    target,
+                    request.value,
                     &intents,
                     &mut policy_params,
                     &mut policy_cfg,
@@ -7996,7 +7774,7 @@ async fn control_loop<T: RobotIo>(
                     publish_managed_models(&state, &intents, &controller, &cfg);
                     // Whatever this slot could not do before, it is not doing it now: either
                     // it loaded, or it went back to a default that is known to.
-                    match &change {
+                    match &change.value {
                         intents::PolicyChange::Slot { slot, .. } => slot_errors.clear(*slot),
                         // A reload re-reads every file, so every slot's verdict is fresh again.
                         intents::PolicyChange::ResetAll | intents::PolicyChange::Reload => {
@@ -8013,7 +7791,7 @@ async fn control_loop<T: RobotIo>(
                     )));
                     policy_cfg = cfg;
                     tracing::warn!(
-                        change = describe_change(&change),
+                        change = describe_change(&change.value),
                         loaded = controller.is_some(),
                         in_place = !disturbs,
                         "policy change complete"
@@ -8023,7 +7801,7 @@ async fn control_loop<T: RobotIo>(
                     // `candidate` is dropped, so config, the resolved paths and the running
                     // networks are all still the ones that were working a tick ago.
                     tracing::error!(
-                        change = describe_change(&change),
+                        change = describe_change(&change.value),
                         error = %e,
                         "policy change failed; keeping the policy that was running"
                     );
@@ -8031,9 +7809,9 @@ async fn control_loop<T: RobotIo>(
                     // what `robot.policies` shows the caller polling for an outcome, and what
                     // makes health degraded until the slot is loaded or reset. It does not
                     // make the robot unhealthy — nothing about the release is wrong.
-                    match change {
+                    match &change.value {
                         intents::PolicyChange::Slot { slot, .. } => {
-                            slot_errors.set(slot, e);
+                            slot_errors.set(*slot, e);
                             state.policy_slots.store(Arc::new(slot_report(
                                 &policy_params,
                                 &policy_cfg,
@@ -9409,8 +9187,7 @@ async fn control_loop<T: RobotIo>(
         }
     }
     if let Some(pending) = managed_swap.take() {
-        let status = if pending.committed || pending.committing.is_some() { "uncertain" } else { "failed" };
-        state.managed_models.finish(&pending.request.operation, status, Some("控制服务已停止".into()));
+        pending.stop(&state.managed_models);
     }
     if let Some(request) = state.managed_models.take() {
         state.managed_models.finish(&request.operation, "failed", Some("控制服务已停止".into()));
@@ -10944,6 +10721,19 @@ async fn handle_session(
                     request.id.clone().map(|id| proto::Response::ok(Some(id), &proto::IntentResult::refused("manual movement is disabled on the active page")))
                 } else if !allowed {
                     request.id.clone().map(|id| proto::Response::ok(Some(id), &proto::IntentResult::refused("another control source owns the robot")))
+                } else if let proto::Call::RobotRebootMotors(params) = call {
+                    request.id.clone().map(|id| {
+                        let result = if state.physical_bus == Some(BusProtocol::Hx) {
+                            proto::IntentResult::refused("HX 舵机不支持重启")
+                        } else {
+                            if access == human_control::Access::Owner {
+                                guard.mark_action();
+                            }
+                            intents.request_reboot_motors(params.ids.clone());
+                            proto::IntentResult::accepted()
+                        };
+                        proto::Response::ok(Some(id), &result)
+                    })
                 } else if matches!(call, proto::Call::RobotGamepadSelect)
                     && (access != human_control::Access::Owner || session.source() != Some(proto::HumanControlSource::Gamepad))
                 {
@@ -11920,19 +11710,21 @@ fn dispatch(
     let _policy_gate = if matches!(call, proto::Call::RobotApplyModel(_) | proto::Call::RobotSetMode(_)
         | proto::Call::RobotLoadPolicy(_) | proto::Call::RobotReloadPolicies
         | proto::Call::RobotSetSkill(_) | proto::Call::RobotRemoveSkill(_)) {
-        match state.managed_models.gate.try_lock() {
+        let gate = match state.managed_models.gate.try_lock() {
             Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                return if matches!(call, proto::Call::RobotApplyModel(_)) {
-                    proto::Response::ok(Some(id), &proto::ApplyModelResult {
-                        accepted: false, operation_id: None, reason: Some("另一项策略操作正在进行".into()),
-                    })
-                } else {
-                    proto::Response::ok(Some(id), &proto::IntentResult::refused("另一项策略操作正在进行"))
-                };
-            }
+            Err(std::sync::TryLockError::WouldBlock) => None,
             Err(std::sync::TryLockError::Poisoned(_)) => panic!("policy admission mutex poisoned"),
+        };
+        if gate.is_none() || intents.policy_work_pending() {
+            return if matches!(call, proto::Call::RobotApplyModel(_)) {
+                proto::Response::ok(Some(id), &proto::ApplyModelResult {
+                    accepted: false, operation_id: None, reason: Some("另一项策略操作正在进行".into()),
+                })
+            } else {
+                proto::Response::ok(Some(id), &proto::IntentResult::refused("另一项策略操作正在进行"))
+            };
         }
+        gate
     } else { None };
     if state.managed_models.unresolved() && matches!(call,
         proto::Call::RobotSetMode(_) | proto::Call::RobotLoadPolicy(_) |
@@ -12158,7 +11950,7 @@ fn dispatch(
                     "no policy on this robot, so there is nothing to switch between",
                 ),
                 Some(mode) => {
-                    intents.request_mode_switch(mode_code(mode));
+                    intents.request_mode_switch(mode);
                     proto::IntentResult::accepted()
                 }
             };
@@ -12427,12 +12219,6 @@ fn dispatch(
                 proto::IntentResult::refused("rest is already in progress")
             };
             proto::Response::ok(Some(id), &result)
-        }
-
-        // Never refused: a robot with a tripped servo is exactly the one that needs it.
-        proto::Call::RobotRebootMotors(p) => {
-            intents.request_reboot_motors(p.ids.clone());
-            proto::Response::ok(Some(id), &proto::IntentResult::accepted())
         }
 
         proto::Call::RobotHealth => proto::Response::ok(Some(id), &state.health()),

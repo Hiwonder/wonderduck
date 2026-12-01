@@ -174,7 +174,7 @@ mod tests {
         params.policy.enabled = false;
         let config = dir.join("robotd.toml");
         let intents = Arc::new(Intents::new());
-        let state = Arc::new(RobotState::new(&params, &config, Arc::clone(&intents)));
+        let state = Arc::new(RobotState::new(&params, &config, Arc::clone(&intents), None));
         let period = Duration::from_millis(20);
         let controller = crate::control_loop(
             FakeIo::at(DEFAULT_POSITION),

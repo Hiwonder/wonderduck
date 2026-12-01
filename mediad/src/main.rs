@@ -588,17 +588,13 @@ fn main() -> ExitCode {
             intrinsics,
         };
 
+        let video = if args.flip_in_pipeline {
+            video.with_pipeline_flip()
+        } else {
+            video
+        };
         let frame_source = frames.clone();
-        let mut frame_video = video.clone();
-        if args.flip_in_pipeline {
-            frame_video.rotate = 0;
-            if matches!(rotate, 90 | 270) {
-                (frame_video.width, frame_video.height) = (height, width);
-            }
-            if rotate != 0 {
-                frame_video.intrinsics = None;
-            }
-        }
+        let frame_video = video.clone();
         tokio::spawn(async move {
             let _lock = frame_lock;
             if let Err(error) = mediad::frame::serve(frame_listener, frame_source, frame_video).await {
@@ -625,7 +621,9 @@ fn main() -> ExitCode {
                 ),
                 // The H.264 branch turns nothing: it is downstream of the same tee, so the flip —
                 // or its absence — is already in the pixels it encodes.
-                h264: stream_branch.clone().map(mediad::stream::h264_encoder),
+                h264: stream_branch.as_ref().map(|branch| {
+                    (mediad::stream::h264_encoder(branch.clone()), branch.output)
+                }),
                 gate: stream_branch.clone().map(|branch| {
                     std::sync::Arc::new(move |open: bool| {
                         if open {
@@ -640,7 +638,7 @@ fn main() -> ExitCode {
             // The resolved mount angle, not the flag: `--rotate` is an `Option` now and the
             // default lives in one place at the top of `main`.
             rotate,
-            &args.token,
+            video.rotate,
         ));
 
         let media = mediad::session::Media {

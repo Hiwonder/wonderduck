@@ -44,13 +44,27 @@ use crate::upstream::Pool;
 pub struct Video {
     pub width: u32,
     pub height: u32,
-    /// Degrees clockwise the camera is mounted from upright.
+    /// Clockwise rotation still needed to display the delivered pixels upright.
     pub rotate: u32,
     /// The camera's geometry, for a consumer that has to turn pixels into directions — SLAM,
     /// visual odometry, "how far is that". `None` when there is no camera or its mode is not one
     /// `crate::camera` knows the field of view of, which is a robot that should not be believed
     /// rather than one to guess about.
     pub intrinsics: Option<crate::camera::Intrinsics>,
+}
+
+impl Video {
+    /// Report the geometry after the optional pixel rotation, shared by local and WebRTC clients.
+    pub fn with_pipeline_flip(mut self) -> Self {
+        if matches!(self.rotate, 90 | 270) {
+            std::mem::swap(&mut self.width, &mut self.height);
+        }
+        if self.rotate != 0 {
+            self.intrinsics = None;
+        }
+        self.rotate = 0;
+        self
+    }
 }
 
 /// The methods a peer asks with. Answered here rather than routed: no service owns them.
@@ -196,20 +210,23 @@ async fn handle(line: &str, pool: &mut Pool, media: Option<&Media>) -> Option<St
                 ),
             ));
         };
-        return Some(match stream_request(&request.params) {
-            // No `url` key at all is a question rather than an instruction, which is what lets a
-            // client show what is streaming without having to remember what it asked for.
-            Ask::Status => {
-                serde_json::to_string(&proto::Response::ok(id, &media.streamer.status()))
-                    .expect("Response serialises")
-            }
-            Ask::Stop => serde_json::to_string(&proto::Response::ok(id, &media.streamer.stop()))
+        let request = stream_request(&request.params);
+        let streamer = std::sync::Arc::clone(&media.streamer);
+        // Replacing a stream waits for the preceding encoder's in-flight frame to finish.
+        let result = tokio::task::spawn_blocking(move || match request {
+            Ask::Status => Ok(streamer.status()),
+            Ask::Stop => Ok(streamer.stop()),
+            Ask::Start(config) => streamer.start(config),
+        })
+        .await;
+        return Some(match result {
+            Ok(Ok(answer)) => serde_json::to_string(&proto::Response::ok(id, &answer))
                 .expect("Response serialises"),
-            Ask::Start(config) => match media.streamer.start(config) {
-                Ok(answer) => serde_json::to_string(&proto::Response::ok(id, &answer))
-                    .expect("Response serialises"),
-                Err(why) => error_line(id, proto::Error::new(proto::code::INVALID_PARAMS, why)),
-            },
+            Ok(Err(why)) => error_line(id, proto::Error::new(proto::code::INVALID_PARAMS, why)),
+            Err(error) => error_line(
+                id,
+                proto::Error::new(proto::code::INTERNAL_ERROR, error.to_string()),
+            ),
         });
     }
 
@@ -308,4 +325,19 @@ fn stream_request(params: &Option<serde_json::Value>) -> Ask {
 fn error_line(id: Option<proto::Id>, error: proto::Error) -> String {
     // A `Response` cannot fail to serialise: every field is a `String`, an `Id` or an `Error`.
     serde_json::to_string(&proto::Response::err(id, error)).expect("Response serialises")
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pipeline_flip_reports_the_transmitted_geometry() {
+        for (angle, width, height) in [(0, 1280, 720), (90, 720, 1280), (180, 1280, 720), (270, 720, 1280)] {
+            let video = Video { width: 1280, height: 720, rotate: angle, intrinsics: crate::camera::Intrinsics::sim(1280, 720) };
+            let frame = video.with_pipeline_flip();
+            assert_eq!((frame.width, frame.height, frame.rotate), (width, height, 0));
+            assert_eq!(frame.intrinsics.is_some(), angle == 0);
+        }
+    }
 }
