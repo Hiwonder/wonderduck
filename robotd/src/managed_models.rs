@@ -49,6 +49,13 @@ impl Default for Shared {
 }
 
 impl Shared {
+    pub fn matches_current(&self, id: &str, expected: &str) -> bool {
+        match self.models.load().iter().find(|model| model.id == id) {
+            Some(model) => model.sha256 == expected,
+            None => proto::is_custom_model_id(id) && expected.is_empty(),
+        }
+    }
+
     pub fn unresolved(&self) -> bool {
         self.busy.load(Ordering::Acquire) || self.uncertain.load(Ordering::Acquire)
     }
@@ -60,15 +67,14 @@ impl Shared {
         if self.uncertain.load(Ordering::Acquire) {
             return refuse("上次模型更新状态未知，请重启服务后再操作".into());
         }
-        let clear_velstand = params.id == "velstand"
-            && params.path == "none" && params.candidate_sha256.is_empty();
-        if !clear_velstand && !Path::new(&params.path).is_absolute() {
+        let clear_slot = params.path == "none" && params.candidate_sha256.is_empty()
+            && (params.id == "velstand"
+                || (proto::is_custom_model_id(&params.id) && !params.expected_sha256.is_empty()));
+        if !clear_slot && !Path::new(&params.path).is_absolute() {
             return refuse("模型路径必须是绝对路径".into());
         }
-        match self.models.load().iter().find(|model| model.id == params.id) {
-            None => return refuse(format!("模型 {} 当前未加载", params.id)),
-            Some(model) if model.sha256 != params.expected_sha256 => return refuse("模型已变化，请刷新后重试".into()),
-            Some(_) => {}
+        if !self.matches_current(&params.id, &params.expected_sha256) {
+            return refuse("模型已变化或未加载，请刷新后重试".into());
         }
         if self.busy.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return refuse("另一项模型更新正在进行".into());
@@ -131,7 +137,13 @@ pub fn load(params_path: &Path) -> Result<Paths, String> {
 /// Prepare a replacement configuration without changing what a restart would load.
 pub fn stage(params_path: &Path, id: &str, model: &str, path: &Path, sha256: &str) -> Result<(PathBuf, PathBuf), String> {
     let mut paths = load(params_path)?;
-    paths.insert(model.to_owned(), Entry { path: path.to_owned(), sha256: sha256.to_owned() });
+    if proto::is_custom_model_id(model) && crate::params::is_none_sentinel(path) {
+        if paths.remove(model).is_none() {
+            return Err("该自定义模型未登记在模型管理中".into());
+        }
+    } else {
+        paths.insert(model.to_owned(), Entry { path: path.to_owned(), sha256: sha256.to_owned() });
+    }
     stage_paths(params_path, id, &paths)
 }
 
@@ -210,7 +222,18 @@ pub fn apply_paths(policy: &mut crate::params::PolicyParams, paths: &Paths) {
         } else if let Some(mut skill) = policy.resolved_skills().into_iter().find(|skill| skill.name == *id) {
             skill.path = Some(entry.path.clone());
             policy.skills.push(skill);
+        } else if proto::is_custom_model_id(id) {
+            policy.skills.push(custom_skill(id, &entry.path));
         }
+    }
+}
+
+pub fn custom_skill(id: &str, path: &Path) -> robotd_params::SkillDef {
+    robotd_params::SkillDef {
+        name: id.to_owned(),
+        path: Some(path.to_owned()),
+        duration: 3.0,
+        ..Default::default()
     }
 }
 

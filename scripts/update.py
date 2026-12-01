@@ -395,17 +395,17 @@ def latest_stable_for_browser(source):
     releases = json.loads(read_url(endpoint + '?per_page=100', 4 * 1024 * 1024))
     if not isinstance(releases, list):
         raise ValueError('发布列表格式无效')
-    versions = []
+    candidates = []
     for release in releases:
         if release.get('draft') or release.get('prerelease'):
             continue
         version = parse_version(release.get('tag_name'), 'main')
         assets = {asset.get('name') for asset in release.get('assets', ())}
         if version and {'manifest.json', 'manifest.json.sig', 'aarch64.tar.gz'} <= assets:
-            versions.append(version)
-    if not versions:
+            candidates.append((version, release.get('body')))
+    if not candidates:
         raise ValueError('找不到完整的软件发布包')
-    return max(versions, key=lambda version: tuple(map(int, version.split('.'))))
+    return max(candidates, key=lambda candidate: tuple(map(int, candidate[0].split('.'))))
 
 
 def command(args, **kwargs):
@@ -1116,10 +1116,16 @@ def main():
         source = SOURCES['1' if args.source == 'github' else '2']
         try:
             if args.check:
-                version = latest_stable_for_browser(source) if args.channel == 'main' else latest_release(source, args.channel)
+                if args.channel == 'main':
+                    version, release_notes = latest_stable_for_browser(source)
+                else:
+                    version, release_notes = latest_release(source, args.channel), None
                 with tempfile.TemporaryDirectory(prefix='wonderduck-release-check-') as directory:
                     manifest = fetch_signed_manifest(load_installer(), source, version, Path(directory))
-                print(json.dumps({'version': version, 'sha256': manifest['sha256']}))
+                result = {'version': version, 'sha256': manifest['sha256']}
+                if isinstance(release_notes, str) and release_notes.strip():
+                    result['release_notes'] = release_notes.strip()
+                print(json.dumps(result))
                 return 0
             if args.preflight:
                 check_worktrees(text)

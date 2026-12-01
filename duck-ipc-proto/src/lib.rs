@@ -3072,8 +3072,16 @@ pub struct ManagedModel {
 pub struct ManagedModelsResult {
     pub enabled: bool,
     pub models: Vec<ManagedModel>,
+    #[serde(default)]
+    pub supports_custom_models: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub empty_slots: Vec<String>,
+}
+
+pub fn is_custom_model_id(id: &str) -> bool {
+    id.strip_prefix("custom_").is_some_and(|digest| {
+        digest.len() == 32 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

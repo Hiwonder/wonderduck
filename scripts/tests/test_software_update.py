@@ -284,21 +284,29 @@ class SoftwareUpdateTests(unittest.TestCase):
         self.assertEqual(actual, manifest)
         self.assertEqual(report.call_args_list[1].kwargs, {'progress': 100})
 
-    def test_web_check_only_returns_the_digest_of_a_verified_manifest(self):
+    def test_web_check_returns_notes_for_the_verified_release(self):
         (self.root / '.git').mkdir()
         digest = 'a' * 64
+        notes = '## 更新内容\n- 修复运动控制。'
+        assets = [{'name': name} for name in ('manifest.json', 'manifest.json.sig', 'aarch64.tar.gz')]
+        releases = [
+            {'tag_name': 'v0.1.11', 'body': 'Unpublished', 'assets': assets, 'draft': True},
+            {'tag_name': 'v0.1.9', 'body': 'Older', 'assets': assets},
+            {'tag_name': 'v0.1.10', 'body': notes, 'assets': assets},
+        ]
         self.runtime.PUBLIC_KEY = 'release.pub'
         self.runtime.verify_signature = Mock()
         self.runtime.validate_manifest = Mock()
         with patch.object(sys, 'argv', ['update.py', '--source', 'gitee', '--check']), \
-                patch.object(UPDATE, 'latest_stable_for_browser', return_value='0.1.5'), \
                 patch.object(UPDATE, 'load_installer', return_value=self.runtime), \
-                patch.object(UPDATE, 'read_url', side_effect=[json.dumps({'sha256': digest}).encode(), b'signature']), \
+                patch.object(UPDATE, 'read_url', side_effect=[json.dumps(releases).encode(),
+                             json.dumps({'sha256': digest}).encode(), b'signature']), \
                 redirect_stdout(io.StringIO()) as output:
             self.assertEqual(UPDATE.main(), 0)
         self.runtime.verify_signature.assert_called_once()
-        self.runtime.validate_manifest.assert_called_once()
-        self.assertEqual(json.loads(output.getvalue()), {'version': '0.1.5', 'sha256': digest})
+        self.runtime.validate_manifest.assert_called_once_with({'sha256': digest}, 'v0.1.10')
+        self.assertEqual(json.loads(output.getvalue()),
+                         {'version': '0.1.10', 'sha256': digest, 'release_notes': notes})
 
     def test_changed_confirmed_build_is_rejected_before_downloading(self):
         report = Mock()

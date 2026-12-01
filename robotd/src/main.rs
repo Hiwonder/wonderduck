@@ -4636,7 +4636,9 @@ fn managed_candidate(
     path: &Path,
 ) -> Result<params::PolicyParams, String> {
     let mut candidate = current.clone();
-    if let Some(slot) = Slot::parse(model) {
+    if proto::is_custom_model_id(model) && params::is_none_sentinel(path) {
+        candidate.skills.retain(|skill| skill.name != model);
+    } else if let Some(slot) = Slot::parse(model) {
         let cfg = current.resolved();
         if slot == Slot::Velstand && cfg.velstand_available {
             let path = (!params::is_none_sentinel(path)).then(|| path.to_owned());
@@ -4651,6 +4653,8 @@ fn managed_candidate(
     } else if let Some(mut skill) = candidate.resolved_skills().into_iter().find(|skill| skill.name == model) {
         skill.path = Some(path.to_owned());
         candidate.skills.push(skill);
+    } else if proto::is_custom_model_id(model) {
+        candidate.skills.push(managed_models::custom_skill(model, path));
     } else {
         return Err(format!("{model} is not enabled"));
     }
@@ -5484,9 +5488,8 @@ async fn control_loop<T: RobotIo>(
                         let operation_id = request.operation.id.clone();
                         let expected_candidate_digest = request.candidate_sha256.clone();
                         let config_path = params_path.clone();
-                        let current_digest = state.managed_models.models.load().iter()
-                            .find(|item| item.id == model).map(|item| item.sha256.clone());
-                        if current_digest.as_deref() != Some(request.expected_sha256.as_str()) {
+                        let current_digest = request.expected_sha256.clone();
+                        if !state.managed_models.matches_current(&model, &current_digest) {
                             state.managed_models.finish(&request.operation, "failed", Some("模型已变化，请刷新后重试".into()));
                         } else {
                         let limp_fall = params.safety.limp_fall;
@@ -5505,7 +5508,7 @@ async fn control_loop<T: RobotIo>(
                                 if digest != expected_candidate_digest {
                                     return Err("模型文件摘要与上传内容不一致".to_owned());
                                 }
-                                if current_digest.as_deref() == Some(digest.as_str()) {
+                                if current_digest == digest {
                                     return Ok(None);
                                 }
                                 let controller = try_controller_with_candidate(&load_cfg, limp_fall, protocol,
@@ -5555,10 +5558,16 @@ async fn control_loop<T: RobotIo>(
                     (Some(new), Some(old)) => new.check_precision_transfer_from(old).map_err(|error| error.to_string()),
                     _ => Ok(()),
                 };
-                let current_matches = state.managed_models.models.load().iter().any(|model|
-                    model.id == pending.request.model && model.sha256 == pending.request.expected_sha256);
+                let current_matches = state.managed_models.matches_current(
+                    &pending.request.model, &pending.request.expected_sha256);
                 if !current_matches {
                     state.managed_models.finish(&pending.request.operation, "failed", Some("模型已变化，请刷新后重试".into()));
+                    done = true;
+                } else if proto::is_custom_model_id(&pending.request.model)
+                    && params::is_none_sentinel(&pending.request.path) && intents.enabled()
+                {
+                    let _ = std::fs::remove_file(&prepared.staged);
+                    state.managed_models.finish(&pending.request.operation, "failed", Some("停用策略后才能删除自定义模型".into()));
                     done = true;
                 } else if state.stopping.load(Ordering::Acquire) || powered_off
                     || shutdown_sit.is_some() || shutdown_rest.is_some()
@@ -11907,13 +11916,15 @@ fn dispatch(
                 }
             }
             proto::Response::ok(Some(id), &proto::ManagedModelsResult {
-                enabled: state.policy_enabled, models, empty_slots,
+                enabled: state.policy_enabled, models, empty_slots, supports_custom_models: state.policy_enabled,
             })
         }
         proto::Call::RobotApplyModel(params) => {
             let result = if state.stopping.load(Ordering::Acquire)
                 || state.exit_sit.load(Ordering::Acquire) != 0 || state.shutdown.load(Ordering::Acquire) {
                 proto::ApplyModelResult { accepted: false, operation_id: None, reason: Some("机器人正在关闭".into()) }
+            } else if proto::is_custom_model_id(&params.id) && params.path == "none" && intents.enabled() {
+                proto::ApplyModelResult { accepted: false, operation_id: None, reason: Some("停用策略后才能删除自定义模型".into()) }
             } else {
                 state.managed_models.submit(params)
             };
