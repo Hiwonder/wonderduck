@@ -161,6 +161,11 @@ impl Publisher {
                     if let Some(enabled) = mouth_setting.as_deref().and_then(crate::sound::mouth_sound_setting) {
                         state.mouth_sound_enabled.store(enabled, Ordering::Relaxed);
                     }
+                    if let Ok(playlist) = duck_ipc_proto::mouth_audio::Playlist::load()
+                        && **state.mouth_playlist.load() != playlist
+                    {
+                        state.mouth_playlist.store(Arc::new(playlist));
+                    }
                     let skipped = worker_skipped.swap(0, Ordering::Relaxed);
                     if skipped > 0 { tracing::warn!(skipped, "state snapshots skipped: output slot busy"); }
                     next_temperature = Instant::now() + Duration::from_secs(1);

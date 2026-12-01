@@ -156,13 +156,15 @@ fn play_pcm(device: &str, wav: &Path) -> io::Result<()> {
     if STOP.load(Ordering::Relaxed) {
         return Ok(());
     }
-    let mut player = Command::new("aplay")
-        .args(["-q", "-D", device])
-        .args(super::MOUTH_PCM_ARGS)
-        .arg(wav)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .spawn()?;
+    let stream = wav == Path::new("-");
+    let mut command = Command::new("aplay");
+    command.args(["-q", "-D", device]).args(super::MOUTH_PCM_ARGS);
+    if stream {
+        command.args(super::MOUTH_RAW_ARGS);
+    }
+    let mut player = command.arg(wav)
+        .stdin(if stream { Stdio::inherit() } else { Stdio::null() })
+        .stdout(Stdio::null()).spawn()?;
     loop {
         if STOP.load(Ordering::Relaxed) {
             let _ = player.kill();

@@ -2,6 +2,23 @@
 
 use std::io;
 
+/// Keep the controller's working set resident during camera allocation bursts.
+#[cfg(target_os = "linux")]
+pub fn lock_rk3566_memory() {
+    let compatible = std::fs::read("/sys/firmware/devicetree/base/compatible");
+    if !compatible.is_ok_and(|data| data.split(|byte| *byte == 0).any(|id| id == b"rockchip,rk3566")) {
+        return;
+    }
+
+    // Lock pages as they are used, including mappings created by a later policy load.
+    // SAFETY: mlockall operates on the current process and takes no pointers.
+    if unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE | libc::MCL_ONFAULT) } == 0 {
+        tracing::info!("control process memory locked on fault");
+    } else {
+        tracing::warn!(error = %io::Error::last_os_error(), "cannot lock control process memory");
+    }
+}
+
 /// New threads and subprocesses reset negative nice values to zero. This keeps
 /// inference loading, audio and state publication from inheriting control weight.
 pub fn configure(nice: i32) -> io::Result<()> {

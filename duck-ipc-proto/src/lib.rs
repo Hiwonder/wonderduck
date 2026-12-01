@@ -665,6 +665,7 @@ pub mod method {
 
     /// Velocity twist. Continuous; send as a notification.
     pub const ROBOT_MOVE: &str = "robot.move";
+    pub const ROBOT_MANUAL_SPEED: &str = "robot.manualSpeed";
     /// Start or cancel a precision movement. Discrete; send as a request.
     pub const ROBOT_PRECISION_MOVE: &str = "robot.precisionMove";
     /// Current single-zone distance and obstacle-assistance state.
@@ -1100,6 +1101,7 @@ pub enum Call {
     // ── intents ──────────────────────────────────────────────────────────────
     /// Continuous. Send as a notification.
     RobotMove(MoveParams),
+    RobotManualSpeed(ManualSpeedParams),
     /// Start or cancel a precision movement. Discrete; send as a request.
     RobotPrecisionMove(PrecisionMoveParams),
     RobotObstacleStatus,
@@ -1312,6 +1314,7 @@ impl Call {
             Call::RobotHumanControl(_) => method::ROBOT_HUMAN_CONTROL,
             Call::RobotMaintenance(_) => method::ROBOT_MAINTENANCE,
             Call::RobotMove(_) => method::ROBOT_MOVE,
+            Call::RobotManualSpeed(_) => method::ROBOT_MANUAL_SPEED,
             Call::RobotPrecisionMove(_) => method::ROBOT_PRECISION_MOVE,
             Call::RobotObstacleStatus => method::ROBOT_OBSTACLE_STATUS,
             Call::RobotSetObstacle(_) => method::ROBOT_SET_OBSTACLE,
@@ -1515,6 +1518,7 @@ impl Call {
             | Call::RobotModelUpdateStatus(_)
             | Call::RobotModel
             | Call::RobotMode
+            | Call::RobotManualSpeed(_)
             | Call::RobotObstacleStatus
             | Call::RobotLowVoltageStatus | Call::RobotLowVoltageRearm => (Robot, Prompt),
             // Intents and one-shot skills. All fast: they store a value the control loop reads on
@@ -1646,6 +1650,7 @@ impl Call {
             Call::Log(p) => encode(p),
             Call::Show(p) => encode(p),
             Call::RobotMove(p) => encode(p),
+            Call::RobotManualSpeed(p) => encode(p),
             Call::RobotPrecisionMove(p) => encode(p),
             Call::RobotHumanControl(p) => encode(p),
             Call::RobotMaintenance(p) => encode(p),
@@ -1763,6 +1768,7 @@ impl Call {
             method::ROBOT_HUMAN_CONTROL => Call::RobotHumanControl(decode(params)?),
             method::ROBOT_MAINTENANCE => Call::RobotMaintenance(decode(params)?),
             method::ROBOT_MOVE => Call::RobotMove(decode(params)?),
+            method::ROBOT_MANUAL_SPEED => Call::RobotManualSpeed(decode(params)?),
             method::ROBOT_PRECISION_MOVE => Call::RobotPrecisionMove(decode(params)?),
             method::ROBOT_OBSTACLE_STATUS => Call::RobotObstacleStatus,
             method::ROBOT_SET_OBSTACLE => Call::RobotSetObstacle(decode(params)?),
@@ -2268,6 +2274,31 @@ pub struct MoveParams {
     pub vyaw: f64,
 }
 
+/// The shared speed ceilings for operator-driven motion, in m/s and rad/s.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManualSpeed {
+    pub linear: f64,
+    pub turn: f64,
+}
+
+/// With no limits supplied, read the current ceilings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ManualSpeedParams {
+    pub limits: Option<ManualSpeed>,
+    pub debug: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ManualSpeedResult {
+    pub limits: Option<ManualSpeed>,
+    pub linear_max: f64,
+    pub lateral_max: f64,
+    pub turn_max: f64,
+    pub debug: bool,
+}
+
 /// Axis for a precision movement in the robot's trunk frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2748,6 +2779,7 @@ pub struct LookResult {
 }
 
 pub mod mouth_gesture;
+pub mod mouth_audio;
 
 /// A voice-bank tag — what kind of sound, not which file: the robot picks a random
 /// variant per play, which is what keeps the duck from sounding like a stuck recording.
