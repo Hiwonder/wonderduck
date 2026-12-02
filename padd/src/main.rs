@@ -57,7 +57,7 @@
 //! reading anything but centre is never held back — whether or not the pad is still talking, and
 //! every surface downstream then shows a robot with a live driver. The event
 //! stream one layer below has the evidence, so it is passed out unaltered rather than summarised.
-//! `robotctl monitor` draws it; `docs/robot/pair-a-gamepad.md` says how to read it.
+//! `robotctl monitor` displays the raw input stream.
 //!
 
 use std::os::unix::net::UnixStream;

@@ -772,8 +772,7 @@ pub fn is_none_sentinel(path: &std::path::Path) -> bool {
 ///
 /// Deliberately *only* the zero-command family. `walk` and `stand` are the fallback pair chosen
 /// by command magnitude, `sitstand` is latched and driven internally by the shutdown sit and the
-/// seated-boot rise, and `ground_pick` writes a scripted phase rather than a constant. Those stay
-/// where they are until something needs them not to; see `docs/ideas/policy-moves.md`.
+/// seated-boot rise, and `ground_pick` writes a scripted phase rather than a constant.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillDef {

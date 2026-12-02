@@ -6,7 +6,7 @@ WonderDuck provides robot control software and [WonderDuck Studio](https://githu
 
 ## Update and deployment
 
-Both update methods require a device with the system image installed and configured. Before updating, open **Network → Wi-Fi network** in Studio and connect the robot to a trusted Wi-Fi network with internet access.
+Both update methods apply to RK3566 devices with a configured WonderDuck image. Before updating, open **Network → Wi-Fi network** in Studio and connect the robot to a trusted Wi-Fi network with internet access.
 
 ### Studio 0.2.0 and later
 
@@ -23,14 +23,6 @@ python3 <(curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/Hiwo
 Select **1 (GitHub)**. Enter a version or press Enter for the latest stable release.
 
 Installation updates the startup configuration and preserves device calibration, models, and action groups. If a local file conflicts with the new version, the update stops and keeps the original file. Resolve the conflict and run the commands again.
-
-## Board-specific setup
-
-The build and deployment commands below use the configured RK3566 image and its `wonderduck` account. Its Studio preview uses the media runtime installed on the robot. Local signalling defaults to port 8443 and the camera serves a PNG snapshot at `http://<robot-ip>:8080/frame` when capture is running.
-
-For a Radxa Zero 3W running the Armbian vendor kernel, `sudo sh scripts/setup-board.sh` from the checkout configures the motor UART, audio, ToF, camera overlays and ONNX Runtime. On a stock Armbian installation where netplan manages Wi-Fi, `scripts/migrate-network.sh` can move it to NetworkManager for Studio. Follow the reboot and verification instructions it prints.
-
-The Arduino UNO Q image uses the `arduino` account, an MCU bridge and a Qualcomm camera pipeline. Its service definitions, camera launcher and firmware are in [deploy/unoq](deploy/unoq/).
 
 ## Cross-compile on a computer
 
