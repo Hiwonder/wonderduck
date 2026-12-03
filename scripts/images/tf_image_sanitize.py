@@ -319,8 +319,69 @@ def clear_recordings(files, root):
     clean_directory(root)
 
 
+def clear_software_rollback(files, root):
+    """Remove the completed software rollback from the image copy."""
+    root = files.resolve_directory(root)
+    if root is None:
+        return
+    entries = set(files.entries(root))
+    if '.software-update-recovery.json' in entries:
+        raise RuntimeError('软件更新尚需恢复，请先在源设备完成恢复后再备份')
+    if any(name.startswith('.runtime-transaction-') for name in entries):
+        raise RuntimeError('存在未完成的运行包安装事务，请先在源设备处理')
+
+    marker = files.read(root + '/.runtime-release.json')
+    if marker is not None:
+        try:
+            marker = json.loads(marker)
+        except ValueError as exc:
+            raise RuntimeError('无法识别运行包安装状态，请先检查源设备') from exc
+        if not isinstance(marker, dict) or marker.get('install_status') != 'installed':
+            raise RuntimeError('运行包安装尚未完成，请先在源设备处理')
+
+    status = files.read(root + '/.software-update-status.json')
+    if status is not None:
+        try:
+            status = json.loads(status)
+        except ValueError as exc:
+            raise RuntimeError('无法识别软件更新状态，请先检查源设备') from exc
+        if (not isinstance(status, dict) or status.get('phase') not in ('done', 'failed')
+                or status.get('rollback') == 'failed'):
+            raise RuntimeError('软件更新或恢复尚未完成，请先在源设备处理')
+
+    index_path = root + '/.software-update-backup.json'
+    index = files.read(index_path)
+    if index is None:
+        return
+    try:
+        record = json.loads(index)
+    except ValueError as exc:
+        raise RuntimeError('无法识别软件回退备份，请先检查源设备') from exc
+    stage = record.get('stage') if isinstance(record, dict) else None
+    if not isinstance(stage, str) or not re.fullmatch(r'\.software-update-[A-Za-z0-9_]+', stage):
+        raise RuntimeError('软件回退备份目录无效，请先检查源设备')
+    directory = root + '/' + stage
+    info = files.info(directory)
+    if not info or info[1] != 'directory' or set(files.entries(directory)) != {'previous.tar'}:
+        raise RuntimeError('软件回退备份内容异常，请先检查源设备')
+    archive = files.info(directory + '/previous.tar')
+    if not archive or archive[1] != 'regular':
+        raise RuntimeError('软件回退备份不是普通文件，请先检查源设备')
+    for path in ('/etc/robot/robotd.toml', '/etc/robot/robotd.models.json', '/etc/default/robotd'):
+        data = files.read(path)
+        if data and stage in data:
+            raise RuntimeError('当前机器人配置引用软件回退备份，无法安全清理')
+    overrides = '/etc/systemd/system/robotd.service.d'
+    for name in files.entries(overrides):
+        if name.endswith('.conf') and stage in files.read(overrides + '/' + name):
+            raise RuntimeError('机器人服务配置引用软件回退备份，无法安全清理')
+    files.remove(directory)
+    files.remove(index_path)
+
+
 def sanitize(image, tempdir, debugfs, write_file):
     files = ImageFiles(image, debugfs, write_file, tempdir)
+    clear_software_rollback(files, '/home/wonderduck/wonderduck')
     # These directories are historical network/identity archives, not the
     # active configuration. They can retain copies of old credentials.
     for path in ('/root/network-backups', '/var/lib/system-identity'):
