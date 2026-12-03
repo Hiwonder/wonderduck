@@ -4479,6 +4479,20 @@ fn build_controller(
     }
 }
 
+#[derive(Clone, Copy)]
+enum PersonMouthCue {
+    ReachedTarget,
+    Searching,
+}
+
+#[derive(Clone, Copy)]
+struct PersonMouthCall {
+    sequence: u64,
+    cue: PersonMouthCue,
+    queued_at: Instant,
+    opened_at: Option<Instant>,
+}
+
 async fn control_loop<T: RobotIo>(
     io: T,
     state: Arc<RobotState>,
@@ -4682,7 +4696,8 @@ async fn control_loop<T: RobotIo>(
     let mut target_head_rate = target_follow_stability::HeadRate::default();
     let mut target_geometry_missing = false;
     let mut coordinated_mouth = coordinated_mouth::Sequence::default();
-    let mut person_loss_mouth: Option<(u64, Option<Instant>)> = None;
+    let mut person_mouth: Option<PersonMouthCall> = None;
+    let mut person_follow_call = coordinated_tracking::PersonFollowCall::default();
     let mut mouth_close_until = None;
     let mut coordinated_initial_head = coordinated_tracking::InitialHead::default();
     let mut coordinated_tracking_sequence = None;
@@ -5678,6 +5693,7 @@ async fn control_loop<T: RobotIo>(
             if coordinated_tracking_sequence != Some(tracking.sequence)
                 || coordinated_head_only_mode != Some(head_only)
             {
+                person_follow_call = coordinated_tracking::PersonFollowCall::default();
                 if coordinated_tracker.arrival_action_running() {
                     cancel_arrival_skill(controller.as_mut(), &mut coordinated_unwritten_sit);
                     coordinated_action_cancelled = true;
@@ -7743,27 +7759,41 @@ async fn control_loop<T: RobotIo>(
         }
 
         let write_guard = state.human_control.lock();
-        let mut person_loss_mouth_starting = false;
-        if let Some((sequence, opened_at)) = person_loss_mouth {
+        let mut person_mouth_starting = false;
+        if let Some(call) = person_mouth {
             let current = intents.snapshot();
-            let can_open = coordinated_eligible && head_available && !unsafe_motion
+            let tracking = current.coordinated_tracking.as_ref();
+            let same_session = current.enabled && current.stop_generation == snapshot.stop_generation
+                && current.mouth < proto::mouth_gesture::PRESSURE_START
+                && tracking.is_some_and(|tracking| tracking.sequence == call.sequence);
+            let can_open = same_session && coordinated_eligible && head_available && !unsafe_motion
                 && !manual_action_started && !coordinated_action_cancelled
                 && jaw_available && jaw.is_none() && !coordinated_mouth.active()
                 && !maintenance_holding && !write_guard.emergency_release_active()
                 && !write_guard.maintenance_transition_blocked() && !write_guard.status_blocked()
                 && fresh.as_ref().is_some_and(|sample| sample.positions[duck_control::model::MOUTH_INDEX].is_finite())
-                && current.enabled && current.stop_generation == snapshot.stop_generation
-                && current.mouth < proto::mouth_gesture::PRESSURE_START
-                && current.coordinated_tracking.as_ref().is_some_and(|tracking| {
-                    tracking.sequence == sequence && tracking.fresh && tracking.params.camera.is_some()
+                && tracking.is_some_and(|tracking| {
+                    tracking.fresh && tracking.params.camera.is_some()
                         && tracking.params.stop_area_px.is_some()
-                        && (opened_at.is_some() || tracking.params.target.is_none())
+                        && (call.opened_at.is_some() || match call.cue {
+                            PersonMouthCue::ReachedTarget => tracking.params.target.is_some()
+                                && coordinated_tracker.person_follow_at_range() && command.twist == [0.0; 3],
+                            PersonMouthCue::Searching => tracking.params.target.is_none(),
+                        })
                 });
-            if can_open && opened_at.is_none_or(|at| tick_start.duration_since(at) < Duration::from_millis(350)) {
+            let in_time = match call.opened_at {
+                Some(at) => tick_start.duration_since(at) < Duration::from_millis(350),
+                None => tick_start.duration_since(call.queued_at) < Duration::from_millis(250),
+            };
+            let retry_on_fresh_feedback = call.opened_at.is_none()
+                && matches!(call.cue, PersonMouthCue::ReachedTarget)
+                && same_session && jaw_available && jaw.is_none() && !unsafe_motion
+                && !manual_action_started && !write_guard.emergency_release_active();
+            if can_open && in_time {
                 targets[duck_control::model::MOUTH_INDEX] = duck_control::model::mouth_target(1.0);
-                person_loss_mouth_starting = opened_at.is_none();
-            } else {
-                person_loss_mouth = None;
+                person_mouth_starting = call.opened_at.is_none();
+            } else if !in_time || !retry_on_fresh_feedback {
+                person_mouth = None;
             }
         }
         read_timing.mark_stage(4);
@@ -7838,37 +7868,57 @@ async fn control_loop<T: RobotIo>(
             }
         }
         drop(write_guard);
+        if person_mouth_starting && wrote_targets && write_ok
+            && !limits.contains(&duck_control::safety::Limit::NotFinite)
+            && let Some(call) = &mut person_mouth
+        {
+            call.opened_at = Some(tick_start);
+            if matches!(call.cue, PersonMouthCue::ReachedTarget) {
+                person_follow_call.confirm();
+            }
+            if let Some(voice) = voice.as_mut() {
+                voice.play(proto::SoundTag::Mouth.as_str(), false);
+                match call.cue {
+                    PersonMouthCue::ReachedTarget => {
+                        tracing::info!("person follow mouth sound requested at the target distance");
+                    }
+                    PersonMouthCue::Searching => {
+                        tracing::info!("person search mouth sound requested after two turns");
+                    }
+                }
+            }
+        }
         if person_follow && coordinated_eligible && !unsafe_motion && !tracking_stopped
             && driving && !inference_failed
             && wrote_targets && write_ok && !limits.contains(&duck_control::safety::Limit::NotFinite)
         {
-            if snapshot.coordinated_tracking.as_ref().is_some_and(|tracking| tracking.params.target.is_some()) {
-                if coordinated_tracker.confirm_person_follow_motion(requested.twist, command.twist)
+            let moved = requested.twist != [0.0; 3] && command.twist != [0.0; 3];
+            let cue = if snapshot.coordinated_tracking.as_ref().is_some_and(|tracking| tracking.params.target.is_some()) {
+                let measured_still = command.twist == [0.0; 3] && fresh.as_ref().is_some_and(|sensors| {
+                    target_follow_motion_settled(command.twist, sensors.imu.gyro)
+                        && sensors.velocities.iter().all(|rate| rate.is_finite() && rate.abs() < 0.12)
+                });
+                (person_follow_call.update(
+                    tick_start, coordinated_tracker.person_follow_at_range(), moved, measured_still,
+                )
+                    && person_mouth.is_none_or(|call| matches!(call.cue, PersonMouthCue::Searching))
                     && intents.snapshot().coordinated_tracking.is_some_and(|current| {
                         current.fresh && Some(current.sequence) == coordinated_tracking_sequence
                             && current.params.target.is_some()
-                    })
-                    && let Some(voice) = voice.as_mut()
-                {
-                    voice.play(proto::SoundTag::Mouth.as_str(), false);
-                    tracing::info!("person follow mouth sound requested at the target distance");
-                }
-            } else if requested.twist[2] < 0.0 && command.twist[2] < 0.0
-                && coordinated_tracker.confirm_person_search_turn() && person_loss_mouth.is_none()
-            {
-                person_loss_mouth = coordinated_tracking_sequence.map(|sequence| (sequence, None));
+                    })).then_some(PersonMouthCue::ReachedTarget)
+            } else {
+                person_follow_call.update(tick_start, false, moved, false);
+                (requested.twist[2] < 0.0 && command.twist[2] < 0.0
+                    && coordinated_tracker.confirm_person_search_turn() && person_mouth.is_none())
+                    .then_some(PersonMouthCue::Searching)
+            };
+            if let (Some(sequence), Some(cue)) = (coordinated_tracking_sequence, cue) {
+                person_mouth = Some(PersonMouthCall {
+                    sequence, cue, queued_at: tick_start, opened_at: None,
+                });
             }
-        }
-        if person_loss_mouth_starting && wrote_targets && write_ok
-            && !limits.contains(&duck_control::safety::Limit::NotFinite)
-        {
-            if let Some((_, opened_at)) = &mut person_loss_mouth {
-                *opened_at = Some(tick_start);
-            }
-            if let Some(voice) = voice.as_mut() {
-                voice.play(proto::SoundTag::Mouth.as_str(), false);
-                tracing::info!("person search mouth sound requested after two turns");
-            }
+        } else {
+            person_follow_call.interrupt();
         }
         if wrote_targets && write_ok && !limits.contains(&duck_control::safety::Limit::NotFinite)
             && rest_sitting && driving && !inference_failed && fresh.is_some() && policy_label.as_ref() == "sit"
@@ -7953,6 +8003,8 @@ async fn control_loop<T: RobotIo>(
                 else if fresh.is_none() || coordinated_feedback_missing { Phase::WaitingFeedback }
                 else if !snapshot.enabled || !driving || bringup != Bringup::Ready { Phase::WaitingRobot }
                 else if !coordinated_initial_head.arrived() { Phase::InitialHead }
+                else if person_follow && coordinated_tracker.person_follow_at_range()
+                    && command.twist == [0.0; 3] { Phase::HoldingStand }
                 // Reuse existing wire phases without changing the shared IPC version.
                 else if tracking.params.head_only() {
                     if tracking.params.target.is_some() { Phase::Approach } else { Phase::WaitingTarget }
