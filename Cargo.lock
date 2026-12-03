@@ -2345,6 +2345,7 @@ dependencies = [
  "hound",
  "kinematics",
  "libc",
+ "nix 0.31.3",
  "odometry",
  "robotd-params",
  "serde",

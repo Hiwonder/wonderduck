@@ -17,6 +17,7 @@ import wave
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROBOT_ROOT = SCRIPT_DIR.parents[1]
+DEFAULT_CONFIG = SCRIPT_DIR / "rk3566-voice-demo.json"
 VOICE_DIR = next((directory for directory in (SCRIPT_DIR / "assets", ROBOT_ROOT / "target/voice-demo")
                   if (directory / "runtime").is_dir()), SCRIPT_DIR)
 for dependency in (VOICE_DIR / "runtime/python", VOICE_DIR / "tts/frontend"):
@@ -57,7 +58,8 @@ VAD_WINDOW = 512
 
 def test_parser(description):
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--config", type=Path, default=VOICE_DIR / "rk3566-voice-demo.json")
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG,
+                        help="Voice configuration. Custom model paths are relative to its directory.")
     return parser
 
 
@@ -68,6 +70,7 @@ def add_microphone_arguments(parser, *, source=None):
 
 def load_config(path, *, section=None, overrides=None):
     path = path.resolve()
+    root = VOICE_DIR if path == DEFAULT_CONFIG.resolve() else path.parent
     config = json.loads(path.read_text(encoding="utf-8"))
     if section is not None:
         model = config.get(section, {})
@@ -85,8 +88,8 @@ def load_config(path, *, section=None, overrides=None):
             break
 
     global sherpa
-    sherpa = load_sherpa(path.parent, use_rknn=use_rknn)
-    return path.parent, config
+    sherpa = load_sherpa(root, use_rknn=use_rknn)
+    return root, config
 
 
 def available_memory_mib():

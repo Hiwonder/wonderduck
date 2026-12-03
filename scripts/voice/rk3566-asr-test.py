@@ -11,8 +11,8 @@ from rk3566_voice import (
 
 
 # 配置 / Settings
-# None 继承 JSON 或程序默认值。相对模型路径以 JSON 所在目录为基准。
-# None inherits JSON or program defaults. Model paths are relative to the JSON file.
+# 默认模型路径相对于语音资源目录，自定义配置中的路径相对于该 JSON 所在目录。
+# Bundled model paths use the voice asset directory. Custom configs use their own directory.
 SOURCE = None  # PulseAudio source, overridable with --source
 SHOW_PARTIAL = False  # Overridable with --partial or --no-partial
 MODEL_OVERRIDES = {

@@ -55,7 +55,7 @@ def velocity_slot_requested(runtime_args):
 
 
 RECORDING_POLICY_SLOTS = (
-    "walk", "velocity", "stand", "sitstand", "ground_pick", "kick_left",
+    "walk", "velocity", "velstand", "stand", "sitstand", "ground_pick", "kick_left",
     "kick_right", "roulade", "headstand",
 )
 

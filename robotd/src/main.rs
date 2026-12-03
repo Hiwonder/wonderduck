@@ -381,6 +381,10 @@ struct Args {
     #[arg(long, conflicts_with = "with_camera")]
     motion_only: bool,
 
+    /// Non-root account used to run Studio when robotd starts as root.
+    #[arg(long, value_name = "USER")]
+    studio_user: Option<String>,
+
     /// Single-zone ToF target sample rate in Hz (default: 20).
     #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(2..=20))]
     tof_hz: u32,
@@ -1879,7 +1883,7 @@ async fn run_robotd() -> ExitCode {
             Err(error) => Err(error),
         }
     };
-    let start_studio = || studio_process::StudioProcess::start(&args.socket, &params.bus.port);
+    let start_studio = || studio_process::StudioProcess::start(&args.socket, &params.bus.port, args.studio_user.as_deref());
     let studio_enabled = web_enabled && imu_source == ImuSource::Id200;
     let mut web = None;
     let mut studio = None;

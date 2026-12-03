@@ -217,6 +217,34 @@ def require_studio_web(web):
                 raise ValueError('Studio 网页资源缺失：{} 引用 {}'.format(name, relative))
 
 
+def copy_studio_web(web, destination, studio_revision):
+    """Only package files emitted by the build of the pinned Studio commit."""
+    try:
+        metadata = json.loads((web / 'studio-build.json').read_text(encoding='utf-8'))
+    except FileNotFoundError as error:
+        raise ValueError('Studio 网页缺少构建清单，请从当前 Studio 提交重新构建') from error
+    if not isinstance(metadata, dict) or metadata.get('studio_revision') != studio_revision:
+        raise ValueError('Studio 网页构建版本与子模块提交不一致，请重新构建')
+    files = metadata.get('files')
+    if not isinstance(files, dict) or not {'index.html', 'debug.html'} <= files.keys():
+        raise ValueError('Studio 网页构建清单缺少入口文件')
+    for name, checksum in files.items():
+        relative = PurePosixPath(name)
+        if (relative.is_absolute() or not relative.parts or '..' in relative.parts or str(relative) != name
+                or name == 'studio-build.json' or not isinstance(checksum, str) or not SHA_PATTERN.fullmatch(checksum)):
+            raise ValueError('Studio 网页构建清单包含无效条目：' + name)
+        source = (web / name).resolve()
+        if web not in source.parents or not source.is_file():
+            raise ValueError('Studio 网页构建文件缺失或位于构建目录之外：' + name)
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        if digest_file(target) != checksum:
+            raise ValueError('Studio 网页构建文件校验失败：' + name)
+    require_studio_web(destination)
+    (destination / 'studio-build.json').write_text(json.dumps(metadata) + '\n', encoding='utf-8')
+
+
 def package(args):
     development = development_release(args.version)
     version(args.min_hardware)
@@ -235,7 +263,6 @@ def package(args):
         require_arm64(path)
         if main_revision.encode('ascii') not in path.read_bytes():
             raise ValueError('程序未嵌入当前源码版本，请重新构建：' + str(path))
-    require_studio_web(web)
     sounds_source = root / 'assets/prompt-sounds'
     for file in (assets / 'models/object-detection.rknn',
                  assets / 'models/librknnrt.so',
@@ -248,16 +275,13 @@ def package(args):
     require_arm64(assets / 'onnxruntime-linux-aarch64-1.28.0/lib/libonnxruntime.so.1.28.0')
     require_arm64(assets / 'media-runtime-candidate/bin/mediad')
     output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix='runtime-release-') as folder:
         payload = Path(folder) / 'payload'
+        copy_studio_web(web, payload / STUDIO_WEB, studio_revision)
         for binary in ('robotd', 'padd', 'webpadd'):
             destination = payload / 'target/release' / binary
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(binary_dir / binary, destination)
-        destination = payload / STUDIO_WEB
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(web, destination, symlinks=True)
         media_source = assets / 'media-runtime-candidate'
         media_dest = payload / 'media-runtime-candidate'
         media_dest.mkdir()
@@ -275,6 +299,7 @@ def package(args):
         sounds.mkdir(parents=True, exist_ok=True)
         for name in SOUND_FILES:
             shutil.copy2(sounds_source / name, sounds / name)
+        output.mkdir(parents=True, exist_ok=False)
         archive = output / ARCHIVE_NAME
         with tarfile.open(str(archive), 'w:gz', compresslevel=4) as tar:
             tar.add(str(payload), arcname='payload', recursive=True)
