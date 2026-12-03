@@ -107,6 +107,17 @@ Every movement below runs learned or pre-installed policies directly on the phys
 
 ---
 
+## What's Next for WonderDuck?
+
+WonderDuck is getting new ways to move, play, and interact. Two exciting upgrades are coming soon!
+
+- **PS3 Controller Support** — Take control with a PS3 gamepad for a more flexible and engaging remote-control experience.
+- **Wing Expansion Kit** — Give WonderDuck a new look with servo-driven wings, adding more movement possibilities and playful interactions.
+
+> **December 10 — Get a First Look at the New Upgrades. Stay Tuned!**
+
+---
+
 ## Try It Live in Your Browser
 
 Run the **built-in locomotion, kick, sit-stand, and ground-pickup ONNX policies** directly in your browser for a quick zero-install hands-on experience (no GPU required; for validating your own newly trained policies after training, use **WonderRL Desktop** or `wonderduck_rl`):
