@@ -92,6 +92,13 @@ def protect_existing_data(repo, current, target, studio=False):
                 break
             if parent.is_symlink():
                 raise ValueError('用户数据路径包含符号链接，已停止更新：' + name)
+        # Tracked test models belong to the source checkout. Verify their bytes
+        # against the installed commit before allowing Git to replace them.
+        if (not studio and name.startswith('robotd/tests/fixtures/')
+                and name in current and current[name][0] in ('100644', '100755')
+                and path.is_file() and not path.is_symlink()
+                and output(repo, 'hash-object', '--no-filters', '--', name) == current[name][2]):
+            continue
         if path.exists() or path.is_symlink():
             raise ValueError('用户数据与新版本同名，已停止更新：' + name)
 
