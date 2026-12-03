@@ -72,6 +72,7 @@ __pycache__/
 /downloads/
 /diagnostics/
 /experiments/
+/scripts/voice/assets/
 /staging/
 /policies_bk/
 /policies_velocity_office_imu_ok/

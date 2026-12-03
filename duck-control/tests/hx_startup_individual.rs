@@ -216,10 +216,10 @@ fn healthy_servos_are_configured_before_the_control_stream_probe() {
 fn early_startup_configuration_checks_each_joint_voltage_and_torque() {
     let (_, bus) = run_bus(Some(21), None, |io| {
         let mut remaining = 3;
-        assert!(io.check_released_servo_at_startup(20, 8.0, &mut remaining).is_err());
-        assert!(io.check_released_servo_at_startup(21, 7.2, &mut remaining).is_err());
+        assert!(io.check_servo_at_startup(20, 8.0, &mut remaining).is_err());
+        assert!(io.check_servo_at_startup(21, 7.2, &mut remaining).is_err());
         assert_eq!(remaining, 3);
-        assert!(io.check_released_servo_at_startup(22, 7.2, &mut remaining).unwrap() > 0);
+        assert!(io.check_servo_at_startup(22, 7.2, &mut remaining).unwrap() > 0);
         assert_eq!(remaining, 2);
     });
     assert_eq!(&bus.registers[&20][21..24], &[9, 7, 2]);
@@ -229,21 +229,47 @@ fn early_startup_configuration_checks_each_joint_voltage_and_torque() {
 }
 
 #[test]
+fn powered_servo_with_verified_settings_passes_startup_without_register_writes() {
+    let (_, bus) = run_bus_with_state(None, None, |io, bus| {
+        {
+            let mut bus = bus.lock().unwrap();
+            let block = bus.registers.get_mut(&20).unwrap();
+            block[13] = 120;
+            block[21..26].copy_from_slice(&[15, 0, 0, 0, 0]);
+            block[40] = 1;
+            block[41] = 0;
+            block[44..48].fill(0);
+            bus.registers.get_mut(&22).unwrap()[40] = 1;
+        }
+        let mut remaining = 3;
+        assert_eq!(io.check_servo_at_startup(20, 7.2, &mut remaining).unwrap(), 0);
+        assert!(io.check_servo_at_startup(20, 8.0, &mut remaining).is_err());
+        let mismatch = io.check_servo_at_startup(22, 7.2, &mut remaining).unwrap_err();
+        assert!(mismatch.to_string().contains("写入参数前需要卸力"), "{mismatch}");
+        assert_eq!(remaining, 3);
+        assert!(io.read_maintenance_readiness(7.2).unwrap().is_some());
+    });
+    assert_eq!(bus.registers[&20][40], 1);
+    assert_eq!(bus.registers[&22][40], 1);
+    assert!(bus.requests.iter().all(|frame| frame[4] == 0x02));
+}
+
+#[test]
 fn recovered_startup_servo_is_verified_without_further_writes() {
     let (first_recheck, bus) = run_bus_with_state(Some(10), None, |io, bus| {
         let mut remaining = 1;
         for _ in 0..3 {
-            assert!(io.check_released_servo_at_startup(10, 7.2, &mut remaining).is_err());
+            assert!(io.check_servo_at_startup(10, 7.2, &mut remaining).is_err());
         }
         assert_eq!(remaining, 1);
         bus.lock().unwrap().missing = None;
-        assert!(io.check_released_servo_at_startup(10, 7.2, &mut remaining).unwrap() > 0);
+        assert!(io.check_servo_at_startup(10, 7.2, &mut remaining).unwrap() > 0);
         assert_eq!(remaining, 0);
         let first_recheck = bus.lock().unwrap().requests.len();
-        assert_eq!(io.check_released_servo_at_startup(10, 7.2, &mut remaining).unwrap(), 0);
+        assert_eq!(io.check_servo_at_startup(10, 7.2, &mut remaining).unwrap(), 0);
 
         bus.lock().unwrap().registers.get_mut(&10).unwrap()[21] = 9;
-        let error = io.check_released_servo_at_startup(10, 7.2, &mut remaining).unwrap_err();
+        let error = io.check_servo_at_startup(10, 7.2, &mut remaining).unwrap_err();
         assert!(error.to_string().contains("寄存器 21"), "{error}");
         first_recheck
     });

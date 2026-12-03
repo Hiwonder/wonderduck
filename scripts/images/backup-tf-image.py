@@ -221,7 +221,7 @@ def install_expand_once(image, tempdir):
         unit_path, unit = alternative, True
     if not script:
         candidates = [Path(__file__).resolve().with_name("expand-rootfs"),
-                      Path(__file__).resolve().parent.parent / "deploy/system/expand-rootfs"]
+                      Path(__file__).resolve().parents[2] / "deploy/system/expand-rootfs"]
         source = next((path for path in candidates if path.is_file()), None)
         if source is None:
             raise RuntimeError("镜像没有扩容脚本，且找不到配套的 expand-rootfs 文件")
@@ -284,7 +284,7 @@ def install_bluetooth_reset_once(image, tempdir):
     if not inspect_path(image, "/var/lib/bluetooth"):
         return
     candidates = [Path(__file__).resolve().with_name("reset-bluetooth-pairings"),
-                  Path(__file__).resolve().parent.parent / "deploy/system/reset-bluetooth-pairings"]
+                  Path(__file__).resolve().parents[2] / "deploy/system/reset-bluetooth-pairings"]
     source = next((path for path in candidates if path.is_file()), None)
     if source is None:
         raise RuntimeError("找不到配套的 reset-bluetooth-pairings 文件")

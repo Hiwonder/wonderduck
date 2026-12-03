@@ -2457,7 +2457,7 @@ fn configure_startup_servos(bus: &params::Bus, state: &RobotState, imu_source: I
         match opened {
             Ok(BusIo::Hx(mut io)) => {
                 pending.retain_mut(|servo| {
-                    match io.check_released_servo_at_startup(servo.id, low_voltage_lock::RECOVER_VOLTAGE, &mut servo.remaining) {
+                    match io.check_servo_at_startup(servo.id, low_voltage_lock::RECOVER_VOLTAGE, &mut servo.remaining) {
                         Ok(count) => { corrected += count; false }
                         Err(error) => {
                             servo.reason = error.to_string();
@@ -2515,7 +2515,7 @@ fn check_startup_servo_recovery(hx: &mut duck_control::hx::HxIo, state: &RobotSt
     let mut pending = (*failures).clone();
     let mut corrected = 0;
     pending.retain_mut(|servo| {
-        match hx.check_released_servo_at_startup(servo.id, low_voltage_lock::RECOVER_VOLTAGE, &mut servo.remaining) {
+        match hx.check_servo_at_startup(servo.id, low_voltage_lock::RECOVER_VOLTAGE, &mut servo.remaining) {
             Ok(count) => { corrected += count; false }
             Err(error) => { servo.reason = error.to_string(); true }
         }

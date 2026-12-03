@@ -19,6 +19,17 @@ def recording_filename(value):
     return value
 
 
+def policy_file(value):
+    path = Path(value)
+    if path.is_file():
+        return path
+    corrected = Path(*(part.strip() for part in path.parts))
+    message = f"找不到策略文件 {value!r}"
+    if corrected != path and corrected.is_file():
+        message += f"。路径中有多余空白，请使用 {str(corrected)!r}"
+    raise argparse.ArgumentTypeError(message)
+
+
 def diagnostic_ids(value):
     try:
         ids = [int(part) for part in value.split(',')]
@@ -41,6 +52,80 @@ def selected_policy_slots(runtime_args):
 def velocity_slot_requested(runtime_args):
     """velocity槽固定加载walk配置同目录的velocity.onnx。"""
     return "velocity" in selected_policy_slots(runtime_args)
+
+
+RECORDING_POLICY_SLOTS = (
+    "walk", "velocity", "stand", "sitstand", "ground_pick", "kick_left",
+    "kick_right", "roulade", "headstand",
+)
+
+
+def recording_policy_slot(runtime_args, requested=None):
+    """Resolve the single model under test, allowing Stand as a handoff."""
+    enabled = selected_policy_slots(runtime_args)
+    if requested is not None:
+        if (enabled and requested not in enabled) or (requested == "velocity" and not enabled):
+            raise ValueError("--policy-slot 必须是 --enable-policies 中启用的槽位")
+        return requested
+    primary = enabled - {"stand"}
+    if len(primary) > 1:
+        raise ValueError("启用了多个策略，请用 --policy-slot 指定 --policy 对应的槽位")
+    return next(iter(primary), "stand" if enabled else "walk")
+
+
+def replace_policy_key(section, key, value):
+    pattern = rf'(?m)^[ \t]*(?:{key}|"{key}"|\'{key}\')[ \t]*=.*$'
+    matches = list(re.finditer(pattern, section))
+    line = key + " = " + json.dumps(str(value))
+    if len(matches) > 1:
+        raise ValueError(f"发现重复的 {key} 策略入口")
+    if matches:
+        match = matches[0]
+        return section[:match.start()] + line + section[match.end():]
+    return line + "\n" + section
+
+
+def recording_policy_config(source, slot, path):
+    if slot == "headstand":
+        skills = re.finditer(r'(?ms)^[ \t]*\[\[policy\.skill\]\][^\n]*\n(.*?)(?=^[ \t]*\[|\Z)', source)
+        matches = [skill for skill in skills if re.search(
+            r'''(?m)^[ \t]*name[ \t]*=[ \t]*(?:"headstand"|'headstand')[ \t]*(?:#.*)?$''',
+            skill.group(1))]
+        if len(matches) > 1:
+            raise ValueError("发现重复的 headstand 技能配置")
+        if matches:
+            skill = matches[0]
+            body = replace_policy_key(skill.group(1), "path", path)
+            return source[:skill.start(1)] + body + source[skill.end(1):]
+        return (source.rstrip() + '\n\n[[policy.skill]]\nname = "headstand"\n'
+                + "path = " + json.dumps(str(path)) + "\nduration = 0.0\n")
+
+    policy = re.search(r'(?ms)^[ \t]*\[policy\][^\n]*\n(.*?)(?=^[ \t]*\[|\Z)', source)
+    if policy is None:
+        raise ValueError("缺少 [policy] 配置节")
+    key = "walk" if slot == "velocity" else slot
+    body = replace_policy_key(policy.group(1), key, path)
+    return source[:policy.start(1)] + body + source[policy.end(1):]
+
+
+def verify_recorded_policy(record_path, slot, selected_path, expected_digest):
+    """Check the runtime's resolved filename and model bytes."""
+    try:
+        with record_path.open() as stream:
+            header = stream.readline()
+    except FileNotFoundError:
+        return None
+    if not header.endswith("\n"):
+        return None
+    metadata = json.loads(header)
+    key = "walk" if slot == "velocity" else slot
+    model = next((row["path"] for row in metadata["policy"]["slots"] if row["name"] == key), None)
+    if not model or Path(model).resolve() != selected_path.resolve():
+        raise ValueError(f"robotd 的 {key} 槽实际加载 {model}，预期 {selected_path}")
+    digest = hashlib.sha256(Path(model).read_bytes()).hexdigest()
+    if digest != expected_digest:
+        raise ValueError(f"robotd 的 {key} 槽模型 SHA256 与请求不一致")
+    return {"slot": key, "path": model, "sha256": digest}
 
 
 def recording_arguments(runtime_args, deployment_like=False):
@@ -138,11 +223,12 @@ def prepare_run(root, name):
     return run, run / filename
 
 
-def run_control_process(command, environment):
+def run_control_process(command, environment, expected_policy=None):
     """转发终端停止信号，等待控制程序收尾后才允许再次使用串口。"""
     process = None
     received = []
     pending = []
+    verified_policy = policy_error = None
 
     def forward(signum, _frame):
         received.append(signum)
@@ -169,12 +255,35 @@ def run_control_process(command, environment):
                     os.killpg(process.pid, signum)
                 except ProcessLookupError:
                     pass
+        if expected_policy is not None:
+            while process.poll() is None and not received:
+                try:
+                    verified_policy = verify_recorded_policy(*expected_policy)
+                except (OSError, ValueError, KeyError) as error:
+                    policy_error = str(error)
+                    try:
+                        os.killpg(process.pid, signal.SIGTERM)
+                    except ProcessLookupError:
+                        pass
+                    break
+                if verified_policy is not None:
+                    print(f"已核对 robotd 策略 {verified_policy['slot']}，SHA256 {verified_policy['sha256']}", flush=True)
+                    break
+                time.sleep(.1)
         code = process.wait()
+        if expected_policy is not None and verified_policy is None and policy_error is None and not received:
+            try:
+                verified_policy = verify_recorded_policy(*expected_policy)
+                if verified_policy is None:
+                    policy_error = "robotd 未写入策略元数据，本次录制无法核对模型"
+            except (OSError, ValueError, KeyError) as error:
+                policy_error = str(error)
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     return dict(returncode=code, signals_received=received,
-                started_t_ns=started, exited_t_ns=time.monotonic_ns())
+                started_t_ns=started, exited_t_ns=time.monotonic_ns(),
+                verified_policy=verified_policy, policy_verification_error=policy_error)
 
 
 def compare_diagnostic_endpoints(before_path, after_path, ids):
@@ -230,7 +339,9 @@ def main():
                         help="可选；默认当前源码目录target/release/robotd")
     parser.add_argument("--robotd-sha256",
                         help="可选的robotd预期SHA256；总会记录实际文件SHA256")
-    parser.add_argument("--policy", type=Path, required=True)
+    parser.add_argument("--policy", type=policy_file, required=True)
+    parser.add_argument("--policy-slot", choices=RECORDING_POLICY_SLOTS,
+                        help="启用多个运动策略时，指定 --policy 对应的槽位")
     parser.add_argument("--policy-sha256",
                         help="可选的策略预期SHA256；总会记录实际文件SHA256")
     parser.add_argument("--params", type=Path, required=True,
@@ -258,6 +369,10 @@ def main():
     parser.add_argument("--deployment-like", action="store_true",
                         help="跳过寄存器快照和逐帧采集；不传--record、--log-file或舵机周期诊断")
     args, runtime_args = parser.parse_known_args()
+    try:
+        policy_slot = recording_policy_slot(runtime_args, args.policy_slot)
+    except ValueError as error:
+        parser.error(str(error))
     if args.motion_only and any(value.split("=", 1)[0] == "--with-camera" for value in runtime_args):
         parser.error("--motion-only不能与--with-camera同时使用")
     imu_args = [item for source in args.imu_source for item in ("--imu-source", source)]
@@ -285,7 +400,8 @@ def main():
             raise ValueError("所选robotd不支持参考IMU重力，未访问硬件、未覆盖记录")
         if args.motion_only and '--motion-only' not in help_result.stdout:
             raise ValueError("所选robotd不支持--motion-only，未访问硬件、未覆盖记录")
-    helper = base / "imu-live.py"
+    diagnostics = base / "diagnostics"
+    helper = diagnostics / "imu-live.py"
     config_source = args.params
     policy_sha256 = hashlib.sha256(args.policy.read_bytes()).hexdigest()
     if args.policy_sha256 is not None and policy_sha256 != args.policy_sha256:
@@ -294,17 +410,8 @@ def main():
     if args.with_gamepad and (not gamepad.is_file() or not os.access(gamepad, os.X_OK)):
         raise FileNotFoundError("--with-gamepad要求所选robotd同目录有可执行padd，未启动、未覆盖记录")
     source = config_source.read_text()
-    section = re.search(r"(?ms)^\[policy\]\s*\n(.*?)(?=^\[|\Z)", source)
-    if section is None:
-        raise ValueError("缺少policy配置节")
-    slots = selected_policy_slots(runtime_args)
-    if slots in ({"sitstand"}, {"sitstand", "stand"}):
-        policy_slot = "sitstand"
-    else:
-        policy_slot = "stand" if slots == {"stand"} else "walk"
-    policy_pattern = rf"(?m)^{policy_slot}\s*=.*$"
-    if len(re.findall(policy_pattern, section.group(1))) != 1:
-        raise ValueError(f"要求且只允许一个{policy_slot}策略入口")
+    # Validate the destination before preparing a named run that can replace an earlier one.
+    recording_policy_config(source, policy_slot, args.policy.resolve())
     port = args.port or "/dev/ttyS3"
     if not Path(port).is_char_device():
         raise FileNotFoundError(f"无法访问串口 {port}，请用 --port 指定实机串口")
@@ -317,18 +424,15 @@ def main():
     records_root.mkdir(exist_ok=True)
     run_root = records_root / "deployment-like" if args.deployment_like else records_root
     run, record_path = prepare_run(run_root, args.name)
+    alias_selection = ["--enable-policies", "velocity"] if policy_slot == "velocity" else []
     selected_policy, velocity_alias = select_policy_for_run(
-        args.policy, policy_sha256, run, runtime_args)
-    policy_line = policy_slot + " = " + json.dumps(str(selected_policy))
-    policy_text, count = re.subn(policy_pattern, policy_line, section.group(1))
-    if count != 1:
-        raise ValueError(f"要求且只允许一个{policy_slot}策略入口")
-    config = source[:section.start(1)] + policy_text + source[section.end(1):]
+        args.policy, policy_sha256, run, alias_selection)
+    config = recording_policy_config(source, policy_slot, selected_policy)
     params = run / "params.toml"
     params.write_text(config)
     preflight = None
     if not args.deployment_like:
-        preflight = [sys.executable, str(base / "read_registers.py"), "--helper", str(helper),
+        preflight = [sys.executable, str(diagnostics / "read_registers.py"), "--helper", str(helper),
                      "--port", port, "--output", str(run / "registers-before.jsonl")]
         if args.servo_diagnostics_ids:
             preflight += ["--diagnostics-ids", *map(str, args.servo_diagnostics_ids)]
@@ -353,7 +457,8 @@ def main():
     receipt = dict(command=command, policy_path=str(args.policy), policy_sha256=policy_sha256,
                    expected_policy_sha256=args.policy_sha256,
                    selected_policy_path=str(selected_policy),
-                   selected_policy_slot=policy_slot,
+                   selected_policy_slot="walk" if policy_slot == "velocity" else policy_slot,
+                   requested_policy_slot=policy_slot,
                    velocity_alias=velocity_alias,
                    binary_path=str(binary), binary_sha256=binary_sha256,
                    expected_binary_sha256=args.robotd_sha256,
@@ -402,7 +507,11 @@ def main():
         print("舵机诊断ID：" + ','.join(map(str, args.servo_diagnostics_ids))
               + "；模式=" + args.servo_diagnostics_mode + "；退出后自动读取并比较累计值。", flush=True)
     print("启用后先零指令保持10秒；正常时短前进约0.5秒、归零5秒，最多三次。出现失稳按原方法停策略。", flush=True)
-    result = run_control_process(command, environment)
+    print(f"本次测试槽位 {policy_slot}，模型 {selected_policy}，SHA256 {policy_sha256}", flush=True)
+    expected_policy = None if args.deployment_like else (record_path, policy_slot, selected_policy, policy_sha256)
+    result = run_control_process(command, environment, expected_policy)
+    if result.get("policy_verification_error"):
+        print(result["policy_verification_error"], file=sys.stderr, flush=True)
     result['after_registers_returncode'] = None
     result['endpoint_comparison_error'] = None
     after_failed = False
@@ -430,7 +539,7 @@ def main():
             print('测试前后寄存器和累计值对比已保存。', flush=True)
     (run / 'run-result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
     code = result['returncode']
-    return (128 - code if code < 0 else code) if code != 0 else int(after_failed)
+    return (128 - code if code < 0 else code) if code != 0 else int(after_failed or bool(result.get("policy_verification_error")))
 
 
 if __name__ == "__main__":

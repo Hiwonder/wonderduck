@@ -16,10 +16,9 @@ import time
 import wave
 
 SCRIPT_DIR = Path(__file__).resolve().parent
-# Source launchers and the installed test programs share the deployed runtime.
-VOICE_DIR = SCRIPT_DIR
-if SCRIPT_DIR.name == "scripts" and (SCRIPT_DIR.parent / "target/voice-demo/runtime").is_dir():
-    VOICE_DIR = SCRIPT_DIR.parent / "target/voice-demo"
+ROBOT_ROOT = SCRIPT_DIR.parents[1]
+VOICE_DIR = next((directory for directory in (SCRIPT_DIR / "assets", ROBOT_ROOT / "target/voice-demo")
+                  if (directory / "runtime").is_dir()), SCRIPT_DIR)
 for dependency in (VOICE_DIR / "runtime/python", VOICE_DIR / "tts/frontend"):
     if dependency.is_dir():
         sys.path.insert(0, str(dependency))
@@ -127,6 +126,9 @@ def open_microphone(args, config):
         "parec", "--raw", "--format=s16le", "--channels=1", "--rate=16000",
         "--latency-msec=40", "--client-name=WonderDuck voice test", "--device=" + source,
     ]
+    channel = config.get("microphone_channel")
+    if channel and source == config.get("microphone"):
+        command.extend(("--channel-map=" + channel, "--no-remix"))
     # The test program handles Ctrl+C and closes the capture process in finally.
     with subprocess.Popen(command, stdout=subprocess.PIPE, start_new_session=True) as capture:
         try:
@@ -308,8 +310,8 @@ def synthesize(engine, model_type, text, output):
 
 def play_audio(output, duration):
     player = SCRIPT_DIR / "audio-output.py"
-    if not player.is_file() and SCRIPT_DIR.parent.name == "target":
-        player = SCRIPT_DIR.parents[1] / "scripts/audio-output.py"
+    if not player.is_file():
+        player = ROBOT_ROOT / "scripts/audio-output.py"
     if not player.is_file():
         raise RuntimeError(f"Robot speaker player is missing: {player}")
     # Reuse the robot's amplifier enable, warm-up and output lock while
