@@ -206,10 +206,7 @@ class StudioPageAssets(HTMLParser):
 
 
 def require_studio_web(web):
-    pages = ['index.html', 'debug.html']
-    if (web / 'save.html').exists():
-        pages.append('save.html')
-    for name in pages:
+    for name in ('index.html', 'debug.html'):
         page = web / name
         if not page.is_file() or not page.stat().st_size:
             raise ValueError('运行包缺少 Studio 网页入口：' + name)
@@ -231,7 +228,7 @@ def copy_studio_web(web, destination, studio_revision):
     if not isinstance(metadata, dict) or metadata.get('studio_revision') != studio_revision:
         raise ValueError('Studio 网页构建版本与子模块提交不一致，请重新构建')
     files = metadata.get('files')
-    if not isinstance(files, dict) or not {'index.html', 'debug.html', 'save.html'} <= files.keys():
+    if not isinstance(files, dict) or not {'index.html', 'debug.html'} <= files.keys():
         raise ValueError('Studio 网页构建清单缺少入口文件')
     for name, checksum in files.items():
         relative = PurePosixPath(name)
