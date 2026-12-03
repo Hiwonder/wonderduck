@@ -953,8 +953,16 @@ fn slot_report(
         .collect()
 }
 
-fn publish_managed_models(state: &RobotState, controller: &Option<Controller>, cfg: &params::ResolvedPolicy) {
+fn publish_managed_models(state: &RobotState, intents: &Intents, controller: &Option<Controller>, cfg: &params::ResolvedPolicy) {
     let models = controller.as_ref().map_or_else(Vec::new, |controller| controller.managed_models(cfg));
+    // These two exports of the mixed-velstand training run use the verified
+    // command ranges in the training recipe. The export has no range metadata.
+    let verified_walk = cfg.mode == Mode::Walk && models.iter()
+        .find(|model| model.id == "velstand" && !model.path.is_empty())
+        .is_some_and(|model| matches!(model.sha256.as_str(),
+            "b64374f06e85c2f5ac142e7e0ffba7d230af85d3f8b27f430260c72c2618950c"
+            | "784c4d18f185f175b971d4b3e8884277264b219b2a3e335fbc418b4bc12897b6"));
+    intents.set_verified_speed_range(verified_walk);
     state.managed_models.models.store(Arc::new(models));
 }
 
@@ -1070,6 +1078,7 @@ struct RobotState {
     /// existed. `None` until the first sample, and forever on a board with no `cpufreq` sysfs.
     cpu_throttle: ArcSwapOption<proto::CpuThrottle>,
     mouth_sound_enabled: AtomicBool,
+    mouth_playlist: ArcSwap<proto::mouth_audio::Playlist>,
     /// Mirrors of the bus's own IMU diagnostics, refreshed with the thermal sample. Held here
     /// so the IPC side can report them without touching the loop's IO.
     imu_stale_blocks: AtomicU64,
@@ -1270,6 +1279,10 @@ impl RobotState {
             cpu_temp_c: AtomicU64::new(0),
             cpu_throttle: ArcSwapOption::empty(),
             mouth_sound_enabled: AtomicBool::new(true),
+            mouth_playlist: ArcSwap::from_pointee(proto::mouth_audio::Playlist {
+                settings: proto::mouth_audio::Settings::default(),
+                tracks: Vec::new(),
+            }),
             imu_stale_blocks: AtomicU64::new(0),
             imu_stale_run: AtomicU64::new(0),
             imu_ready: AtomicBool::new(false),
@@ -2429,7 +2442,7 @@ fn configure_startup_servos(bus: &params::Bus, state: &RobotState, imu_source: I
         match opened {
             Ok(BusIo::Hx(mut io)) => {
                 pending.retain_mut(|servo| {
-                    match io.check_released_servo_at_startup(servo.id, low_voltage_lock::RECOVER_VOLTAGE, &mut servo.remaining) {
+                    match io.check_servo_at_startup(servo.id, low_voltage_lock::RECOVER_VOLTAGE, &mut servo.remaining) {
                         Ok(count) => { corrected += count; false }
                         Err(error) => {
                             servo.reason = error.to_string();
@@ -2487,7 +2500,7 @@ fn check_startup_servo_recovery(hx: &mut duck_control::hx::HxIo, state: &RobotSt
     let mut pending = (*failures).clone();
     let mut corrected = 0;
     pending.retain_mut(|servo| {
-        match hx.check_released_servo_at_startup(servo.id, low_voltage_lock::RECOVER_VOLTAGE, &mut servo.remaining) {
+        match hx.check_servo_at_startup(servo.id, low_voltage_lock::RECOVER_VOLTAGE, &mut servo.remaining) {
             Ok(count) => { corrected += count; false }
             Err(error) => { servo.reason = error.to_string(); true }
         }
@@ -4956,6 +4969,7 @@ fn cut_torque_before_poweroff<T: RobotIo>(safety: &mut Safety<T>) {
 /// no torque at all.
 fn load_mode(
     target: Mode,
+    intents: &Intents,
     policy_params: &mut params::PolicyParams,
     policy_cfg: &mut params::ResolvedPolicy,
     controller: &mut Option<Controller>,
@@ -4977,7 +4991,7 @@ fn load_mode(
         return;
     }
     *controller = replacement;
-    publish_managed_models(state, controller, &cfg);
+    publish_managed_models(state, intents, controller, &cfg);
     // Published together with the mode, and only after the load: a client that reads
     // `robot.mode` and gets the new one must not then be told the old mode's networks.
     state.policies.store(Arc::new(PolicyNames::of(&cfg)));
@@ -5141,7 +5155,7 @@ async fn control_loop<T: RobotIo>(
             }
         }
     }
-    publish_managed_models(&state, &controller, &policy_cfg);
+    publish_managed_models(&state, &intents, &controller, &policy_cfg);
     // Model references stay immutable for hot-loaded networks; physical Home is separate.
     let policy_home = controller
         .as_ref()
@@ -5657,7 +5671,7 @@ async fn control_loop<T: RobotIo>(
                             policy_cfg = pending.cfg.clone();
                             state.policies.store(Arc::new(PolicyNames::of(&policy_cfg)));
                             state.policy_slots.store(Arc::new(slot_report(&policy_params, &policy_cfg, &slot_errors)));
-                            publish_managed_models(&state, &controller, &policy_cfg);
+                            publish_managed_models(&state, &intents, &controller, &policy_cfg);
                             state.managed_models.finish(&pending.request.operation, "applied", None);
                         }
                     }
@@ -5902,6 +5916,7 @@ async fn control_loop<T: RobotIo>(
             state.fallen.store(false, Ordering::Relaxed);
             if let Some(voice) = voice.as_mut() {
                 voice.set_mouth_enabled(state.mouth_sound_enabled.load(Ordering::Relaxed));
+                voice.set_mouth_playlist(state.mouth_playlist.load_full());
                 voice.theremin_settle();
                 voice.update_hold(intents.sound_hold());
                 for tag in intents.take_sounds() { voice.play(tag.as_str(), false); }
@@ -7056,6 +7071,7 @@ async fn control_loop<T: RobotIo>(
         // Held sounds own the PCM ahead of one-shots, including custom clips.
         if let Some(voice) = voice.as_mut() {
             voice.set_mouth_enabled(state.mouth_sound_enabled.load(Ordering::Relaxed));
+            voice.set_mouth_playlist(state.mouth_playlist.load_full());
             let hold = if powered_off {
                 intents::SoundHold::Wheee(intents::WheeeHold::Released)
             } else {
@@ -7201,6 +7217,7 @@ async fn control_loop<T: RobotIo>(
                         mode_change = None;
                         load_mode(
                             target,
+                            &intents,
                             &mut policy_params,
                             &mut policy_cfg,
                             &mut controller,
@@ -7905,6 +7922,7 @@ async fn control_loop<T: RobotIo>(
             if let Some(target) = mode_change.take() {
                 load_mode(
                     target,
+                    &intents,
                     &mut policy_params,
                     &mut policy_cfg,
                     &mut controller,
@@ -7960,7 +7978,7 @@ async fn control_loop<T: RobotIo>(
                     }
                     controller = built;
                     policy_params = candidate;
-                    publish_managed_models(&state, &controller, &cfg);
+                    publish_managed_models(&state, &intents, &controller, &cfg);
                     // Whatever this slot could not do before, it is not doing it now: either
                     // it loaded, or it went back to a default that is known to.
                     match &change {
@@ -8260,6 +8278,11 @@ async fn control_loop<T: RobotIo>(
             max_angular,
         );
         if person_follow { assisted_twist[1] = 0.0; }
+        if snapshot.motion_tracking.is_none() && snapshot.coordinated_tracking.is_none()
+            && snapshot.maze.is_none()
+        {
+            assisted_twist = intents.limit_manual_twist(assisted_twist);
+        }
         let mut command = PolicyCommand {
             twist: assisted_twist,
             // The chorale's sway rides on top of the head command from the preceding tick.
@@ -11902,6 +11925,26 @@ fn dispatch(
         return proto::Response::ok(Some(id), &proto::IntentResult::refused("模型更新正在进行"));
     }
     match call {
+        proto::Call::RobotManualSpeed(params) => {
+            if params.limits.is_some_and(|limits| {
+                !limits.linear.is_finite() || limits.linear < 0.0
+                    || !limits.turn.is_finite() || limits.turn < 0.0
+            }) {
+                return proto::Response::err(Some(id), proto::Error::new(
+                    proto::code::INVALID_PARAMS, "manual speed limits must be finite and non-negative"));
+            }
+            if let Some(debug) = params.debug {
+                intents.set_debug_speed(debug);
+            }
+            if let Some(requested) = params.limits {
+                let max = intents.manual_speed_status();
+                intents.manual_speed(Some(proto::ManualSpeed {
+                    linear: requested.linear.min(max.linear_max),
+                    turn: requested.turn.min(max.turn_max),
+                }));
+            }
+            proto::Response::ok(Some(id), &intents.manual_speed_status())
+        }
         proto::Call::RobotManagedModels => {
             let active = state.managed_models.active.load();
             let mut models = Vec::new();

@@ -84,6 +84,7 @@ fn decode_unoq_feedback_exchange(frame: &StatusFrame) -> Option<[u64; 2]> {
 enum ServoRelease {
     NoReply,
     Unverified(String),
+    TorqueEnabled,
     Verified,
 }
 
@@ -520,6 +521,7 @@ impl HxIo {
         for id in JOINT_IDS.into_iter().chain(ACCESSORY_SERVO_IDS) {
             match self.read_released_servo(id, minimum_voltage)? {
                 ServoRelease::Unverified(reason) => return Ok(Some(reason)),
+                ServoRelease::TorqueEnabled => return Ok(Some(format!("ID {id} 尚未确认卸力"))),
                 ServoRelease::NoReply if !ACCESSORY_SERVO_IDS.contains(&id) => {
                     return Err(IoError::Bus(format!("ID {id} 无回复，需逐个确认可维护的舵机")));
                 }
@@ -541,10 +543,11 @@ impl HxIo {
         if voltage < minimum_voltage {
             return Ok(ServoRelease::Unverified(format!("ID {id} 电压 {voltage:.1} V，要求至少 {minimum_voltage:.1} V")));
         }
-        if reply.data[0] != 0 {
-            return Ok(ServoRelease::Unverified(format!("ID {id} 尚未确认卸力")));
-        }
-        Ok(ServoRelease::Verified)
+        Ok(match reply.data[0] {
+            0 => ServoRelease::Verified,
+            1 => ServoRelease::TorqueEnabled,
+            value => ServoRelease::Unverified(format!("ID {id} 扭矩使能寄存器值异常：{value}")),
+        })
     }
 
     /// Encode the configured home pose for an explicit diagnostic ID list.

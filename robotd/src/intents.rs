@@ -12,7 +12,7 @@
 //! Every slot is stamped, because the loop's real question is never "what is the value" but
 //! "how old is it". That is what the deadman reads.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// "No mode switch pending" in [`Intents::mode_switch`].
@@ -280,6 +280,9 @@ pub struct Intents {
     max_lateral: Option<f64>,
     max_angular: Option<f64>,
     twist: ArcSwap<TwistIntent>,
+    manual_speed: ArcSwapOption<duck_ipc_proto::ManualSpeed>,
+    verified_speed_range: AtomicBool,
+    debug_speed_until_us: AtomicU64,
     max_backward: Option<f64>,
     gamepad_timing: GamepadTiming,
     stop_generation: std::sync::atomic::AtomicU64,
@@ -500,6 +503,9 @@ impl Intents {
                 pulse: VelocityCommandPulse::default(),
                 rearmed_stop_generation: None,
             }),
+            manual_speed: ArcSwapOption::empty(),
+            verified_speed_range: AtomicBool::new(false),
+            debug_speed_until_us: AtomicU64::new(0),
             stop_generation: std::sync::atomic::AtomicU64::new(0),
             abandon_generation: std::sync::atomic::AtomicU64::new(0),
             abandon_head_generation: std::sync::atomic::AtomicU64::new(0),
@@ -571,6 +577,82 @@ impl Intents {
         ]
     }
 
+    pub fn manual_speed(&self, limits: Option<duck_ipc_proto::ManualSpeed>) -> Option<duck_ipc_proto::ManualSpeed> {
+        if let Some(limits) = limits {
+            self.manual_speed.store(Some(Arc::new(limits)));
+            return Some(limits);
+        }
+        self.manual_speed.load().as_deref().copied()
+    }
+
+    pub fn set_verified_speed_range(&self, verified: bool) {
+        self.verified_speed_range.store(verified, Ordering::Release);
+        if !verified {
+            self.debug_speed_until_us.store(0, Ordering::Release);
+        }
+    }
+
+    const MODEL_SPEED_LIMITS: [f64; 3] = [0.4, 0.3, 1.0];
+
+    fn has_debug_speed(&self) -> bool {
+        self.verified_speed_range.load(Ordering::Acquire)
+            && self.debug_speed_until_us.load(Ordering::Acquire) > self.now_us()
+    }
+
+    pub fn set_debug_speed(&self, enabled: bool) {
+        let expires = if enabled && self.verified_speed_range.load(Ordering::Acquire) {
+            self.now_us() + 3_000_000
+        } else {
+            0
+        };
+        self.debug_speed_until_us.store(expires, Ordering::Release);
+    }
+
+    pub fn manual_speed_status(&self) -> duck_ipc_proto::ManualSpeedResult {
+        let debug = self.has_debug_speed();
+        let [linear_max, lateral_max, turn_max] = if debug {
+            Self::MODEL_SPEED_LIMITS
+        } else {
+            [self.max_linear.unwrap_or(0.30), self.max_lateral.unwrap_or(0.25), self.max_angular.unwrap_or(1.0)]
+        };
+        let limits = self.manual_speed(None).map(|limits| duck_ipc_proto::ManualSpeed {
+            linear: limits.linear.min(linear_max),
+            turn: limits.turn.min(turn_max),
+        });
+        duck_ipc_proto::ManualSpeedResult { limits, linear_max, lateral_max, turn_max, debug }
+    }
+
+    pub fn limit_manual_twist(&self, mut twist: [f64; 3]) -> [f64; 3] {
+        twist = if self.has_debug_speed() {
+            std::array::from_fn(|axis| twist[axis].clamp(-Self::MODEL_SPEED_LIMITS[axis], Self::MODEL_SPEED_LIMITS[axis]))
+        } else {
+            self.limit_twist(twist)
+        };
+        if let Some(limits) = self.manual_speed.load().as_deref() {
+            let linear_speed = twist[0].hypot(twist[1]);
+            if linear_speed > limits.linear {
+                let scale = limits.linear / linear_speed;
+                twist[0] *= scale;
+                twist[1] *= scale;
+            }
+            twist[2] = twist[2].clamp(-limits.turn, limits.turn);
+        }
+        twist
+    }
+
+    fn manual_input(&self, mut twist: [f64; 3], gamepad: bool) -> [f64; 3] {
+        if gamepad && self.has_debug_speed() {
+            let normal = [if twist[0] < 0.0 { self.max_backward } else { self.max_linear },
+                self.max_lateral, self.max_angular];
+            for (axis, normal) in normal.into_iter().enumerate() {
+                if let Some(normal) = normal.filter(|limit| *limit > 0.0) {
+                    twist[axis] *= Self::MODEL_SPEED_LIMITS[axis].max(normal) / normal;
+                }
+            }
+        }
+        self.limit_manual_twist(twist)
+    }
+
     pub fn set_twist(&self, twist: [f64; 3]) {
         self.set_twist_from(twist, false);
     }
@@ -580,7 +662,7 @@ impl Intents {
     }
 
     fn set_twist_from(&self, twist: [f64; 3], gamepad: bool) {
-        let twist = self.limit_twist(twist);
+        let twist = if gamepad || !self.has_debug_speed() { self.limit_twist(twist) } else { twist };
         let at_us = self.now_us();
         self.twist.rcu(|previous| {
             let mut next = **previous;
@@ -1422,11 +1504,11 @@ impl Intents {
         let pose = **self.pose.load();
         Snapshot {
             command: Command {
-                twist: if twist.gamepad {
+                twist: self.manual_input(if twist.gamepad {
                     twist.pulse.target(Duration::from_micros(now))
                 } else {
                     twist.value
-                },
+                }, twist.gamepad),
                 head: [head.target.neck_pitch, head.target.head_pitch, head.target.head_yaw, head.target.head_roll],
                 // The loop owns the smoothing that turns the pose intent into this block;
                 // the raw target travels in `pose` below. Nominal zero is the trained

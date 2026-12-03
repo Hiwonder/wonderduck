@@ -31,6 +31,7 @@ mod clip;
 #[cfg(target_os = "linux")]
 pub(crate) mod unoq;
 
+use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -46,9 +47,8 @@ use clip::{Clip, block_sigpipe};
 /// How long the blocking goodbye peck may hold up the power-off. The longest bank sound is
 /// well under a second; this is a ceiling on a wedged PCM, not a playback budget.
 const BLOCKING_PLAY_MAX: Duration = Duration::from_millis(1500);
-const MOUTH_CLIP_COUNT: usize = 16;
-const MOUTH_SOUND_DIR: &str = "target/prompt-sounds";
 const MOUTH_PCM_ARGS: [&str; 2] = ["--buffer-time=40000", "--period-time=10000"];
+const MOUTH_RAW_ARGS: [&str; 8] = ["-t", "raw", "-f", "S16_LE", "-c", "2", "-r", "48000"];
 
 pub(crate) fn mouth_sound_setting(path: &Path) -> Option<bool> {
     match std::fs::read(path) {
@@ -202,7 +202,9 @@ pub struct Sound {
     /// `Some(None)` once it has been asked for and there is no seed to be had.
     personality: Option<Option<Personality>>,
     clip: Option<Clip>,
-    last_mouth_clip: Option<usize>,
+    mouth_playlist: Arc<arc_swap::ArcSwap<duck_ipc_proto::mouth_audio::Playlist>>,
+    last_mouth_clip: Arc<arc_swap::ArcSwapOption<PathBuf>>,
+    mouth_repeat: Option<Arc<AtomicBool>>,
     next_mouth_repeat: Option<Instant>,
     mouth_enabled: bool,
     mouth_playing: bool,
@@ -223,7 +225,12 @@ impl Sound {
             singing: None,
             personality: None,
             clip: None,
-            last_mouth_clip: None,
+            mouth_playlist: Arc::new(arc_swap::ArcSwap::from_pointee(duck_ipc_proto::mouth_audio::Playlist {
+                settings: duck_ipc_proto::mouth_audio::Settings::default(),
+                tracks: Vec::new(),
+            })),
+            last_mouth_clip: Arc::new(arc_swap::ArcSwapOption::empty()),
+            mouth_repeat: None,
             next_mouth_repeat: None,
             mouth_enabled: true,
             mouth_playing: false,
@@ -262,6 +269,9 @@ impl Sound {
     /// does to its predecessor.
     fn stop_child(&mut self) {
         self.mouth_playing = false;
+        if let Some(repeat) = self.mouth_repeat.take() {
+            repeat.store(false, Ordering::Relaxed);
+        }
         self.wheee_held.store(false, Ordering::Relaxed);
         // A theremin writer blocked in `write_all` on a pipe whose reader is about to die
         // needs telling as well: clearing this is what gets it out of its loop, and the
@@ -313,7 +323,7 @@ impl Sound {
     pub fn play(&mut self, tag: &str, blocking: bool) {
         if tag == "mouth" {
             if self.mouth_enabled && self.ride == Ride::Off {
-                self.play_mouth_clip();
+                self.play_mouth_clip(false);
             }
             return;
         }
@@ -367,6 +377,9 @@ impl Sound {
 
     pub fn repeat_mouth_if_idle(&mut self, held: bool, now: Instant) {
         if !held || !self.mouth_enabled {
+            if let Some(repeat) = self.mouth_repeat.take() {
+                repeat.store(false, Ordering::Relaxed);
+            }
             self.next_mouth_repeat = None;
             return;
         }
@@ -378,7 +391,7 @@ impl Sound {
         }
         // Bound retries if the audio player exits immediately or fails to start.
         self.next_mouth_repeat = Some(now + Duration::from_millis(150));
-        self.play_mouth_clip();
+        self.play_mouth_clip(true);
     }
 
     pub fn set_mouth_enabled(&mut self, enabled: bool) {
@@ -388,41 +401,58 @@ impl Sound {
         }
     }
 
-    fn play_mouth_clip(&mut self) {
-        self.stop_child();
-        let choices = MOUTH_CLIP_COUNT - usize::from(self.last_mouth_clip.is_some());
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |time| time.subsec_nanos() as usize);
-        let mut index = 1 + nanos % choices;
-        if self.last_mouth_clip.is_some_and(|last| index >= last) {
-            index += 1;
+    pub fn set_mouth_playlist(&mut self, playlist: Arc<duck_ipc_proto::mouth_audio::Playlist>) {
+        if !Arc::ptr_eq(&self.mouth_playlist.load(), &playlist) {
+            self.mouth_playlist.store(playlist);
         }
-        let wav = Path::new(MOUTH_SOUND_DIR).join(format!("duck{index}.wav"));
+    }
+
+    fn play_mouth_clip(&mut self, repeat: bool) {
+        let Some(clip) = pick_mouth_clip(&self.mouth_playlist.load(), self.last_mouth_clip.load().as_deref()) else {
+            return;
+        };
+        self.stop_child();
+        let source = if repeat { Path::new("-") } else { &clip };
         // Explicit ALSA buffering bypasses the board player's announcement pre-roll.
         let mut player = self.player_command();
-        player.args(["-q", "-D", &self.device]).args(MOUTH_PCM_ARGS).arg(&wav);
+        player.args(["-q", "-D", &self.device]).args(MOUTH_PCM_ARGS);
+        if repeat {
+            player.args(MOUTH_RAW_ARGS);
+        }
+        player.arg(source);
         #[cfg(target_os = "linux")]
         if self.player.file_name().is_some_and(|name| name == "audio-output.py")
             && unoq::speaker_device(&self.device)
             && let Ok(executable) = std::env::current_exe()
         {
             player = Command::new(executable);
-            player.process_group(0).arg(unoq::PLAYER_FLAG).arg(&self.device).arg(&wav);
+            player.process_group(0).arg(unoq::PLAYER_FLAG).arg(&self.device).arg(source);
         }
         let child = player
-            .stdin(Stdio::null())
+            .stdin(if repeat { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn();
         match child {
-            Ok(child) => {
-                self.last_mouth_clip = Some(index);
+            Ok(mut child) => {
+                self.last_mouth_clip.store(Some(Arc::new(clip.clone())));
+                if let Some(stdin) = child.stdin.take() {
+                    let held = Arc::new(AtomicBool::new(true));
+                    let repeat_held = Arc::clone(&held);
+                    let last_clip = Arc::clone(&self.last_mouth_clip);
+                    let playlist = Arc::clone(&self.mouth_playlist);
+                    let first = clip.clone();
+                    if std::thread::Builder::new().name("mouth-audio".into()).spawn(move || {
+                        stream_mouth(stdin, repeat_held, last_clip, playlist, first);
+                    }).is_ok() {
+                        self.mouth_repeat = Some(held);
+                    }
+                }
                 self.mouth_playing = true;
                 self.child = Some(child);
-                tracing::debug!(path = %wav.display(), "mouth sound");
+                tracing::debug!(clip = %clip.display(), repeat, "mouth sound");
             }
-            Err(error) => tracing::warn!(%error, path = %wav.display(), "cannot start mouth sound"),
+            Err(error) => tracing::warn!(%error, clip = %clip.display(), "cannot start mouth sound"),
         }
     }
 
@@ -936,6 +966,67 @@ impl Sound {
 impl Drop for Sound {
     fn drop(&mut self) {
         self.stop_child();
+    }
+}
+
+fn pick_mouth_clip(playlist: &duck_ipc_proto::mouth_audio::Playlist, previous: Option<&PathBuf>) -> Option<PathBuf> {
+    if !playlist.settings.random {
+        return playlist.tracks.iter().find(|track| track.id == playlist.settings.selected)
+            .map(|track| track.path.clone());
+    }
+    let previous = previous.filter(|_| playlist.tracks.len() > 1);
+    let mut tracks = playlist.tracks.iter().filter(|track| Some(&track.path) != previous);
+    let choices = tracks.clone().count();
+    if choices == 0 {
+        return None;
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.subsec_nanos() as usize);
+    tracks.nth(nanos % choices).map(|track| track.path.clone())
+}
+
+fn read_mouth_clip(clip: &Path) -> Option<Vec<u8>> {
+    let mut wav = hound::WavReader::open(clip).ok()?;
+    let spec = wav.spec();
+    if spec.channels != 2 || spec.sample_rate != 48_000
+        || spec.bits_per_sample != 16 || spec.sample_format != hound::SampleFormat::Int
+    {
+        return None;
+    }
+    let samples = wav.samples::<i16>().collect::<Result<Vec<_>, _>>().ok()?;
+    let frames = samples.chunks_exact(2);
+    let audible = |frame: &[i16]| frame.iter().any(|sample| sample.unsigned_abs() >= 328);
+    // Retain 5 ms at either edge of the audible samples so the clip keeps its fade.
+    let frame_count = frames.len();
+    let first = frames.clone().position(audible).unwrap_or(0).saturating_sub(240);
+    let end = frames.rev().position(audible)
+        .map_or(frame_count, |trailing| (frame_count - trailing + 240).min(frame_count));
+    Some(samples[first * 2..end * 2].iter().flat_map(|sample| sample.to_le_bytes()).collect())
+}
+
+fn stream_mouth(
+    mut sink: impl Write,
+    held: Arc<AtomicBool>,
+    last_clip: Arc<arc_swap::ArcSwapOption<PathBuf>>,
+    playlist: Arc<arc_swap::ArcSwap<duck_ipc_proto::mouth_audio::Playlist>>,
+    first_clip: PathBuf,
+) {
+    block_sigpipe();
+    let mut clip = first_clip;
+    while held.load(Ordering::Relaxed) {
+        let Some(pcm) = read_mouth_clip(&clip) else {
+            tracing::warn!(clip = %clip.display(), "cannot read mouth clip");
+            return;
+        };
+        last_clip.store(Some(Arc::new(clip.clone())));
+        for chunk in pcm.chunks(1920) {
+            if !held.load(Ordering::Relaxed) || sink.write_all(chunk).is_err() {
+                return;
+            }
+        }
+        let Some(next) = pick_mouth_clip(&playlist.load(), Some(&clip)) else { return };
+        clip = next;
     }
 }
 
