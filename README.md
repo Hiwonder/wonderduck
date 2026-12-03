@@ -236,6 +236,14 @@ This Rust workspace contains the robot's onboard services, hardware drivers, and
 
 ---
 
+## TODO
+
+- [ ] 
+- [ ] 
+- [ ] 
+
+---
+
 ## Update and deployment
 
 Both update methods require a device with the system image installed and configured. Before updating, open **Network → Wi-Fi network** in Studio and connect the robot to a trusted Wi-Fi network with internet access.
