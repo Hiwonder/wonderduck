@@ -19,7 +19,8 @@ class StudioBuildTests(unittest.TestCase):
             web.mkdir()
             files = {}
             for name, data in (('index.html', b'<script src="/main.js"></script>'),
-                               ('debug.html', b'<html>debug</html>'), ('main.js', b'current')):
+                               ('debug.html', b'<html>debug</html>'), ('save.html', b'<html>save</html>'),
+                               ('main.js', b'current')):
                 (web / name).write_bytes(data)
                 files[name] = hashlib.sha256(data).hexdigest()
             (web / 'old.js').write_text('obsolete')
