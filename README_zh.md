@@ -25,7 +25,7 @@
 
 WonderDuck 不止是一台开箱即玩的桌面双足机器人，更是一套面向具身智能学习、运动控制研究与自主开发的实体机器人平台。
 
-我们从真实双足运动的工程需求出发，注重机械结构、关节驱动、姿态感知与计算控制之间的协同设计。整机采用**双轴支撑硬质铝合金承重框架**，增强机身刚性与整体支撑稳定性；关节搭载**空心杯磁编码总线舵机**，实现更精细的位置反馈与运动控制；足底配备**防滑硅胶脚垫**，增强地面抓附力，让机器鸭在不同材质的地面上也能保持稳定行走。同时，采用 **RK3566 + AT32** 异构计算架构，兼顾端侧 AI 运算与底层实时运动控制，为真实环境下的运动实验与算法验证提供硬件基础。
+我们从真实双足运动的工程需求出发，注重机械结构、关节驱动、姿态感知与计算控制之间的协同设计。整机采用**双轴支撑硬质铝合金承重框架**，增强机身刚性与整体支撑稳定性；关节搭载[**空心杯磁编码总线舵机**](https://hiwonder.com.cn/product-detail/HX08LCM.html)，实现更精细的位置反馈与运动控制；足底配备**防滑硅胶脚垫**，增强地面抓附力，让机器鸭在不同材质的地面上也能保持稳定行走。同时，采用 **RK3566 + AT32** 异构计算架构，兼顾端侧 AI 运算与底层实时运动控制，为真实环境下的运动实验与算法验证提供硬件基础。
 
 从轻松上手到深入学习，再到自主开发，WonderDuck 为不同基础的用户提供多层次的探索路径。初学者可以通过手机 App 和遥控手柄体验机器人的动作与交互；希望学习强化学习的用户可以使用自研 **WonderRL** 训练软件，从仿真体验、策略训练逐步探索机器人运动控制；开发者和高校师生则可以利用开放的机械结构、PCB 原理图、底层控制系统及强化学习训练工程，开展二次开发，并将训练策略部署到真实机器人上。
 
@@ -36,7 +36,7 @@ WonderDuck 不止是一台开箱即玩的桌面双足机器人，更是一套面
 ## 核心卖点与技术优势
 
 - **异构双脑架构（RK3566 + AT32）**：自研四核 **RK3566 Cortex-A55** Linux 主控（集成 `1 TOPS NPU`、WebRTC 实时图传、RKNN 视觉推理与 ONNX 策略运行）协同 **AT32** 实时协处理器，专职高频串行总线舵机通信与双六轴 IMU 姿态融合。
-- **空心杯磁编码舵机与高强度金属承重结构**：全身关键关节采用 **HX-08LCM** 空心杯磁编码智能总线舵机（`8 kg·cm` 扭矩、`0.06 s/60°` 响应、不锈钢齿轮、金属主副舵盘）+ **HTS-01A** 微型高速总线舵机，配合**双轴支撑硬质铝合金承重框架**与防滑硅胶脚垫，经得起强化学习实机测试的反复跌倒冲击。
+- **[空心杯磁编码舵机](https://hiwonder.com.cn/product.html#117)与高强度金属承重结构**：全身关键关节采用 **[HX-08LCM](https://hiwonder.com.cn/product-detail/HX08LCM.html)** 空心杯磁编码智能总线舵机（`8 kg·cm` 扭矩、`0.06 s/60°` 响应、不锈钢齿轮、金属主副舵盘）+ **[HTS-01A](https://hiwonder.com.cn/product-detail/HTS-01A.html)** 微型高速总线舵机，配合**双轴支撑硬质铝合金承重框架**与防滑硅胶脚垫，经得起强化学习实机测试的反复跌倒冲击。
 - **完整 Sim-to-Real 闭环**：基于 MuJoCo Warp 与 PPO，通过 [wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl) 或零代码 **WonderRL 桌面端**完成并发训练与训练后仿真验证，导出 `.onnx` 即可经 [WonderDuck Studio](https://github.com/Hiwonder/wonderduck_studio) 上传真机按 `50 Hz` 运行（另提供[在线浏览器仿真器](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)供快速体验内置动作）。
 - **多模态感知与端侧 AI**：集成 `800 万像素` 广角摄像头（IMX219）、`TOF200C`（VL53L0X，最远 `2 m`）激光测距传感器、内置麦克风与扬声器，支持 YOLO26n 目标识别、视觉跟随/巡线、测距避障与语音交互。
 - **免安装 Web 控制台 & App**：开机连上 Wi-Fi 即可打开 **WonderDuck Studio**（`http://<设备IP>:8090`），实时查看 3D IMU 姿态、WebRTC 图传、在线调试舵机、编辑动作组、一键切换 ONNX 策略与 OTA 升级；配套 Android/iOS 手机 App 与手柄控制。
@@ -175,8 +175,8 @@ flowchart LR
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="./docs/media/hw-servos.jpg" alt="HX-08LCM 空心杯磁编码总线舵机" width="100%" /><br />
-      <b>HX-08LCM 空心杯磁编码总线舵机</b><br />
+      <a href="https://hiwonder.com.cn/product-detail/HX08LCM.html"><img src="./docs/media/hw-servos.jpg" alt="HX-08LCM 空心杯磁编码总线舵机" width="100%" /></a><br />
+      <b><a href="https://hiwonder.com.cn/product-detail/HX08LCM.html">HX-08LCM 空心杯磁编码总线舵机</a></b><br />
       <sub>磁编码反馈 · 8 kg·cm 扭矩 · 0.06 s/60° · 不锈钢齿轮与金属舵盘</sub>
     </td>
     <td align="center" width="50%">
@@ -200,7 +200,7 @@ flowchart LR
 | **整机尺寸与重量** | `158.6 × 143.9 × 285.8 mm` · `815 g`（包装：`283 × 205 × 165 mm`，约 `1.2 kg`） |
 | **主体材质与外观** | 硬质铝合金承重框架 + 模块化 3D 打印外壳（黄 / 白 / 黑 / 蓝四色可选） |
 | **自由度** | `15 自由度` |
-| **关节舵机** | `HX-08LCM` 空心杯磁编码智能总线舵机（`8 kg·cm`、`0.06 s/60°`、不锈钢齿轮、金属舵盘）+ `HTS-01A` 微型高速总线舵机 |
+| **关节舵机** | [`HX-08LCM`](https://hiwonder.com.cn/product-detail/HX08LCM.html) 空心杯磁编码智能总线舵机（`8 kg·cm`、`0.06 s/60°`、不锈钢齿轮、金属舵盘）+ [`HTS-01A`](https://hiwonder.com.cn/product-detail/HTS-01A.html) 微型高速总线舵机 |
 | **主控系统** | 四核 `RK3566` Cortex-A55（`1 TOPS NPU`、`1 GB` 内存 + `32 GB` microSD 卡），运行 Linux |
 | **协处理器** | `AT32` 协处理器，负责高频舵机总线通信与传感器同步 |
 | **传感器与音频** | `800 万像素` 高清广角摄像头（IMX219）、双 `QMI8658` 六轴 IMU（躯干 + 头部）、`TOF200C` 激光测距（最远 `2 m`）、麦克风 & 扬声器 |

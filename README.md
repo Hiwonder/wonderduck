@@ -25,7 +25,7 @@
 
 WonderDuck is more than an out-of-the-box desktop bipedal robot—it is a physical robotics platform built for embodied AI education, locomotion research, and custom engineering.
 
-Designed from the ground up around the real-world demands of bipedal motion, WonderDuck emphasizes tight co-design across mechanical structure, joint actuation, attitude sensing, and compute control. Its **dual-axis hard aluminum alloy load-bearing frame** increases structural rigidity and overall stability; **coreless magnetic-encoder serial bus servos** deliver finer position feedback and responsive joint control; and **anti-slip silicone foot pads** boost floor traction so the robot walks steadily across different surfaces. Paired with an **RK3566 + AT32** heterogeneous compute architecture, it balances edge AI inference with low-level real-time motion control—giving real-world locomotion experiments and algorithm validation a rock-solid hardware foundation.
+Designed from the ground up around the real-world demands of bipedal motion, WonderDuck emphasizes tight co-design across mechanical structure, joint actuation, attitude sensing, and compute control. Its **dual-axis hard aluminum alloy load-bearing frame** increases structural rigidity and overall stability; [**coreless magnetic-encoder serial bus servos**](https://www.hiwonder.com/products/hx-08lcm) deliver finer position feedback and responsive joint control; and **anti-slip silicone foot pads** boost floor traction so the robot walks steadily across different surfaces. Paired with an **RK3566 + AT32** heterogeneous compute architecture, it balances edge AI inference with low-level real-time motion control—giving real-world locomotion experiments and algorithm validation a rock-solid hardware foundation.
 
 From quick hands-on play to deep study and custom development, WonderDuck supports a multi-tier learning path for users at every level. Beginners can explore preset behaviors and interaction right away via the mobile App and wireless gamepad; learners diving into reinforcement learning can use our **WonderRL** software to move step-by-step from simulation experience to policy training; and developers, students, and researchers can build directly on the open mechanical CAD, PCB schematics, low-level control runtime, and RL training stack to create custom extensions and deploy policies onto the physical robot.
 
@@ -36,7 +36,7 @@ From quick hands-on play to deep study and custom development, WonderDuck suppor
 ## Why WonderDuck: Key Advantages & Highlights
 
 - **Heterogeneous Dual-Brain Architecture (RK3566 + AT32)** — Combines an in-house quad-core **RK3566 Cortex-A55** Linux computer (`1 TOPS NPU`, WebRTC video streaming, RKNN edge vision, ONNX policy inference) with a dedicated **AT32** real-time co-processor for deterministic high-frequency serial bus servo control and dual 6-axis IMU fusion.
-- **Coreless Magnetic-Encoder Servos & High-Strength Metal Frame** — Driven by custom **HX-08LCM** coreless magnetic-encoder bus servos (`8 kg·cm` torque, `0.06 s/60°` speed, stainless steel gears, metal servo horns) and an **HTS-01A** micro high-speed bus servo inside a **dual-axis hard aluminum alloy frame** with anti-slip silicone foot pads — built to absorb repeated falls during RL testing.
+- **[Coreless Magnetic-Encoder Servos](https://www.hiwonder.com/collections/servo) & High-Strength Metal Frame** — Driven by custom **[HX-08LCM](https://www.hiwonder.com/products/hx-08lcm)** coreless magnetic-encoder bus servos (`8 kg·cm` torque, `0.06 s/60°` speed, stainless steel gears, metal servo horns) and an **[HTS-01A](https://www.hiwonder.com/collections/bus-servo)** micro high-speed bus servo inside a **dual-axis hard aluminum alloy frame** with anti-slip silicone foot pads — built to absorb repeated falls during RL testing.
 - **True Sim2Real Closed Loop** — Train PPO policies across thousands of parallel environments in MuJoCo Warp via [wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl) or the zero-code **WonderRL Desktop** app, validate trained policies inside **WonderRL**'s simulation environment, and drop the exported `.onnx` policy straight onto WonderDuck via [WonderDuck Studio](https://github.com/Hiwonder/wonderduck_studio) (plus an [Online Browser Simulator](https://wonderrl.hiwonder.com/WonderDuck/Simulator/) for quick zero-install hands-on previews).
 - **Multimodal Edge AI & Perception** — Integrated `8 MP` wide-angle camera (`IMX219`), `TOF200C` (`VL53L0X`, up to `2 m`) laser ranging sensor, microphone, and speaker — enabling YOLO26n object detection, person/target following, visual line tracking, ToF obstacle avoidance, and voice interaction.
 - **Zero-Install Web Console & App Control** — Connect over Wi-Fi to **WonderDuck Studio** (`http://<device-ip>:8090`) for live 3D IMU telemetry, WebRTC FPV camera view, servo debugging, action editing, ONNX policy switching, and one-click OTA updates — plus iOS/Android App and gamepad control.
@@ -178,8 +178,8 @@ flowchart LR
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="./docs/media/hw-servos.jpg" alt="HX-08LCM Coreless Magnetic Encoder Bus Servo" width="100%" /><br />
-      <b>HX-08LCM Coreless Bus Servos</b><br />
+      <a href="https://www.hiwonder.com/products/hx-08lcm"><img src="./docs/media/hw-servos.jpg" alt="HX-08LCM Coreless Magnetic Encoder Bus Servo" width="100%" /></a><br />
+      <b><a href="https://www.hiwonder.com/products/hx-08lcm">HX-08LCM Coreless Bus Servos</a></b><br />
       <sub>Magnetic encoder · 8 kg·cm torque · 0.06 s/60° · stainless steel gears</sub>
     </td>
     <td align="center" width="50%">
@@ -203,7 +203,7 @@ flowchart LR
 | **Dimensions & Weight** | `158.6 × 143.9 × 285.8 mm` · `815 g` (packaged: `283 × 205 × 165 mm`, ~`1.2 kg`) |
 | **Structure** | Hard aluminum alloy load-bearing frame + modular 3D-printed outer shells (Yellow / White / Black / Blue) |
 | **Degrees of Freedom** | `15 DOF` (bipedal legs, 2-axis neck, beak + wing actuation) |
-| **Actuators** | `HX-08LCM` coreless magnetic-encoder serial bus servos (`8 kg·cm`, `0.06 s/60°`, steel gears, metal horns) + `HTS-01A` micro bus servo |
+| **Actuators** | [`HX-08LCM`](https://www.hiwonder.com/products/hx-08lcm) coreless magnetic-encoder serial bus servos (`8 kg·cm`, `0.06 s/60°`, steel gears, metal horns) + [`HTS-01A`](https://www.hiwonder.com/collections/bus-servo) micro bus servo |
 | **Main Controller** | Quad-core `RK3566` Cortex-A55 (`1 TOPS NPU`, `1 GB RAM`, `32 GB microSD`) running Linux |
 | **Co-Processor** | `AT32` MCU for real-time bus I/O and sensor synchronization |
 | **Sensors & Audio** | `8 MP` wide-angle MIPI camera (`IMX219`), dual `QMI8658` 6-axis IMUs (body + head), `TOF200C` (`VL53L0X`, up to `2 m`), mic & speaker |
