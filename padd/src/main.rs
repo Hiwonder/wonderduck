@@ -178,7 +178,7 @@ struct Args {
     #[arg(long, default_value_t = 0.4)]
     max_linear: f64,
 
-    /// Full-deflection lateral speed, m/s (default: --max-linear).
+    /// Full-deflection lateral speed, m/s (default: 0.3, capped by --max-linear).
     #[arg(long, value_parser = parse_speed_limit)]
     max_lateral: Option<f64>,
 
@@ -271,7 +271,7 @@ fn walking_limits(
         0.0
     };
     let lateral = if args.max_linear > 0.0 {
-        args.max_lateral.unwrap_or(args.max_linear).max(0.0) * walk_speed / args.max_linear
+        args.max_lateral.unwrap_or(args.max_linear.min(0.3)).max(0.0) * walk_speed / args.max_linear
     } else {
         args.max_lateral.unwrap_or(0.0).max(0.0)
     };

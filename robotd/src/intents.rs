@@ -579,7 +579,7 @@ impl Intents {
         let [linear_max, lateral_max, turn_max] = if debug {
             Self::MODEL_SPEED_LIMITS
         } else {
-            [self.max_linear.unwrap_or(0.30), self.max_lateral.unwrap_or(0.25), self.max_angular.unwrap_or(1.0)]
+            [self.max_linear.unwrap_or(0.30), self.max_lateral.unwrap_or(0.30), self.max_angular.unwrap_or(1.0)]
         };
         let limits = self.manual_speed(None).map(|limits| duck_ipc_proto::ManualSpeed {
             linear: limits.linear.min(linear_max),
