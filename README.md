@@ -23,13 +23,9 @@
 
 ## Product Philosophy
 
-WonderDuck is more than an out-of-the-box desktop bipedal robot—it is a physical robotics platform built for embodied AI education, locomotion research, and custom engineering.
+**Unlike consumer entertainment robots with fixed features and locked-down software, WonderDuck is a full-stack open-source bipedal robotics platform built for embodied AI research, university teaching, and custom engineering.** True embodied AI shouldn't stay locked inside closed black-box hardware or fragile lab prototypes. **WonderDuck** was engineered around a single conviction: **developers, researchers, and students deserve a bipedal robot that works out of the box yet opens every layer of its engineering stack.**
 
-Designed from the ground up around the real-world demands of bipedal motion, WonderDuck emphasizes tight co-design across mechanical structure, joint actuation, attitude sensing, and compute control. Its **dual-axis hard aluminum alloy load-bearing frame** increases structural rigidity and overall stability; [**coreless magnetic-encoder serial bus servos**](https://www.hiwonder.com/products/hx-08lcm) deliver finer position feedback and responsive joint control; and **anti-slip silicone foot pads** boost floor traction so the robot walks steadily across different surfaces. Paired with an **RK3566 + AT32** heterogeneous compute architecture, it balances edge AI inference with low-level real-time motion control—giving real-world locomotion experiments and algorithm validation a rock-solid hardware foundation.
-
-From quick hands-on play to deep study and custom development, WonderDuck supports a multi-tier learning path for users at every level. Beginners can explore preset behaviors and interaction right away via the mobile App and wireless gamepad; learners diving into reinforcement learning can use our **WonderRL** software to move step-by-step from simulation experience to policy training; and developers, students, and researchers can build directly on the open mechanical CAD, PCB schematics, low-level control runtime, and RL training stack to create custom extensions and deploy policies onto the physical robot.
-
-**Experience right out of the box, learn step by step, and explore freely.** Delivered pre-assembled and factory-calibrated with matching tutorials and developer resources, WonderDuck removes the friction of building a hardware/software stack from scratch—letting every user progress smoothly from first interaction into hardware, software, and reinforcement learning.
+Rather than toy kits that hide firmware or research platforms that cost tens of thousands of dollars, WonderDuck ships **fully assembled and factory-calibrated** while open-sourcing its **3D mechanical CAD, PCB schematics, onboard Rust real-time runtime, web debugging console, and GPU-accelerated MuJoCo Warp reinforcement learning pipeline**. You can unbox it in minutes, try built-in policies in your browser, train new behaviors on a GPU, validate in **WonderRL**, and deploy ONNX models straight to the physical robot at 50 Hz.
 
 ---
 
