@@ -33,7 +33,7 @@ Unlike toy kits that hide firmware or research platforms that cost tens of thous
 
 - **Heterogeneous Dual-Brain Architecture (RK3566 + AT32)** — Combines an in-house quad-core **RK3566 Cortex-A55** Linux computer (`1 TOPS NPU`, WebRTC video streaming, RKNN edge vision, ONNX policy inference) with a dedicated **AT32** real-time co-processor for deterministic high-frequency serial bus servo control and dual 6-axis IMU fusion.
 - **15-DOF Precision Bipedal Actuation** — Driven by custom **HX-08LCM** coreless magnetic-encoder bus servos (`8 kg·cm` torque, `0.06 s/60°` speed, stainless steel gears, metal servo horns) and an **HTS-01A** micro high-speed bus servo inside a **dual-axis hard aluminum alloy frame** with anti-slip silicone foot pads — tough enough to survive repeated falls during RL training.
-- **True Sim2Real Closed Loop** — Train PPO policies across thousands of parallel environments in MuJoCo Warp via [wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl) or the zero-code **WonderRL Desktop** app, validate in the [Online Browser Simulator](https://wonderrl.hiwonder.com/WonderDuck/Simulator/), and drop the exported `.onnx` policy straight onto WonderDuck via [WonderDuck Studio](https://github.com/Hiwonder/wonderduck_studio).
+- **True Sim2Real Closed Loop** — Train PPO policies across thousands of parallel environments in MuJoCo Warp via [wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl) or the zero-code **WonderRL Desktop** app, validate trained policies inside **WonderRL**'s simulation environment, and drop the exported `.onnx` policy straight onto WonderDuck via [WonderDuck Studio](https://github.com/Hiwonder/wonderduck_studio) (plus an [Online Browser Simulator](https://wonderrl.hiwonder.com/WonderDuck/Simulator/) for quick zero-install hands-on previews).
 - **Multimodal Edge AI & Perception** — Integrated `8 MP` wide-angle camera (`IMX219`), `TOF200C` (`VL53L0X`, up to `2 m`) laser ranging sensor, microphone, and speaker — enabling YOLO26n object detection, person/target following, visual line tracking, ToF obstacle avoidance, and voice interaction.
 - **Zero-Install Web Console & App Control** — Connect over Wi-Fi to **WonderDuck Studio** (`http://<device-ip>:8090`) for live 3D IMU telemetry, WebRTC FPV camera view, servo debugging, action editing, ONNX policy switching, and one-click OTA updates — plus iOS/Android App and gamepad control.
 - **Fully Assembled, Full-Stack Open Source** — Zero assembly required to start playing; every mechanical part, schematic, Rust daemon, and RL reward function is open for research, coursework, and custom modifications.
@@ -93,7 +93,7 @@ Every movement below runs learned or pre-installed policies directly on the phys
 
 ## Try It Live in Your Browser
 
-Run the **exact same trained ONNX locomotion, kick, sit-stand, and ground-pickup policies** that drive the real robot directly in your browser using MuJoCo WASM and ONNX Runtime Web — no installation or GPU required:
+Run the **built-in locomotion, kick, sit-stand, and ground-pickup ONNX policies** directly in your browser for a quick zero-install hands-on experience (no GPU required; for validating your own newly trained policies after training, use **WonderRL Desktop** or `wonderduck_rl`):
 
 - **Global / English Simulator**: https://wonderrl.hiwonder.com/WonderDuck/Simulator/
 - **China / Chinese Simulator**: https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/
@@ -127,14 +127,14 @@ This repository (`Hiwonder/wonderduck`) is the **onboard robot runtime and contr
 | **Web Console (Studio)** | **[Hiwonder/wonderduck_studio](https://github.com/Hiwonder/wonderduck_studio)** | Web UI (`:8090`) for motion control, 3D IMU calibration, servo tuning, action editing & `.onnx` deployment *(git submodule)* | AGPL-3.0 |
 | **RL Training Stack** | **[Hiwonder/wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl)** | MuJoCo Warp + `mjlab` + `rsl_rl` PPO training, BAM actuator model, task configs & ONNX export | Apache-2.0 |
 | **Hardware & CAD/PCB** | **[Hiwonder/wonderduck_hardware](https://github.com/Hiwonder/wonderduck_hardware)** | 45 printable 3D STL parts (`01_trunk`–`05_right_leg`) and RK3566/power board PCB schematics | CC BY-NC-SA 4.0 |
-| **Online Simulator** | **[wonderrl.hiwonder.com](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)** | Zero-install MuJoCo WASM + ONNX Runtime Web sandbox ([CN Mirror](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)) | — |
-| **WonderRL Desktop** | **Windows / macOS / Linux** *(links below)* | Visual no-code RL training, simulation & model management workbench | — |
+| **Online Simulator** | **[wonderrl.hiwonder.com](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)** | Zero-install browser sandbox for quick try-out of built-in policies ([CN Mirror](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)) | — |
+| **WonderRL Desktop** | **Windows / macOS / Linux** *(links below)* | Visual no-code RL training, simulation validation & model export workbench | — |
 
 ```mermaid
 flowchart LR
     HW["wonderduck_hardware<br/>(3D STL + PCB Schematics)"] --> Robot["Physical WonderDuck<br/>(15-DOF · RK3566 + AT32)"]
-    RL["wonderduck_rl / WonderRL Desktop<br/>(MuJoCo Warp + PPO Training)"] -->|"Export *.onnx"| Sim["Browser Simulator<br/>(MuJoCo WASM Preview)"]
-    RL -->|"Upload *.onnx"| Studio["wonderduck_studio<br/>(Web Console :8090)"]
+    Sim["Online Browser Simulator<br/>(Quick Try-Out · Built-in Policies)"] -.->|"Explore Capabilities"| Robot
+    RL["wonderduck_rl / WonderRL Desktop<br/>(MuJoCo Warp PPO Training & Sim Validation)"] -->|"Upload *.onnx"| Studio["wonderduck_studio<br/>(Web Console :8090)"]
     Studio <-->|"JSON-RPC / WebRTC"| Runtime["wonderduck<br/>(Rust robotd @ 50 Hz)"]
     Runtime --> Robot
 ```
