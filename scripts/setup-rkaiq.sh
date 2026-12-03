@@ -281,6 +281,56 @@ case "$QUALITY" in
     960p21) WANT=3280x2464 ;;
     *) WANT=1920x1080 ;;
 esac
+
+configure_binned_imx219() (
+    set -e
+    media=$1
+    entity=$2
+    sensor_node=$(media-ctl -d "$media" -e "$entity")
+    mainpath=$(media-ctl -d "$media" -e rkisp_mainpath)
+    pad="\"$entity\":0"
+
+    iq=/etc/iqfiles/imx219_imx219-module_module-lens.json
+    if [ ! -f "$iq" ]; then
+        iq=/etc/iqfiles/imx219_rpi-camera-v2_default.json
+    fi
+    flip=$(python3 - "$iq" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    flip = json.load(source)["sensor_calib"]["CISFlip"]
+if type(flip) is not int or flip not in (0, 1, 2, 3):
+    raise SystemExit("Invalid IMX219 CISFlip in " + sys.argv[1])
+print(flip)
+PY
+    )
+
+    # Set the IQ profile's orientation before reading the sensor's Bayer order.
+    v4l2-ctl -d "$sensor_node" \
+        --set-ctrl="horizontal_flip=$((flip & 1)),vertical_flip=$(((flip >> 1) & 1))"
+    format=$(media-ctl -d "$media" --get-v4l2 "$pad")
+    bayer=$(printf '%s\n' "$format" | sed -n 's|.*fmt:\([A-Z0-9_]*\)/[0-9]*x[0-9]*.*|\1|p')
+    case "$bayer" in
+        SRGGB10_1X10|SGRBG10_1X10|SGBRG10_1X10|SBGGR10_1X10) ;;
+        *) echo "Unsupported IMX219 format: $format" >&2; exit 1 ;;
+    esac
+    media-ctl -d "$media" --set-v4l2 "$pad [fmt:$bayer/$WANT field:none]"
+    format=$(media-ctl -d "$media" --get-v4l2 "$pad")
+    case "$format" in
+        *"fmt:$bayer/$WANT "*|*"fmt:$bayer/$WANT]"*|*"fmt:$bayer/$WANT@"*) ;;
+        *) echo "IMX219 did not accept $bayer/$WANT: $format" >&2; exit 1 ;;
+    esac
+
+    # The ISP sink crop must match the binned lens-shading grid installed above.
+    media-ctl -d "$media" --set-v4l2 \
+        "\"rkisp-isp-subdev\":0 [fmt:$bayer/$WANT field:none crop:(4,4)/1632x1224], \
+         \"rkisp-isp-subdev\":2 [fmt:YUYV8_2X8/1632x1224 field:none crop:(0,0)/1632x1224]"
+    v4l2-ctl -d "$mainpath" --set-fmt-video="width=1632,height=1224,pixelformat=NV12"
+    v4l2-ctl -d "$mainpath" --set-selection="target=crop,left=0,top=0,width=1632,height=1224"
+    echo "configured $entity for $QUALITY on $media"
+)
+
 # This runs at sysinit, which can be before the camera driver has probed — so wait for the
 # entity rather than concluding there is no camera. Ten seconds, then give up quietly: a board
 # with no camera module must still boot, and the engine's own log says the rest.
@@ -292,6 +342,10 @@ while [ "$i" -lt 40 ]; do
             | sed -n "s/^- entity [0-9]*: \(m[0-9]*_[bf]_${SENSOR} [0-9-]*\).*/\1/p" \
             | head -1)
         if [ -n "$entity" ]; then
+            if [ "$SENSOR" = imx219 ] && [ "$QUALITY" = 960p30 ]; then
+                configure_binned_imx219 "$m" "$entity"
+                exit $?
+            fi
             if media-ctl -d "$m" --set-v4l2 "\"${entity}\":0[fmt:SRGGB10_1X10/${WANT}]"; then
                 echo "pinned ${entity} to ${WANT} on ${m}"
             else

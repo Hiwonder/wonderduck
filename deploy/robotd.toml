@@ -13,4 +13,6 @@ mode = "walk"
 # Model paths and joint calibration are specific to the robot.
 
 [media]
-quality = "960p21"
+# RK3566 with the IMX219 binning driver in deploy/rk3566/imx219-binning.patch.
+# Use 960p21 on images whose IMX219 driver only supports full-array readout.
+quality = "960p30"
