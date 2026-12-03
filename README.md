@@ -1,8 +1,240 @@
+<div align="center">
+
+<img src="./docs/media/hero-wonderduck.jpg" alt="Hiwonder WonderDuck Open-Source Bipedal Robot" width="100%" />
+
 # WonderDuck
 
-English | [简体中文](README_zh.md)
+**Fully Open-Source 15-DOF Bipedal Robot for Reinforcement Learning & Embodied AI**
 
-WonderDuck provides robot control software and [WonderDuck Studio](https://github.com/Hiwonder/wonderduck_studio).
+[![License: Apache-2.0](https://img.shields.io/badge/Code-Apache--2.0-blue.svg)](LICENSE)
+[![Hardware: CC BY-NC-SA 4.0](https://img.shields.io/badge/Hardware%20%26%203D-CC%20BY--NC--SA%204.0-orange.svg)](https://github.com/Hiwonder/wonderduck_hardware)
+[![Rust Runtime](https://img.shields.io/badge/Runtime-Rust%20%2B%20ONNX-000000.svg?logo=rust)](#repository-architecture)
+[![Platform](https://img.shields.io/badge/Hardware-RK3566%20%2B%20AT32-green.svg)](#hardware--specifications)
+[![RL Stack](https://img.shields.io/badge/RL-MuJoCo%20Warp%20%2B%20PPO-FF7A2F.svg)](https://github.com/Hiwonder/wonderduck_rl)
+[![Online Simulator](https://img.shields.io/badge/Browser%20Sim-Try%20Live%20Demo-brightgreen.svg)](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)
+
+[**Try Browser Simulator**](https://wonderrl.hiwonder.com/WonderDuck/Simulator/) · [**Buy WonderDuck**](https://www.hiwonder.com/products/wonderduck) · [**Official Wiki**](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/) · [**Watch Launch Video**](https://www.youtube.com/watch?v=tiY8MkiwefY) · [**Community Forum**](https://forum.hiwonder.com/)
+
+**English** | [简体中文](README_zh.md)
+
+</div>
+
+---
+
+## Product Philosophy
+
+True embodied AI shouldn't stay locked inside closed black-box hardware or fragile lab prototypes. **WonderDuck** was engineered around a single conviction: **developers, researchers, and students deserve a bipedal robot that works out of the box yet opens every layer of its engineering stack.**
+
+Unlike toy kits that hide firmware or research platforms that cost tens of thousands of dollars, WonderDuck ships **fully assembled and factory-calibrated** while open-sourcing its **3D mechanical CAD, PCB schematics, onboard Rust real-time runtime, web debugging console, and GPU-accelerated MuJoCo Warp reinforcement learning pipeline**. You can unbox it in minutes, test policies in your browser, train new behaviors on a GPU, and deploy ONNX models straight to the physical robot at 50 Hz.
+
+---
+
+## Why WonderDuck: Key Advantages & Highlights
+
+- **Heterogeneous Dual-Brain Architecture (RK3566 + AT32)** — Combines an in-house quad-core **RK3566 Cortex-A55** Linux computer (`1 TOPS NPU`, WebRTC video streaming, RKNN edge vision, ONNX policy inference) with a dedicated **AT32** real-time co-processor for deterministic high-frequency serial bus servo control and dual 6-axis IMU fusion.
+- **15-DOF Precision Bipedal Actuation** — Driven by custom **HX-08LCM** coreless magnetic-encoder bus servos (`8 kg·cm` torque, `0.06 s/60°` speed, stainless steel gears, metal servo horns) and an **HTS-01A** micro high-speed bus servo inside a **dual-axis hard aluminum alloy frame** with anti-slip silicone foot pads — tough enough to survive repeated falls during RL training.
+- **True Sim2Real Closed Loop** — Train PPO policies across thousands of parallel environments in MuJoCo Warp via [wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl) or the zero-code **WonderRL Desktop** app, validate in the [Online Browser Simulator](https://wonderrl.hiwonder.com/WonderDuck/Simulator/), and drop the exported `.onnx` policy straight onto WonderDuck via [WonderDuck Studio](https://github.com/Hiwonder/wonderduck_studio).
+- **Multimodal Edge AI & Perception** — Integrated `8 MP` wide-angle camera (`IMX219`), `TOF200C` (`VL53L0X`, up to `2 m`) laser ranging sensor, microphone, and speaker — enabling YOLO26n object detection, person/target following, visual line tracking, ToF obstacle avoidance, and voice interaction.
+- **Zero-Install Web Console & App Control** — Connect over Wi-Fi to **WonderDuck Studio** (`http://<device-ip>:8090`) for live 3D IMU telemetry, WebRTC FPV camera view, servo debugging, action editing, ONNX policy switching, and one-click OTA updates — plus iOS/Android App and gamepad control.
+- **Fully Assembled, Full-Stack Open Source** — Zero assembly required to start playing; every mechanical part, schematic, Rust daemon, and RL reward function is open for research, coursework, and custom modifications.
+
+---
+
+## See WonderDuck in Action
+
+Every movement below runs learned or pre-installed policies directly on the physical hardware — from dynamic bipedal walking and autonomous fall recovery to ball kicking and beak-based object grasping.
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/media/motion-walking.gif" alt="WonderDuck Dynamic Bipedal Walking" width="100%" /><br />
+      <b>Dynamic Bipedal Walking</b><br />
+      <sub>Omnidirectional velocity & head-pose tracking at 50 Hz</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/media/motion-fall-recovery.gif" alt="WonderDuck Autonomous Fall Recovery" width="100%" /><br />
+      <b>Autonomous Fall Recovery</b><br />
+      <sub>Self-righting from prone, supine, or side falls</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/media/motion-ball-kicking.gif" alt="WonderDuck Ball Kicking" width="100%" /><br />
+      <b>Dynamic Ball Kicking</b><br />
+      <sub>Single-leg balance & recurrent kick policies (left / right)</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/media/motion-object-grasping.gif" alt="WonderDuck Beak Object Pickup" width="100%" /><br />
+      <b>Beak Object Grasping</b><br />
+      <sub>Coordinated squat, beak pickup & recovery with 35 mm EVA dice</sub>
+    </td>
+  </tr>
+</table>
+
+### Official Videos & Engineering Deep-Dives
+
+<div align="center">
+
+[![Watch WonderDuck Launch Video on YouTube](https://i.ytimg.com/vi/tiY8MkiwefY/maxresdefault.jpg)](https://www.youtube.com/watch?v=tiY8MkiwefY)
+
+*Click above to watch the official WonderDuck launch & demo video on YouTube*
+
+</div>
+
+- **Launch & Order Overview**: [WonderDuck is now open for orders (YouTube)](https://www.youtube.com/watch?v=tiY8MkiwefY)
+- **Engineering Deep-Dives**:
+  - [Why can WonderDuck grab things so easily?](https://www.youtube.com/watch?v=Abi70oFPnNg)
+  - [Why the Servo Matters on Reinforcement Learning on Biped Robot](https://www.youtube.com/watch?v=iJJosiVP4Yg)
+  - [WonderDuck is learning how to kick](https://www.youtube.com/watch?v=-IWX_yf1CeM)
+- **Written Articles**: [How WonderDuck Learns to Walk](https://www.hiwonder.com/blogs/news/wonderduck) · [What Makes WonderDuck Different](https://www.hiwonder.com/blogs/news/wonderduck-different)
+- **Official Channels**: [Hiwonder YouTube Channel](https://www.youtube.com/channel/UCsQ9JmAk1Mjiz5AvQHUEYdg) · [Hiwonder Bilibili (中文视频)](https://space.bilibili.com/470819482)
+
+---
+
+## Try It Live in Your Browser
+
+Run the **exact same trained ONNX locomotion, kick, sit-stand, and ground-pickup policies** that drive the real robot directly in your browser using MuJoCo WASM and ONNX Runtime Web — no installation or GPU required:
+
+- **Global / English Simulator**: https://wonderrl.hiwonder.com/WonderDuck/Simulator/
+- **China / Chinese Simulator**: https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <a href="https://wonderrl.hiwonder.com/WonderDuck/Simulator/">
+        <img src="./docs/media/simulator-title-en.jpg" alt="WonderDuck Browser Simulator Start Screen" width="100%" />
+      </a><br />
+      <sub>Browser Simulator — Launch Screen</sub>
+    </td>
+    <td align="center" width="50%">
+      <a href="https://wonderrl.hiwonder.com/WonderDuck/Simulator/">
+        <img src="./docs/media/simulator-arena-en.jpg" alt="WonderDuck Browser Simulator 3D Arena" width="100%" />
+      </a><br />
+      <sub>Live MuJoCo WASM Physics + 50 Hz ONNX Policy Control</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## WonderDuck Open-Source Ecosystem
+
+This repository (`Hiwonder/wonderduck`) is the **onboard robot runtime and control core**. All layers of the WonderDuck stack live in four tightly coupled repositories plus the online tools:
+
+| Component | Repository / Link | Role in Ecosystem | License |
+| :--- | :--- | :--- | :--- |
+| **Onboard Control Runtime** | **[Hiwonder/wonderduck](https://github.com/Hiwonder/wonderduck)** *(this repo)* | Rust real-time control daemon (`robotd`), ONNX policy runner, servo bus, dual-IMU, BLE/gamepad/ToF/WebRTC | Apache-2.0 |
+| **Web Console (Studio)** | **[Hiwonder/wonderduck_studio](https://github.com/Hiwonder/wonderduck_studio)** | Web UI (`:8090`) for motion control, 3D IMU calibration, servo tuning, action editing & `.onnx` deployment *(git submodule)* | AGPL-3.0 |
+| **RL Training Stack** | **[Hiwonder/wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl)** | MuJoCo Warp + `mjlab` + `rsl_rl` PPO training, BAM actuator model, task configs & ONNX export | Apache-2.0 |
+| **Hardware & CAD/PCB** | **[Hiwonder/wonderduck_hardware](https://github.com/Hiwonder/wonderduck_hardware)** | 45 printable 3D STL parts (`01_trunk`–`05_right_leg`) and RK3566/power board PCB schematics | CC BY-NC-SA 4.0 |
+| **Online Simulator** | **[wonderrl.hiwonder.com](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)** | Zero-install MuJoCo WASM + ONNX Runtime Web sandbox ([CN Mirror](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)) | — |
+| **WonderRL Desktop** | **Windows / macOS / Linux** *(links below)* | Visual no-code RL training, simulation & model management workbench | — |
+
+```mermaid
+flowchart LR
+    HW["wonderduck_hardware<br/>(3D STL + PCB Schematics)"] --> Robot["Physical WonderDuck<br/>(15-DOF · RK3566 + AT32)"]
+    RL["wonderduck_rl / WonderRL Desktop<br/>(MuJoCo Warp + PPO Training)"] -->|"Export *.onnx"| Sim["Browser Simulator<br/>(MuJoCo WASM Preview)"]
+    RL -->|"Upload *.onnx"| Studio["wonderduck_studio<br/>(Web Console :8090)"]
+    Studio <-->|"JSON-RPC / WebRTC"| Runtime["wonderduck<br/>(Rust robotd @ 50 Hz)"]
+    Runtime --> Robot
+```
+
+---
+
+## Hardware & Visual Showcase
+
+<div align="center">
+  <img src="./docs/media/color-lineup.jpg" alt="WonderDuck Color Lineup: White, Yellow, Black, Blue" width="100%" />
+  <p><em>Available in four modular 3D-printed colorways — Yellow, White, Black, and Blue — all arriving <b>100% pre-assembled</b>.</em></p>
+</div>
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/media/hw-rk3566.jpg" alt="RK3566 Core Board" width="100%" /><br />
+      <b>In-House RK3566 Core Controller</b><br />
+      <sub>Quad-core Cortex-A55 Linux · 1 TOPS NPU · 1 GB RAM · 32 GB microSD</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/media/hw-at32.jpg" alt="AT32 Co-Processor Power Board" width="100%" /><br />
+      <b>AT32 Real-Time Co-Processor & Power Board</b><br />
+      <sub>High-frequency servo bus polling, dual IMU sampling & 7–12V DC power</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/media/hw-servos.jpg" alt="HX-08LCM Coreless Magnetic Encoder Bus Servo" width="100%" /><br />
+      <b>HX-08LCM Coreless Bus Servos</b><br />
+      <sub>Magnetic encoder · 8 kg·cm torque · 0.06 s/60° · stainless steel gears</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/media/hw-frame.jpg" alt="Dual-Axis Aluminum Alloy Frame" width="100%" /><br />
+      <b>Dual-Axis Aluminum Alloy Frame</b><br />
+      <sub>Dual-bearing joint mounts & metal horns for minimal backlash</sub>
+    </td>
+  </tr>
+</table>
+
+<div align="center">
+  <img src="./docs/media/unboxing-wonderduck.jpg" alt="Unboxing WonderDuck" width="88%" />
+  <p><em><b>In the Box:</b> Pre-assembled WonderDuck · 8.4 V 2 A Charger · microSD Card Reader · 35 mm EVA Dice · Accessory Pack · Quick-Start Card</em></p>
+</div>
+
+### Technical Specifications
+
+| Specification | Detail |
+| :--- | :--- |
+| **Product Name** | Hiwonder WonderDuck Open-Source Bipedal Robot |
+| **Dimensions & Weight** | `158.6 × 143.9 × 285.8 mm` · `815 g` (packaged: `283 × 205 × 165 mm`, ~`1.2 kg`) |
+| **Structure** | Hard aluminum alloy load-bearing frame + modular 3D-printed outer shells (Yellow / White / Black / Blue) |
+| **Degrees of Freedom** | `15 DOF` (bipedal legs, 2-axis neck, beak + wing actuation) |
+| **Actuators** | `HX-08LCM` coreless magnetic-encoder serial bus servos (`8 kg·cm`, `0.06 s/60°`, steel gears, metal horns) + `HTS-01A` micro bus servo |
+| **Main Controller** | Quad-core `RK3566` Cortex-A55 (`1 TOPS NPU`, `1 GB RAM`, `32 GB microSD`) running Linux |
+| **Co-Processor** | `AT32` MCU for real-time bus I/O and sensor synchronization |
+| **Sensors & Audio** | `8 MP` wide-angle MIPI camera (`IMX219`), dual `QMI8658` 6-axis IMUs (body + head), `TOF200C` (`VL53L0X`, up to `2 m`), mic & speaker |
+| **Battery & Charging** | `7.4 V 2200 mAh 10C` LiPo battery with `8.4 V 2 A` charger included |
+| **Connectivity & Software** | Wi-Fi, BLE, WebRTC video; WonderDuck Studio (`:8090`), Android/iOS App, Gamepad, WonderRL Desktop |
+
+---
+
+## Purchase, Documentation & Downloads
+
+### Where to Buy
+
+| Region | Channel | Link |
+| :--- | :--- | :--- |
+| **Global / Overseas** | **Hiwonder Official Store** (4 Colorways, Ready-to-Run) | **[hiwonder.com/products/wonderduck](https://www.hiwonder.com/products/wonderduck)** |
+| **China Mainland** | **幻尔科技官网产品页** | **[hiwonder.com.cn/product-detail/WonderDuck.html](https://hiwonder.com.cn/product-detail/WonderDuck.html)** |
+| **China Mainland** | **天猫幻尔官方旗舰店（WonderDuck 专链）** | **[天猫商品直达](https://detail.tmall.com/item.htm?id=1098489279281)** · **[幻尔旗舰店](https://huaner.tmall.com)** |
+
+### Documentation, Community & Software
+
+- **Official Wiki / Tutorials (EN)**: https://wiki.hiwonder.com/projects/WonderDuck/en/latest/
+- **Official Courses & Tutorials (ZH)**: https://hiwonder.com.cn/course.html
+- **Community Support**: [Global Forum (forum.hiwonder.com)](https://forum.hiwonder.com/) · [China Forum (forum.hiwonder.com.cn)](https://forum.hiwonder.com.cn/)
+- **Gitee Mirror (CN)**: https://gitee.com/hiwonder_official/wonderduck
+- **WonderRL Desktop App (Visual RL Training & Model Deployment)**:
+  - **Global Download**: [Windows Installer (.exe)](https://hiwonder-overseas.oss-us-east-1.aliyuncs.com/wonderrl/releases/latest/WonderRL-windows-x64.exe) · [macOS Apple Silicon (.dmg)](https://hiwonder-overseas.oss-us-east-1.aliyuncs.com/wonderrl/releases/latest/WonderRL-macos-arm64.dmg) · [Linux (.deb)](https://hiwonder-overseas.oss-us-east-1.aliyuncs.com/wonderrl/releases/latest/WonderRL-linux-x64.deb)
+  - **China Mirror**: [Windows 安装包 (.exe)](https://wonder-hub.oss-cn-shenzhen.aliyuncs.com/wonderrl/releases/latest/WonderRL-windows-x64.exe) · [macOS Apple Silicon (.dmg)](https://wonder-hub.oss-cn-shenzhen.aliyuncs.com/wonderrl/releases/latest/WonderRL-macos-arm64.dmg) · [Linux (.deb)](https://wonder-hub.oss-cn-shenzhen.aliyuncs.com/wonderrl/releases/latest/WonderRL-linux-x64.deb)
+
+---
+
+## Repository Architecture
+
+This Rust workspace contains the robot's onboard services, hardware drivers, and development CLIs:
+
+| Crate / Directory | Purpose |
+| :--- | :--- |
+| `robotd/`, `duck-control/` | Core robot control daemon, ONNX policy inference loop, servo bus & IMU sensing |
+| `robotd-params/`, `kinematics/`, `odometry/` | Startup parameter validation, kinematics definitions & odometry estimation |
+| `mediad/`, `uyvy/`, `duck-detect/`, `pet-detect/` | Camera UYVY-to-RGB pipeline, mic/audio, WebRTC streaming & RKNN NPU detection |
+| `btd/`, `duck-ble/`, `padd/`, `pad-imu/` | Bluetooth Low Energy GATT JSON-RPC transport & gamepad controller mapping |
+| `configd/`, `tof/`, `sounds/`, `duck-ipc-proto/` | Wi-Fi & identity config service, ToF ranging (`tofd`), audio prompts & IPC contracts |
+| `updater/`, `robotctl/`, `duckctl/` | Rollback-safe signed OTA updater (`updaterd`) & local/BLE CLI tools |
+| `extensions/wonderduck_studio/` | Git submodule hosting [WonderDuck Studio](https://github.com/Hiwonder/wonderduck_studio) (`:8090` web console & `webpadd`) |
+| `deploy/`, `scripts/` | Systemd units, `robotd.toml`, `updater.toml`, RK3566/UNO Q configs & setup scripts |
+
+---
 
 ## Update and deployment
 
@@ -178,6 +410,11 @@ Open Studio to verify the deployment, then remove the build output in `target/na
 ## Recover from a device status read failure
 
 If a device status read encounters a serial fault, motion control is disabled while the robot attempts to restore communication and verify each servo is released. If the fault persists, check the servo and MCU connections and power, then reopen the device status page. Contact support if recovery still fails.
+
+## License
+
+- Core runtime source code in this repository is licensed under the [Apache-2.0 License](LICENSE).
+- Submodule `extensions/wonderduck_studio` is licensed under AGPL-3.0, and WonderDuck 3D/CAD models in [wonderduck_hardware](https://github.com/Hiwonder/wonderduck_hardware) are licensed under CC BY-NC-SA 4.0.
 
 ## Acknowledgments
 
