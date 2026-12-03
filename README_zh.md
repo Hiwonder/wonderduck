@@ -46,7 +46,7 @@ WonderDuck 不止是一台开箱即玩的桌面双足机器人，更是一套面
 
 ## 实机动作演示
 
-以下动作均直接运行在实体 WonderDuck 机器鸭上，涵盖动态平衡行走、自主摔倒起身、踢球以及喙部抓取等预置与训练策略：
+以下动作均直接运行在实体 WonderDuck 机器鸭上，涵盖动态平衡行走、自主摔倒起身、踢球、喙部抓取，以及迷宫测距避障与视觉巡线等实机能力：
 
 <table>
   <tr>
@@ -71,6 +71,18 @@ WonderDuck 不止是一台开箱即玩的桌面双足机器人，更是一套面
       <img src="./docs/media/motion-object-grasping.gif" alt="WonderDuck 喙部抓取物体" width="100%" /><br />
       <b>喙部抓取物体</b><br />
       <sub>下蹲配合嘴部精准啄取并起身（标配 35 mm EVA 骰子）</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/media/motion-maze-avoidance.gif" alt="WonderDuck 迷宫避障穿越" width="100%" /><br />
+      <b>迷宫避障穿越</b><br />
+      <sub>TOF200C 激光测距实时感知障碍并自主转向避障</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/media/motion-line-following.gif" alt="WonderDuck 视觉巡线" width="100%" /><br />
+      <b>视觉巡线行走</b><br />
+      <sub>800 万像素广角摄像头实时识别引导线并稳定跟踪</sub>
     </td>
   </tr>
 </table>

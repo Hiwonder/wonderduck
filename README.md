@@ -46,7 +46,7 @@ From quick hands-on play to deep study and custom development, WonderDuck suppor
 
 ## See WonderDuck in Action
 
-Every movement below runs learned or pre-installed policies directly on the physical hardware — from dynamic bipedal walking and autonomous fall recovery to ball kicking and beak-based object grasping.
+Every movement below runs learned or pre-installed policies directly on the physical hardware — from dynamic bipedal walking, fall recovery, ball kicking, and beak grasping to ToF maze obstacle avoidance and visual line following.
 
 <table>
   <tr>
@@ -71,6 +71,18 @@ Every movement below runs learned or pre-installed policies directly on the phys
       <img src="./docs/media/motion-object-grasping.gif" alt="WonderDuck Beak Object Pickup" width="100%" /><br />
       <b>Beak Object Grasping</b><br />
       <sub>Coordinated squat, beak pickup & recovery with 35 mm EVA dice</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="./docs/media/motion-maze-avoidance.gif" alt="WonderDuck ToF Maze Obstacle Avoidance" width="100%" /><br />
+      <b>Maze Obstacle Avoidance</b><br />
+      <sub>TOF200C laser ranging for autonomous maze navigation</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="./docs/media/motion-line-following.gif" alt="WonderDuck Visual Line Following" width="100%" /><br />
+      <b>Visual Line Following</b><br />
+      <sub>8 MP wide-angle vision tracking along curved paths</sub>
     </td>
   </tr>
 </table>
