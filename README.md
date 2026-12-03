@@ -25,7 +25,7 @@
 
 True embodied AI shouldn't stay locked inside closed black-box hardware or fragile lab prototypes. **WonderDuck** was engineered around a single conviction: **developers, researchers, and students deserve a bipedal robot that works out of the box yet opens every layer of its engineering stack.**
 
-Unlike toy kits that hide firmware or research platforms that cost tens of thousands of dollars, WonderDuck ships **fully assembled and factory-calibrated** while open-sourcing its **3D mechanical CAD, PCB schematics, onboard Rust real-time runtime, web debugging console, and GPU-accelerated MuJoCo Warp reinforcement learning pipeline**. You can unbox it in minutes, test policies in your browser, train new behaviors on a GPU, and deploy ONNX models straight to the physical robot at 50 Hz.
+Unlike toy kits that hide firmware or research platforms that cost tens of thousands of dollars, WonderDuck ships **fully assembled and factory-calibrated** while open-sourcing its **3D mechanical CAD, PCB schematics, onboard Rust real-time runtime, web debugging console, and GPU-accelerated MuJoCo Warp reinforcement learning pipeline**. You can unbox it in minutes, try built-in policies in your browser, train new behaviors on a GPU, validate in **WonderRL**, and deploy ONNX models straight to the physical robot at 50 Hz.
 
 ---
 
@@ -87,7 +87,7 @@ Every movement below runs learned or pre-installed policies directly on the phys
   - [Why the Servo Matters on Reinforcement Learning on Biped Robot](https://www.youtube.com/watch?v=iJJosiVP4Yg)
   - [WonderDuck is learning how to kick](https://www.youtube.com/watch?v=-IWX_yf1CeM)
 - **Written Articles**: [How WonderDuck Learns to Walk](https://www.hiwonder.com/blogs/news/wonderduck) · [What Makes WonderDuck Different](https://www.hiwonder.com/blogs/news/wonderduck-different)
-- **Official Channels**: [Hiwonder YouTube Channel](https://www.youtube.com/channel/UCsQ9JmAk1Mjiz5AvQHUEYdg) · [Hiwonder Bilibili (中文视频)](https://space.bilibili.com/470819482)
+- **Official Channel**: [Hiwonder YouTube Channel](https://www.youtube.com/channel/UCsQ9JmAk1Mjiz5AvQHUEYdg)
 
 ---
 
@@ -95,8 +95,7 @@ Every movement below runs learned or pre-installed policies directly on the phys
 
 Run the **built-in locomotion, kick, sit-stand, and ground-pickup ONNX policies** directly in your browser for a quick zero-install hands-on experience (no GPU required; for validating your own newly trained policies after training, use **WonderRL Desktop** or `wonderduck_rl`):
 
-- **Global / English Simulator**: https://wonderrl.hiwonder.com/WonderDuck/Simulator/
-- **China / Chinese Simulator**: https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/
+- **Online Simulator**: https://wonderrl.hiwonder.com/WonderDuck/Simulator/
 
 <table>
   <tr>
@@ -127,7 +126,7 @@ This repository (`Hiwonder/wonderduck`) is the **onboard robot runtime and contr
 | **Web Console (Studio)** | **[Hiwonder/wonderduck_studio](https://github.com/Hiwonder/wonderduck_studio)** | Web UI (`:8090`) for motion control, 3D IMU calibration, servo tuning, action editing & `.onnx` deployment *(git submodule)* | AGPL-3.0 |
 | **RL Training Stack** | **[Hiwonder/wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl)** | MuJoCo Warp + `mjlab` + `rsl_rl` PPO training, BAM actuator model, task configs & ONNX export | Apache-2.0 |
 | **Hardware & CAD/PCB** | **[Hiwonder/wonderduck_hardware](https://github.com/Hiwonder/wonderduck_hardware)** | 45 printable 3D STL parts (`01_trunk`–`05_right_leg`) and RK3566/power board PCB schematics | CC BY-NC-SA 4.0 |
-| **Online Simulator** | **[wonderrl.hiwonder.com](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)** | Zero-install browser sandbox for quick try-out of built-in policies ([CN Mirror](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)) | — |
+| **Online Simulator** | **[wonderrl.hiwonder.com](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)** | Zero-install browser sandbox for quick try-out of built-in policies | — |
 | **WonderRL Desktop** | **Windows / macOS / Linux** *(links below)* | Visual no-code RL training, simulation validation & model export workbench | — |
 
 ```mermaid
@@ -201,21 +200,14 @@ flowchart LR
 
 ### Where to Buy
 
-| Region | Channel | Link |
-| :--- | :--- | :--- |
-| **Global / Overseas** | **Hiwonder Official Store** (4 Colorways, Ready-to-Run) | **[hiwonder.com/products/wonderduck](https://www.hiwonder.com/products/wonderduck)** |
-| **China Mainland** | **幻尔科技官网产品页** | **[hiwonder.com.cn/product-detail/WonderDuck.html](https://hiwonder.com.cn/product-detail/WonderDuck.html)** |
-| **China Mainland** | **天猫幻尔官方旗舰店（WonderDuck 专链）** | **[天猫商品直达](https://detail.tmall.com/item.htm?id=1098489279281)** · **[幻尔旗舰店](https://huaner.tmall.com)** |
+- **Hiwonder Official Store** (4 Colorways, Pre-Assembled): **[https://www.hiwonder.com/products/wonderduck](https://www.hiwonder.com/products/wonderduck)**
 
 ### Documentation, Community & Software
 
-- **Official Wiki / Tutorials (EN)**: https://wiki.hiwonder.com/projects/WonderDuck/en/latest/
-- **Official Courses & Tutorials (ZH)**: https://hiwonder.com.cn/course.html
-- **Community Support**: [Global Forum (forum.hiwonder.com)](https://forum.hiwonder.com/) · [China Forum (forum.hiwonder.com.cn)](https://forum.hiwonder.com.cn/)
-- **Gitee Mirror (CN)**: https://gitee.com/hiwonder_official/wonderduck
-- **WonderRL Desktop App (Visual RL Training & Model Deployment)**:
-  - **Global Download**: [Windows Installer (.exe)](https://hiwonder-overseas.oss-us-east-1.aliyuncs.com/wonderrl/releases/latest/WonderRL-windows-x64.exe) · [macOS Apple Silicon (.dmg)](https://hiwonder-overseas.oss-us-east-1.aliyuncs.com/wonderrl/releases/latest/WonderRL-macos-arm64.dmg) · [Linux (.deb)](https://hiwonder-overseas.oss-us-east-1.aliyuncs.com/wonderrl/releases/latest/WonderRL-linux-x64.deb)
-  - **China Mirror**: [Windows 安装包 (.exe)](https://wonder-hub.oss-cn-shenzhen.aliyuncs.com/wonderrl/releases/latest/WonderRL-windows-x64.exe) · [macOS Apple Silicon (.dmg)](https://wonder-hub.oss-cn-shenzhen.aliyuncs.com/wonderrl/releases/latest/WonderRL-macos-arm64.dmg) · [Linux (.deb)](https://wonder-hub.oss-cn-shenzhen.aliyuncs.com/wonderrl/releases/latest/WonderRL-linux-x64.deb)
+- **Official Wiki / Tutorials**: https://wiki.hiwonder.com/projects/WonderDuck/en/latest/
+- **Community Forum**: https://forum.hiwonder.com/
+- **WonderRL Desktop App** (Visual RL Training, Post-Training Simulation Validation & Export):
+  - [Windows Installer (.exe)](https://hiwonder-overseas.oss-us-east-1.aliyuncs.com/wonderrl/releases/latest/WonderRL-windows-x64.exe) · [macOS Apple Silicon (.dmg)](https://hiwonder-overseas.oss-us-east-1.aliyuncs.com/wonderrl/releases/latest/WonderRL-macos-arm64.dmg) · [Linux (.deb)](https://hiwonder-overseas.oss-us-east-1.aliyuncs.com/wonderrl/releases/latest/WonderRL-linux-x64.deb)
 
 ---
 
@@ -266,9 +258,7 @@ Installation updates the startup configuration and preserves device calibration,
 
 ## Cross-compile on a computer
 
-The Gitee `develop` branch uses the same cross-compilation steps on x86-64 Ubuntu and WSL 2. [Gitee build instructions](README_zh.md#在电脑上交叉编译).
-
-These steps are for an x86-64 Ubuntu computer and a robot with a configured WonderDuck image. On the computer, install Git, curl, rsync, pkg-config, Python 3 with `venv`, a C compiler and Node.js 20, then clone the repository.
+These steps are for an x86-64 Ubuntu 20.04 computer (or x86-64 WSL 2 Ubuntu) and a robot with a configured WonderDuck image. On the computer, install Git, curl, rsync, pkg-config, Python 3 with `venv`, a C compiler and Node.js 20, then clone the repository.
 
 ```bash
 git clone --branch main --recurse-submodules https://github.com/Hiwonder/wonderduck.git
