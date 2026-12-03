@@ -23,16 +23,25 @@
 
 ## Product Philosophy
 
-True embodied AI shouldn't stay locked inside closed black-box hardware or fragile lab prototypes. **WonderDuck** was engineered around a single conviction: **developers, researchers, and students deserve a bipedal robot that works out of the box yet opens every layer of its engineering stack.**
+Embodied AI and bipedal reinforcement learning shouldn't stay locked behind closed black-box hardware or high research barriers.
 
-Unlike toy kits that hide firmware or research platforms that cost tens of thousands of dollars, WonderDuck ships **fully assembled and factory-calibrated** while open-sourcing its **3D mechanical CAD, PCB schematics, onboard Rust real-time runtime, web debugging console, and GPU-accelerated MuJoCo Warp reinforcement learning pipeline**. You can unbox it in minutes, try built-in policies in your browser, train new behaviors on a GPU, validate in **WonderRL**, and deploy ONNX models straight to the physical robot at 50 Hz.
+From day one, **WonderDuck** has been built to unite **out-of-the-box readiness with deep openness**: it delivers a complete robot with factory calibration and pre-installed behaviors, while opening its core engineering materials—from mechanical structure and hardware design to low-level control software and reinforcement learning training.
+
+On the hardware side, WonderDuck prioritizes structural reliability, motion control precision, and real-world floor adaptability:
+- A **dual-axis hard aluminum alloy load-bearing frame** increases chassis rigidity and overall structural stability.
+- **Coreless magnetic-encoder serial bus servos** deliver finer position feedback and responsive joint control.
+- **Anti-slip silicone foot pads** improve ground traction so the robot duck walks stably across different floor surfaces.
+
+Unlike DIY parts kits that require assembling and tuning from scratch, WonderDuck lets you experience its motions and features right out of the box—while opening its **3D mechanical CAD files, PCB schematics, Rust-based onboard real-time control system, web debugging console, and MuJoCo Warp reinforcement learning training project**.
+
+Developers, students, and researchers can get started fast in the browser simulator, or train brand-new gaits and behaviors in **WonderRL** and deploy compatible `.onnx` policies onto the physical robot. From first unboxing to custom engineering, and from simulation training to real-world deployment, WonderDuck is more than a ready-to-run product—it is an open development platform built to be studied, modified, and extended.
 
 ---
 
 ## Why WonderDuck: Key Advantages & Highlights
 
 - **Heterogeneous Dual-Brain Architecture (RK3566 + AT32)** — Combines an in-house quad-core **RK3566 Cortex-A55** Linux computer (`1 TOPS NPU`, WebRTC video streaming, RKNN edge vision, ONNX policy inference) with a dedicated **AT32** real-time co-processor for deterministic high-frequency serial bus servo control and dual 6-axis IMU fusion.
-- **15-DOF Precision Bipedal Actuation** — Driven by custom **HX-08LCM** coreless magnetic-encoder bus servos (`8 kg·cm` torque, `0.06 s/60°` speed, stainless steel gears, metal servo horns) and an **HTS-01A** micro high-speed bus servo inside a **dual-axis hard aluminum alloy frame** with anti-slip silicone foot pads — tough enough to survive repeated falls during RL training.
+- **Coreless Magnetic-Encoder Servos & High-Strength Metal Frame** — Driven by custom **HX-08LCM** coreless magnetic-encoder bus servos (`8 kg·cm` torque, `0.06 s/60°` speed, stainless steel gears, metal servo horns) and an **HTS-01A** micro high-speed bus servo inside a **dual-axis hard aluminum alloy frame** with anti-slip silicone foot pads — built to absorb repeated falls during RL testing.
 - **True Sim2Real Closed Loop** — Train PPO policies across thousands of parallel environments in MuJoCo Warp via [wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl) or the zero-code **WonderRL Desktop** app, validate trained policies inside **WonderRL**'s simulation environment, and drop the exported `.onnx` policy straight onto WonderDuck via [WonderDuck Studio](https://github.com/Hiwonder/wonderduck_studio) (plus an [Online Browser Simulator](https://wonderrl.hiwonder.com/WonderDuck/Simulator/) for quick zero-install hands-on previews).
 - **Multimodal Edge AI & Perception** — Integrated `8 MP` wide-angle camera (`IMX219`), `TOF200C` (`VL53L0X`, up to `2 m`) laser ranging sensor, microphone, and speaker — enabling YOLO26n object detection, person/target following, visual line tracking, ToF obstacle avoidance, and voice interaction.
 - **Zero-Install Web Console & App Control** — Connect over Wi-Fi to **WonderDuck Studio** (`http://<device-ip>:8090`) for live 3D IMU telemetry, WebRTC FPV camera view, servo debugging, action editing, ONNX policy switching, and one-click OTA updates — plus iOS/Android App and gamepad control.
