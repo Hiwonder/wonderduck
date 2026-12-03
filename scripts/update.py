@@ -30,6 +30,7 @@ RECOVERY_HELPER = '.software-update-recovery'
 BACKUP_FILE = '.software-update-backup.json'
 UPDATE_LOCK = '.software-update.lock'
 ROBOT_SOCKET = '/run/robotd.sock'
+REST_ACTION = 'extensions/wonderduck_studio/console/action-groups/rest.csv'
 RECOVERY_HOOK = (
     "ExecStartPre=+/bin/sh -c 'if test -f /home/wonderduck/wonderduck/.software-update-recovery.json; "
     "then exec /usr/bin/sudo -n -u wonderduck -- /usr/bin/python3 -B "
@@ -533,7 +534,12 @@ def git_setting(repo, *args):
 
 
 def checkpoint_paths(runtime):
-    paths = [ROOT / name for name in runtime.INSTALL_COMPONENTS if name != runtime.OBJECT_MODEL]
+    paths = [ROOT / name for name in runtime.INSTALL_COMPONENTS if name not in (runtime.OBJECT_MODEL, REST_ACTION)]
+    rest = ROOT / REST_ACTION
+    legacy = ROOT / 'deploy/unoq/rest.csv'
+    if (not runtime.exists(rest) or (not rest.is_symlink() and rest.is_file() and legacy.is_file()
+                                     and runtime.digest_file(rest) == runtime.digest_file(legacy))):
+        paths.append(rest)
     model = ROOT / runtime.OBJECT_MODEL
     if not runtime.exists(model):
         paths.append(model)
@@ -690,7 +696,7 @@ def recovery_checkpoint(runtime, record):
         raise ValueError('软件更新恢复仓库无效')
     if any(not re.fullmatch(r'[0-9a-f]{40}', revision) for _, revision, _, _ in worktrees):
         raise ValueError('软件更新恢复版本无效')
-    allowed = set(checkpoint_paths(runtime)) | {ROOT / runtime.OBJECT_MODEL}
+    allowed = set(checkpoint_paths(runtime)) | {ROOT / runtime.OBJECT_MODEL, ROOT / REST_ACTION}
     paths = list(map(Path, record['paths']))
     if not paths or not set(paths) <= allowed:
         raise ValueError('软件更新恢复文件清单无效')

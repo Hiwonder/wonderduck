@@ -65,13 +65,14 @@ ROBOTD = 'target/release/robotd'
 PADD = 'target/release/padd'
 WEBPADD = 'target/release/webpadd'
 STUDIO_WEB = 'extensions/wonderduck_studio/console/web/build'
+REST_ACTION = 'extensions/wonderduck_studio/console/action-groups/rest.csv'
 MEDIA_ROOT = 'media-runtime-candidate'
 ONNX_RUNTIME = 'onnxruntime-linux-aarch64-1.28.0'
 OBJECT_MODEL = 'models/object-detection.rknn'
 RKNN_RUNTIME = 'models/librknnrt.so'
 SOUND_FILES = ('startup.wav', 'low_battery.wav') + tuple('duck%d.wav' % i for i in range(1, 17))
 SOUND_COMPONENTS = tuple('target/prompt-sounds/' + name for name in SOUND_FILES)
-COMPONENTS = (ROBOTD, PADD, WEBPADD, STUDIO_WEB, MEDIA_ROOT, ONNX_RUNTIME, OBJECT_MODEL, RKNN_RUNTIME) + SOUND_COMPONENTS
+COMPONENTS = (ROBOTD, PADD, WEBPADD, STUDIO_WEB, REST_ACTION, MEDIA_ROOT, ONNX_RUNTIME, OBJECT_MODEL, RKNN_RUNTIME) + SOUND_COMPONENTS
 DIRECTORIES = frozenset((STUDIO_WEB, MEDIA_ROOT, ONNX_RUNTIME))
 MEDIA_COMPONENTS = tuple('media-runtime-candidate/' + name for name in
                          ('bin', 'lib', 'libexec', 'run'))
@@ -79,13 +80,14 @@ REPLACEABLE_DIRECTORIES = frozenset((STUDIO_WEB, ONNX_RUNTIME) + MEDIA_COMPONENT
 OBSOLETE_MEDIA_METADATA = ('BUILD.json', 'SHA256SUMS')
 # Camera caches and lock files are device state, not package contents.
 # Install the web entry last, after its backend and other resources.
-INSTALL_COMPONENTS = (ROBOTD, PADD, WEBPADD) + MEDIA_COMPONENTS + (ONNX_RUNTIME, OBJECT_MODEL, RKNN_RUNTIME) + SOUND_COMPONENTS + (STUDIO_WEB,)
+INSTALL_COMPONENTS = (ROBOTD, PADD, WEBPADD) + MEDIA_COMPONENTS + (ONNX_RUNTIME, OBJECT_MODEL, RKNN_RUNTIME) + SOUND_COMPONENTS + (REST_ACTION, STUDIO_WEB)
 # Only the managed RKNN runtime library may be replaced inside models/.
 PRIVILEGED_REPLACE_COMPONENTS = frozenset(
     (ROBOTD, PADD, WEBPADD) + MEDIA_COMPONENTS + (ONNX_RUNTIME, RKNN_RUNTIME) + SOUND_COMPONENTS
     + (STUDIO_WEB, CAMERA_LAUNCHER.as_posix()))
 PRIVILEGED_NEW_PARENTS = frozenset(('target/release', 'target/prompt-sounds', MEDIA_ROOT,
-                                    'extensions/wonderduck_studio/console/web'))
+                                    'extensions/wonderduck_studio/console/web',
+                                    'extensions/wonderduck_studio/console/action-groups'))
 OBSOLETE_DEBUG_FILES = ('target/debug/webpadd', 'target/debug/padd')
 PRIVILEGED_OBSOLETE_FILES = frozenset(
     tuple(MEDIA_ROOT + '/' + name for name in OBSOLETE_MEDIA_METADATA) + OBSOLETE_DEBUG_FILES)
@@ -281,6 +283,9 @@ def package(args):
     with tempfile.TemporaryDirectory(prefix='runtime-release-') as folder:
         payload = Path(folder) / 'payload'
         copy_studio_web(web, payload / STUDIO_WEB, studio_revision)
+        rest = payload / REST_ACTION
+        rest.parent.mkdir(parents=True)
+        shutil.copyfile(root / 'deploy/rk3566/rest.csv', rest)
         for binary in ('robotd', 'padd', 'webpadd'):
             destination = payload / 'target/release' / binary
             destination.parent.mkdir(parents=True, exist_ok=True)
@@ -907,13 +912,13 @@ finally:
             destination, '：' + detail if detail else ''))
 
 
-def install_missing_model(root, source, destination):
-    """Supply a default detection model only when the device has no model yet."""
+def install_missing_file(root, source, destination):
+    """Install a packaged default without overwriting an existing user file."""
     safe_parent(root, destination)
     if exists(destination):
         if destination.is_symlink() or destination.is_file():
             return False
-        raise ValueError('已有检测模型不是文件：' + str(destination))
+        raise ValueError('已有设备文件类型无效：' + str(destination))
     try:
         # The staging directory is created on the installation filesystem.
         # link() atomically refuses to replace a file created by another process.
@@ -921,9 +926,19 @@ def install_missing_model(root, source, destination):
     except FileExistsError:
         if destination.is_symlink() or destination.is_file():
             return False
-        raise ValueError('已有检测模型不是文件：' + str(destination))
+        raise ValueError('已有设备文件类型无效：' + str(destination))
     sync_directory(destination.parent)
     return True
+
+
+def install_rest_action(root, source):
+    destination = root / REST_ACTION
+    old_default = root / 'deploy/unoq/rest.csv'
+    if (not destination.is_symlink() and destination.is_file() and old_default.is_file()
+            and digest_file(destination) == digest_file(old_default)):
+        replace_component(root, source, destination)
+        return True
+    return install_missing_file(root, source, destination)
 
 
 def check_camera_launcher(root):
@@ -1236,12 +1251,16 @@ def install(args):
                 write_marker(root, stage, manifest, 'installing')
                 installed = []
                 for name in INSTALL_COMPONENTS:
+                    source = stage / 'payload' / name
                     if name == OBJECT_MODEL:
-                        if install_missing_model(root, stage / 'payload' / name, root / name):
-                            installed.append(name)
+                        if not install_missing_file(root, source, root / name):
+                            continue
+                    elif name == REST_ACTION:
+                        if not install_rest_action(root, source):
+                            continue
                     else:
-                        replace_component(root, stage / 'payload' / name, root / name)
-                        installed.append(name)
+                        replace_component(root, source, root / name)
+                    installed.append(name)
                 for name in installed:
                     if fingerprint(root / name) != fingerprints[name]:
                         raise ValueError('安装后文件校验失败：' + name)
