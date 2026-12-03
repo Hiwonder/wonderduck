@@ -1,23 +1,4 @@
-//! Connections to the services that own the answers.
-//!
-//! One socket per service, connected directly — with five services there is still no case for a
-//! broker, and a bus would be another component that can fail.
-//!
-//! **Five, where `btd` holds three.** That is the concrete difference between the transports:
-//! `mediad` carries the pad tap and the depth stream, which BLE refuses on capacity grounds and
-//! which `btd` deliberately holds no socket for. `mediad::route` is where that decision lives.
-//!
-//! Every operation here is timeout-bounded, without exception. Any peer may be dead, and a closed
-//! or silent socket is a normal answer rather than an error worth retrying forever — `robotd` in
-//! particular is the service most likely to be missing, since it is the one an update restarts.
-//!
-//! ## This is close to `btd::upstream`, and not shared yet
-//!
-//! Deliberately. The two differ in more than the service count: `btd`'s carries `NameChoice`,
-//! which is about what to advertise over Bluetooth and has no meaning here. Extracting a shared
-//! pool from one example would be guessing at the shape; extracting it from two, once this one has
-//! run against a real peer, is a refactor with evidence behind it. The duplication is named here
-//! so it is a decision rather than an oversight.
+//! Per-peer connections to robot, gamepad and sensor services.
 
 use std::collections::HashMap;
 use std::io;
@@ -41,9 +22,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// path duplicated per client cannot drift per client.
 #[derive(Debug, Clone)]
 pub struct Sockets {
-    pub updater: PathBuf,
     pub robot: PathBuf,
-    pub config: PathBuf,
     pub pad: PathBuf,
     pub tof: PathBuf,
 }
@@ -51,9 +30,7 @@ pub struct Sockets {
 impl Default for Sockets {
     fn default() -> Self {
         Self {
-            updater: proto::socket::UPDATER.into(),
             robot: proto::socket::ROBOT.into(),
-            config: proto::socket::CONFIG.into(),
             pad: proto::socket::PAD.into(),
             tof: proto::socket::TOF.into(),
         }
@@ -61,11 +38,9 @@ impl Default for Sockets {
 }
 
 impl Sockets {
-    pub fn path(&self, service: proto::Service) -> &Path {
+    fn path(&self, service: proto::Service) -> &Path {
         match service {
-            proto::Service::Updater => &self.updater,
             proto::Service::Robot => &self.robot,
-            proto::Service::Config => &self.config,
             proto::Service::Pad => &self.pad,
             proto::Service::Tof => &self.tof,
         }
@@ -104,14 +79,7 @@ impl Pool {
 
     /// Send one line to `service` on `lane`'s connection, connecting first if needed.
     ///
-    /// A daemon that restarted between two requests is ordinary here: `robotd` is the one an
-    /// update restarts, and `updaterd` restarts itself from a release's postinstall hook. The
-    /// connection from before the restart is still in the pool, its reader has already seen the
-    /// socket close, and the first write into it fails. Those bytes never left, so they are written
-    /// again on a fresh connection rather than reported. Reporting them told the console that a
-    /// daemon listening on a fresh socket was not answering, once per lane, after every restart.
-    /// Once and not in a loop: a daemon that is genuinely gone fails the reconnect, and that is
-    /// the error worth reporting.
+    /// Reconnect once when a service has restarted and its old socket has closed.
     pub async fn send(
         &mut self,
         service: proto::Service,
@@ -169,9 +137,6 @@ impl Pool {
 
         let (read, write) = stream.into_split();
         let replies = self.replies.clone();
-        // The lane is in the label because there are several connections per service, and
-        // "Updater closed" without it names four possible sockets — including the progress stream,
-        // whose closing is ordinary, and the operation lane, whose closing is not.
         let label = format!("{service:?}/{lane:?}");
 
         // Pumped for the session's lifetime. Responses and notifications are the same thing here:

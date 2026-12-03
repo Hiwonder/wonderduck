@@ -103,8 +103,8 @@ pub const REGISTRY: &[Entry] = &[
     // ── [bus] ────────────────────────────────────────────────────────────────
     entry(
         "bus.protocol",
-        Kind::Choice(&["dynamixel", "hx"]),
-        "Bus protocol: dynamixel or hx",
+        Kind::Choice(&["hx"]),
+        "HX motor and IMU bus",
     ),
     entry(
         "bus.position_p_gain",
@@ -115,14 +115,6 @@ pub const REGISTRY: &[Entry] = &[
         "bus.port",
         Kind::Text,
         "Serial port device for the selected bus protocol",
-    ),
-    // Not a feature switch, though it is a `Bool`: the front page is "what does this robot
-    // do", and this is "what does this robot's firmware understand". It belongs beside the
-    // serial port, with the other thing you set once per board and then forget.
-    entry(
-        "bus.fast_sync_read",
-        Kind::Bool,
-        "Dynamixel fast sync read: needs XL330 firmware v46+; unused by HX",
     ),
     // ── [control] ────────────────────────────────────────────────────────────
     entry("control.hz", Kind::Integer, "Control loop rate"),
@@ -165,9 +157,8 @@ pub const REGISTRY: &[Entry] = &[
     ),
     feature(
         "policy.mode",
-        Kind::Choice(&["walk", "roller"]),
-        "Legs or the roller: picks policies and tuning. Held DPad-Up switches it live; this is \
-         the mode a reboot comes back in",
+        Kind::Choice(&["walk"]),
+        "Walking policy mode",
     ),
     entry(
         "policy.skill",
@@ -197,7 +188,7 @@ pub const REGISTRY: &[Entry] = &[
     entry(
         "policy.ground_pick",
         Kind::OptionalPath,
-        "Ground-pick policy (roller: the crouch)",
+        "Ground-pick policy",
     ),
     entry("policy.kick_left", Kind::OptionalPath, "Left-kick policy"),
     entry("policy.kick_right", Kind::OptionalPath, "Right-kick policy"),
@@ -284,11 +275,6 @@ pub const REGISTRY: &[Entry] = &[
         "The gain limp-fall yields at",
     ),
     feature(
-        "safety.battery_empty_shutdown",
-        Kind::Bool,
-        "Sit and power off when the battery EMA reaches empty",
-    ),
-    feature(
         "safety.limp_fall",
         Kind::Bool,
         "Go limp while falling, land soft, pose back, hand to standing",
@@ -338,33 +324,6 @@ pub const REGISTRY: &[Entry] = &[
         Kind::Integer,
         "Gain for that ramp — softened standing, not limp",
     ),
-    // ── [duck_detector] ──────────────────────────────────────────────────────
-    feature(
-        "duck_detector.enabled",
-        Kind::Bool,
-        "Look for other ducks in the camera (mediad runs it; needs a restart)",
-    ),
-    entry(
-        "duck_detector.model",
-        Kind::OptionalPath,
-        "Model to run; unset = the release's, .rknn on the NPU before .onnx on the CPU",
-    ),
-    entry(
-        "duck_detector.hz",
-        Kind::Float,
-        "Looks per second. 2 is a thermal limit, not a preference — flat out cooks the board",
-    ),
-    entry(
-        "duck_detector.threshold",
-        Kind::Float,
-        "Confidence a detection needs, on this model's own scale (int8 scores are not 0..1)",
-    ),
-    // ── [chorale] ────────────────────────────────────────────────────────────
-    feature(
-        "chorale.accept",
-        Kind::Bool,
-        "Sing with nearby ducks — off means silent AND invisible on the air",
-    ),
     // ── [idle] ───────────────────────────────────────────────────────────────
     feature("idle.enabled", Kind::Bool, "Yawn while the policy is idle"),
     entry(
@@ -390,38 +349,6 @@ pub const REGISTRY: &[Entry] = &[
         Kind::Float,
         "Head pitch offset in radians; negative looks up",
     ),
-    // ── [theremin] ───────────────────────────────────────────────────────────
-    feature(
-        "theremin.enabled",
-        Kind::Bool,
-        "The ToF theremin may be picked up at all — off by default (robot.theremin starts it)",
-    ),
-    entry("theremin.socket", Kind::Text, "tofd's depth stream"),
-    entry(
-        "theremin.near_m",
-        Kind::Float,
-        "Nearest playable range, metres",
-    ),
-    entry(
-        "theremin.far_m",
-        Kind::Float,
-        "Farthest playable range, metres",
-    ),
-    entry(
-        "theremin.min_zones",
-        Kind::Integer,
-        "Fewest zones that make a hand",
-    ),
-    entry(
-        "theremin.statuses",
-        Kind::IntegerList,
-        "ToF status bytes believed — this list decides how far the instrument reaches",
-    ),
-    entry(
-        "theremin.hold_ms",
-        Kind::Integer,
-        "How long a note rides over a sensor dropout, milliseconds",
-    ),
     // ── [head_imu] ───────────────────────────────────────────────────────────
     feature(
         "head_imu.enabled",
@@ -446,26 +373,6 @@ pub const REGISTRY: &[Entry] = &[
         "audio.greet",
         Kind::Bool,
         "Quack once at startup — the audible \"robotd is running\"",
-    ),
-    feature(
-        "audio.pet_detect",
-        Kind::TriBool,
-        "Coo when petted; unset means off — an opt-in",
-    ),
-    entry(
-        "audio.pet_model",
-        Kind::OptionalPath,
-        "Petting classifier; unset = the release's copy",
-    ),
-    entry(
-        "audio.pet_enter_threshold",
-        Kind::Float,
-        "Petting starts above this probability",
-    ),
-    entry(
-        "audio.pet_exit_threshold",
-        Kind::Float,
-        "…and ends below this one (hysteresis)",
     ),
     // ── [media] ──────────────────────────────────────────────────────────────
     feature(
@@ -546,8 +453,6 @@ pub const RENAMED_SECTIONS: &[(&str, &str)] = &[
     // The pad's IMU steering the head, a letter-swap away from `head_imu` — the IMU *in* the
     // head. Renamed 2026-09 for that reason alone.
     ("imu_head", "pad_imu_head_control"),
-    // "detect" read as "detect what?" in the editor. Renamed 2026-09 for the thing it detects.
-    ("detect", "duck_detector"),
 ];
 
 /// The registry entry for a key, if it is one.

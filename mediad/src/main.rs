@@ -1,19 +1,4 @@
-//! `mediad` — camera, mic, WebRTC, and the remote gateway.
-//!
-//! Runs the signalling server in this process, streams video to whoever connects, and gives each
-//! peer a `control` datachannel that is a pipe to the robot API.
-//!
-//! ## What it does not do
-//!
-//! **It does not authenticate.** Anyone who reaches the signalling port can drive the robot and
-//! see its camera. That is a decision, not an omission — §4 has the reasoning, and the short
-//! version is that the pairing PIN is a shared `000000`, so a gate would add a step to every
-//! connection and prove nothing. The bridge that makes a robot reachable from outside the LAN
-//! authenticates on both sides before a session arrives.
-//!
-//! **It is not on the recovery path.** If `mediad` will not start, the robot still walks, still
-//! takes an update, and is still reachable over Bluetooth. That is why it may depend on a plugin
-//! from a release asset and a device node's group while `updaterd` may not.
+//! Local WebRTC camera, frame streams and snapshots.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -21,13 +6,9 @@ use std::process::ExitCode;
 use clap::Parser;
 
 #[derive(Parser, Debug)]
-#[command(about = "Camera, mic, WebRTC — and the remote gateway", version)]
+#[command(about = "Local WebRTC camera, frame streams and snapshots", version)]
 struct Args {
     /// Where to bind the signalling server.
-    ///
-    /// All interfaces by default, and that is the point: loopback-only would mean a peer on the
-    /// LAN cannot reach it at all and every session would have to go through a bridge, which
-    /// defeats having a local mode. See `remote-webrtc.md` §3.
     #[arg(long, default_value = "0.0.0.0")]
     host: String,
 
@@ -36,43 +17,11 @@ struct Args {
     #[arg(long, default_value_t = 8443)]
     port: u32,
 
-    /// The rendezvous service this robot registers with, so it can be reached from off its LAN.
-    ///
-    /// Defaults to the Space the mini's fleet uses. A flag rather than a config key because there
-    /// is nothing to choose on a real robot — what it is for is pointing a board at a fake, or at
-    /// a self-hosted copy.
-    #[arg(long, default_value = mediad::relay::DEFAULT_RENDEZVOUS)]
-    rendezvous_url: String,
-
-    /// The account credential `updaterd` writes, which the relay needs to prove whose robot this
-    /// is. Absent means nobody has signed this robot in, and remote access is simply off.
-    #[arg(long, default_value = mediad::relay::DEFAULT_TOKEN_PATH)]
-    token: PathBuf,
-
-    /// Where short-lived TURN credentials come from.
-    ///
-    /// Hugging Face hosts this proxy and mints Cloudflare credentials for the account the token
-    /// belongs to, which is why offering a relay needs no new secret on the robot. A flag for
-    /// pointing a board at a fake; there is nothing to choose on a real one.
-    ///
-    /// Checked here rather than trusted: this is the one URL the account token is sent to, and
-    /// `parse_endpoint` says what it will not send it over.
-    #[arg(long, default_value = mediad::turn::DEFAULT_TURN_ENDPOINT,
-          value_parser = mediad::turn::parse_endpoint)]
-    turn_url: String,
-
-    /// Do not register with the rendezvous service, whatever the token file says.
-    ///
-    /// For a board that is signed in and being worked on: a duck registering from a bench while
-    /// somebody drives the same account's robot elsewhere is a producer in a list nobody wants,
-    /// and evicting it means finding this flag afterwards.
-    #[arg(long)]
+    // Accepted by existing RK3566 and UNO Q camera launchers.
+    #[arg(long, hide = true)]
     no_remote: bool,
 
-    /// Where the console is served. `http://<robot>:8080/`, and nothing else to run.
-    ///
-    /// **Two ports, and only this one is ever typed.** `webrtcsink` owns the listener on `--port`
-    /// and takes only a host and a port, so the page cannot be a route on it.
+    /// HTTP port for PNG snapshots at /frame.
     #[arg(long, default_value_t = 8080)]
     web_port: u16,
 
@@ -104,7 +53,7 @@ struct Args {
     libcamera_ope: Option<PathBuf>,
 
     /// Use Qualcomm Venus H.264 encoding for LAN previews.
-    #[arg(long, requires = "no_remote")]
+    #[arg(long)]
     venus_h264: bool,
 
     /// Sensor exposure in lines (~19 µs each) and analogue gain, where 256 is 1x.
@@ -172,11 +121,13 @@ struct Args {
     robot_socket: Option<std::path::PathBuf>,
     #[arg(long)]
     tof_socket: Option<std::path::PathBuf>,
-    #[arg(long)]
+    // Compatibility with earlier camera launchers.
+    #[arg(long, hide = true)]
     config_socket: Option<std::path::PathBuf>,
     #[arg(long)]
     pad_socket: Option<std::path::PathBuf>,
-    #[arg(long)]
+    // Compatibility with earlier camera launchers.
+    #[arg(long, hide = true)]
     updater_socket: Option<std::path::PathBuf>,
     /// Local raw camera snapshot endpoint (not the control datachannel).
     #[arg(long, default_value = duck_ipc_proto::socket::MEDIA)]
@@ -195,14 +146,8 @@ impl Args {
         if let Some(p) = &self.tof_socket {
             s.tof = p.clone();
         }
-        if let Some(p) = &self.config_socket {
-            s.config = p.clone();
-        }
         if let Some(p) = &self.pad_socket {
             s.pad = p.clone();
-        }
-        if let Some(p) = &self.updater_socket {
-            s.updater = p.clone();
         }
         s
     }
@@ -247,17 +192,13 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    // What the stream is and what it looks for, from `[media]` and `[duck_detector]` — see
-    // `--config` and `mediad::config`. One file, one read: `[duck_detector]` is `mediad`'s section
-    // too, and a second config file for the second daemon that wants one is how a fleet ends
-    // up with settings nobody can find.
     let explicit = args.config.is_some();
     let config = args
         .config
         .clone()
         .unwrap_or_else(mediad::config::default_path);
     let params = mediad::config::load(&config, explicit);
-    let (media, detect) = (params.media, params.duck_detector);
+    let media = params.media;
 
     // **What will actually run, not what is configured.** `[media] quality` is the rung a camera
     // streams at; a test pattern ignores it and runs at `TEST_PATTERN_GEOMETRY`, so a log line
@@ -284,8 +225,7 @@ fn main() -> ExitCode {
         congestion_control = media.congestion_control.nick(),
         "streaming"
     );
-    // The same angle the detector needs, in its own vocabulary: it folds the turn into the
-    // resampling it already does, which is why nothing in the pipeline has to.
+    // The JPEG encoder applies the camera mount rotation during resampling.
     let turn = match uyvy::Turn::from_degrees(rotate) {
         Some(turn) => turn,
         None => {
@@ -305,38 +245,29 @@ fn main() -> ExitCode {
     };
 
     runtime.block_on(async move {
-        // The console, before the pipeline: it is the page that says a robot's pipeline would not
-        // start, so it should be up first — and it needs nothing from GStreamer.
-        //
-        // **A page that cannot be served does not cost the video.** A refused bind is almost always
-        // a port already in use, which `Restart=always` cannot fix by trying again; a robot that
-        // streams and answers control calls with no console is much better than one that does
-        // neither. So this is logged at error and the daemon carries on.
-        let page = mediad::web::page(args.port);
+        // Claim this camera before starting capture, signalling or HTTP.
+        let (frame_lock, frame_listener) = match mediad::frame::bind(&args.frame_socket).await {
+            Ok(bound) => bound,
+            Err(error) => {
+                tracing::error!(error = %error, "cannot bind media.frame; refusing a partial start");
+                return ExitCode::FAILURE;
+            }
+        };
+
         let (web_host, web_port) = (args.host.clone(), args.web_port);
         let web_frame_socket = args.frame_socket.clone();
         tokio::spawn(async move {
-            if let Err(e) = mediad::web::serve(&web_host, web_port, page, web_frame_socket).await {
+            if let Err(e) = mediad::web::serve(&web_host, web_port, web_frame_socket).await {
                 tracing::error!(
                     error = %format!("{e:#}"),
-                    "the console is not being served; video and control are unaffected"
+                    "snapshot HTTP listener stopped"
                 );
             }
         });
 
-        // Before the pipeline, because `webrtcsink`'s `meta` is set as the element is built and a
-        // producer that registered without a name would keep it until this daemon restarts. Costs a
-        // unix-socket round trip on a boot where `configd` may not be up yet, which is why it is
-        // bounded and why a failure is a warning rather than an exit.
         let sockets = args.sockets();
-        let mut producer =
-            mediad::producer::Producer::learn(sockets.clone(), duck_ipc_proto::build_info!()).await;
-        // **A camera that is MuJoCo is a simulated robot, whatever `configd` said.** `configd` owns
-        // the fact and this is the backstop for the one case that would be wrong: it is asked once,
-        // with a timeout, on a machine where every daemon starts at the same instant, so a late
-        // answer would register a simulated duck as hardware. The two cannot disagree — there is no
-        // arrangement in which the frames come from a simulator and the robot is real.
-        producer.simulated |= args.sim_camera.is_some();
+        let mut producer = mediad::producer::Producer::local(duck_ipc_proto::build_info!());
+        producer.simulated = args.sim_camera.is_some();
         tracing::info!(
             name = producer.name.as_deref().unwrap_or("unknown"),
             release = %producer.release,
@@ -344,67 +275,6 @@ fn main() -> ExitCode {
             simulated = producer.simulated,
             "producing as"
         );
-
-        // Relay candidates, so a consumer on a network that cannot punch a hole to this robot
-        // still reaches it. Spawned whatever the account state — it is inert without a token and
-        // starts on its own when a login lands — and *before* the pipeline, because the first
-        // consumer's offer is built as the pipeline comes up.
-        let relays = mediad::turn::Relays::empty();
-        tokio::spawn(mediad::turn::maintain(
-            std::sync::Arc::clone(&relays),
-            args.token.clone(),
-            args.turn_url.clone(),
-        ));
-
-        // What a control lane can say about this robot's own media: the picture's geometry, and
-        // the frame streamer. Empty until the pipeline is up — `sensor_mode()` is only truthful
-        // once something has tried to set it, and there are no frames to encode before then — and
-        // the relay below is spawned before that on purpose, so the answer has to be able to
-        // arrive late rather than be a value passed in now.
-        let (video_tx, video_rx) =
-            tokio::sync::watch::channel::<Option<mediad::session::Media>>(None);
-
-        // The outward half of remote access, and it is deliberately *after* the producer is
-        // learned: the name a client sees in the service's listing comes from the same place the
-        // local `meta` gets it, and a relay that registered first would publish an unnamed robot
-        // until the next restart.
-        //
-        // Spawned whatever happens next. It is inert without a token, it holds no lock, and a
-        // pipeline that fails to build should not take remote access down with it — a robot that
-        // appears in its owner's list and cannot stream is still a robot somebody can reach to
-        // find out why.
-        if args.no_remote {
-            tracing::info!("--no-remote: this robot will not register with the rendezvous service");
-        } else {
-            match mediad::relay::Meta::of(&producer, None) {
-                None => tracing::warn!(
-                    "no serial and no machine id, so this robot has no stable identity to \
-                     register with; remote access is off"
-                ),
-                Some(meta) => {
-                    if let Some(relay) =
-                        mediad::relay::Relay::new(
-                            &args.rendezvous_url,
-                            &args.token,
-                            meta,
-                            sockets.clone(),
-                            duck_ipc_proto::remote_status_path(),
-                        )
-                    {
-                        // The bridge is a *consumer* of the signalling server this same process
-                        // runs, so it has to be told the port `--port` chose rather than assuming
-                        // the default — a robot moved off 8443 would otherwise register happily
-                        // and fail every session.
-                        tokio::spawn(
-                            relay
-                                .with_local_signalling(format!("ws://127.0.0.1:{}", args.port))
-                                .with_video(video_rx.clone())
-                                .run(),
-                        );
-                    }
-                }
-            }
-        }
 
         // Matched rather than tested, so a source added to `MediaSource` fails the build here
         // instead of quietly arriving as a test pattern.
@@ -456,7 +326,6 @@ fn main() -> ExitCode {
             source.clone(),
             &producer,
             &settings,
-            std::sync::Arc::clone(&relays),
         ) {
             Ok(started) => started,
             Err(e) => {
@@ -468,16 +337,6 @@ fn main() -> ExitCode {
             }
         };
 
-        // A recorder or perception process asks the local Unix socket for one raw frame. It is
-        // deliberately not the datachannel: a snapshot is camera-sized, and control has to stay
-        // prompt even while a slow local reader is being served. `npu-bringup.md` names this.
-        let (frame_lock, frame_listener) = match mediad::frame::bind(&args.frame_socket).await {
-            Ok(bound) => bound,
-            Err(error) => {
-                tracing::error!(error = %error, "cannot bind media.frame; refusing a partial start");
-                return ExitCode::FAILURE;
-            }
-        };
         // After the pipeline, because it meters the pipeline's own frames — and only with a real
         // camera, since a test pattern has no sensor to write and the loop would spend the daemon's
         // life reporting that it cannot.
@@ -508,44 +367,6 @@ fn main() -> ExitCode {
             (mediad::pipeline::Source::Test, _) => None,
             // A simulated camera has no sensor to write, and its brightness is the renderer's.
             (mediad::pipeline::Source::Sim(_), _) => None,
-        };
-
-        // **The duck detector, from the same config file as everything else.** `[duck_detector]` lives in
-        // robotd.toml because that is the file `robotctl configure` edits and a robot has one place
-        // for its switches — even though it is this daemon that reads that section.
-        //
-        // A detector that was asked for and cannot start is a warning, not a failure: the camera,
-        // the console and the control channel are all still worth having, and "mediad refused to
-        // boot because a model file moved" is a bad trade.
-        let models = detect.models();
-        let detector = if models.is_empty() {
-            tracing::info!("duck detector off ([duck_detector] enabled = false, or no model)");
-            None
-        } else {
-            // The frames on the tee are as the camera took them — unless the pipeline was asked
-            // to flip, in which case they are upright already and the sampler must not turn them
-            // again.
-            let sampler_turn = if args.flip_in_pipeline {
-                uyvy::Turn::None
-            } else {
-                turn
-            };
-            match mediad::detect::spawn_first(
-                &models,
-                frames.clone(),
-                detect.hz,
-                detect.threshold,
-                sampler_turn,
-            ) {
-                Ok(detector) => Some(detector),
-                Err(error) => {
-                    tracing::warn!(
-                        error = %format!("{error:#}"),
-                        "the duck detector will not start; carrying on without it"
-                    );
-                    None
-                }
-            }
         };
 
         // What every peer is told about the picture. The geometry is the *encoded* frame — the
@@ -588,17 +409,13 @@ fn main() -> ExitCode {
             intrinsics,
         };
 
+        let video = if args.flip_in_pipeline {
+            video.with_pipeline_flip()
+        } else {
+            video
+        };
         let frame_source = frames.clone();
-        let mut frame_video = video.clone();
-        if args.flip_in_pipeline {
-            frame_video.rotate = 0;
-            if matches!(rotate, 90 | 270) {
-                (frame_video.width, frame_video.height) = (height, width);
-            }
-            if rotate != 0 {
-                frame_video.intrinsics = None;
-            }
-        }
+        let frame_video = video.clone();
         tokio::spawn(async move {
             let _lock = frame_lock;
             if let Err(error) = mediad::frame::serve(frame_listener, frame_source, frame_video).await {
@@ -606,15 +423,10 @@ fn main() -> ExitCode {
             }
         });
 
-        // Frames out to a WebSocket this robot dials, when something asks for them. Built here
-        // because it needs the tee — and given the same `turn` the detector's sampler gets, for
-        // the same reason: a pipeline that was asked to flip has already turned the frames, and
-        // turning them twice is a picture on its side with nothing to say why.
+        // The WebSocket stream starts on demand.
         let streamer = std::sync::Arc::new(mediad::stream::Streamer::new(
             mediad::stream::Encoders {
-                // The same `turn` the detector's sampler gets, and for the same reason: a pipeline
-                // asked to flip has already turned the frames, and turning them twice is a
-                // picture on its side with nothing to say why.
+                // The pipeline may already have rotated the raw pixels.
                 jpeg: mediad::stream::jpeg_encoder(
                     frames.clone(),
                     if args.flip_in_pipeline {
@@ -625,7 +437,9 @@ fn main() -> ExitCode {
                 ),
                 // The H.264 branch turns nothing: it is downstream of the same tee, so the flip —
                 // or its absence — is already in the pixels it encodes.
-                h264: stream_branch.clone().map(mediad::stream::h264_encoder),
+                h264: stream_branch.as_ref().map(|branch| {
+                    (mediad::stream::h264_encoder(branch.clone()), branch.output)
+                }),
                 gate: stream_branch.clone().map(|branch| {
                     std::sync::Arc::new(move |open: bool| {
                         if open {
@@ -636,25 +450,20 @@ fn main() -> ExitCode {
                     }) as std::sync::Arc<dyn Fn(bool) + Send + Sync>
                 }),
             },
-            producer.clone(),
+            producer,
             // The resolved mount angle, not the flag: `--rotate` is an `Option` now and the
             // default lives in one place at the top of `main`.
             rotate,
-            &args.token,
+            video.rotate,
         ));
 
         let media = mediad::session::Media {
             video: video.clone(),
-            streamer: std::sync::Arc::clone(&streamer),
+            streamer,
         };
 
-        // The relay has been up since before the pipeline; this is the point its control lanes can
-        // start answering for the robot's own media.
-        let _ = video_tx.send(Some(media.clone()));
-
         // One session per peer, each with its own connections to the services it talks to. Per
-        // peer rather than shared, so one peer's minutes-long update cannot silence another's
-        // telemetry — which is the same reason a session keeps one connection per lane.
+        // peer so subscriptions and replies are delivered to the requesting peer.
         while let Some(channel) = channels.recv().await {
             let (replies_tx, mut replies_rx) = tokio::sync::mpsc::channel::<String>(256);
             let pool = mediad::upstream::Pool::new(sockets.clone(), replies_tx);
@@ -678,41 +487,11 @@ fn main() -> ExitCode {
                 });
             }
 
-            // Detections go to the peer as notifications, on the same channel the console already
-            // reads `robot.state` from — no polling, and one subscription per peer so a slow
-            // consumer cannot hold up the detector.
-            if let Some(detector) = detector.as_ref() {
-                let mut sightings = detector.sightings.subscribe();
-                let to_peer = channel.outbound.clone();
-                tokio::spawn(async move {
-                    loop {
-                        match sightings.recv().await {
-                            Ok(sighting) => {
-                                if to_peer
-                                    .send(mediad::detect::notification(&sighting))
-                                    .await
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                            // Lagged: the peer is slower than the detector, and only the newest
-                            // sighting is worth having. Skipping is what the bounded channel is for.
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                        }
-                    }
-                });
-            }
-
             tokio::spawn(mediad::session::run(
                 channel.inbound,
                 channel.outbound,
                 pool,
-                // Cloned per session: it carries the camera's intrinsics and a handle to the
-                // frame streamer. Always `Some` here — a datachannel exists because the pipeline
-                // handed over a consumer, so by definition there is media behind it.
-                Some(media.clone()),
+                media.clone(),
             ));
         }
 
@@ -731,9 +510,53 @@ fn main() -> ExitCode {
 fn main() -> ExitCode {
     let _ = Args::parse();
     eprintln!(
-        "this mediad was built without a pipeline, so it has no camera, no console and no \
-         WebRTC.\nOn a robot that cannot happen. Here, build it with GStreamer:\n\n    brew \
-         install gstreamer\n    cargo build -p mediad --features gstreamer\n"
+        "Camera support requires GStreamer. Install it with `brew install gstreamer`, then run \
+         `cargo build -p mediad --features gstreamer`."
     );
     ExitCode::FAILURE
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn installed_camera_launchers_keep_their_arguments() {
+        let rk = Args::try_parse_from([
+            "mediad",
+            "--no-remote",
+            "--config",
+            "/etc/robot/robotd.toml",
+            "--frame-socket",
+            "/run/webpadd-media.sock",
+            "--robot-socket",
+            "/dev/null/robot.sock",
+            "--tof-socket",
+            "/dev/null/tof.sock",
+            "--config-socket",
+            "/dev/null/config.sock",
+            "--pad-socket",
+            "/dev/null/pad.sock",
+            "--updater-socket",
+            "/dev/null/updater.sock",
+        ])
+        .unwrap();
+        assert_eq!(rk.frame_socket, PathBuf::from("/run/webpadd-media.sock"));
+        let uno = Args::try_parse_from([
+            "mediad",
+            "--venus-h264",
+            "--no-remote",
+            "--rotate",
+            "180",
+            "--config",
+            "/etc/robot/robotd.toml",
+            "--frame-socket",
+            "/run/webpadd-media.sock",
+            "--libcamera-ope",
+            "/opt/media/libgstlibcamerawope.so",
+        ])
+        .unwrap();
+        assert!(uno.venus_h264);
+        assert_eq!(uno.rotate, Some(180));
+    }
 }

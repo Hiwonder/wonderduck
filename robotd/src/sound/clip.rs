@@ -79,9 +79,6 @@ impl Sound {
     }
 
     pub fn hold_clip(&mut self, name: Arc<str>) {
-        if matches!(self.ride, Ride::Theremin | Ride::Singing) {
-            return;
-        }
         if self.ride == Ride::Clip
             && self.clip.as_ref().is_some_and(|clip| clip.name == name && clip.looping)
         {

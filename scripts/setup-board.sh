@@ -1,15 +1,13 @@
 #!/bin/sh
 # Get a freshly flashed board ready to run the robot, then say whether it is.
 #
-# Split from `install.sh` on purpose. This does OS-level bring-up — device-tree overlays,
-# ONNX Runtime — which changes rarely, needs a reboot, and belongs to the *board*.
-# `install.sh` installs a signed daemon release, which happens on every update and belongs
-# to the *software*. Conflating them would mean every update re-litigating boot config.
+# Configure the motor UART, audio, ToF, camera overlays and ONNX Runtime on a
+# Radxa Zero 3W running the Armbian vendor kernel. Run from the WonderDuck checkout.
 #
 # Idempotent, and safe to re-run. It never reboots on its own: if it changes anything that
 # needs one, it says so and stops, and running it again afterwards continues.
 #
-#   sudo sh setup-board.sh
+#   sudo sh scripts/setup-board.sh
 #   sudo reboot                     # only if it asks
 #   sudo /usr/local/sbin/robot-setup-board
 #
@@ -35,8 +33,7 @@ set -eu
 ONNX_VERSION="${ONNX_VERSION:-1.28.0}"
 ONNX_LIB_DIR=/usr/local/lib
 
-# The Dynamixel bus. Every servo and the imu_to_dxl board share it, so without this there
-# is no robot — just a daemon reporting that it cannot see one.
+# Set MOTOR_PORT to the physical HX bus on this board.
 MOTOR_PORT="${MOTOR_PORT:-/dev/ttyS2}"
 
 ENV_TXT=/boot/armbianEnv.txt
@@ -52,65 +49,22 @@ BT_CONF=/etc/bluetooth/main.conf
 # reports — see `configure_classic_hid`. Every board gets that change; no flag.
 BT_INPUT_CONF=/etc/bluetooth/input.conf
 
-# Does this board need `Privacy = device`? `--weird-ble` on provision-board.sh.
-#
-# Off by default: some Zero 3W units bond a pad under BlueZ's own default and want nothing from
-# this script. See `configure_bluetooth`.
+# Set DUCK_WEIRD_BLE=1 only on adapters that need BlueZ device privacy for bonding.
 WEIRD_BLE="${DUCK_WEIRD_BLE:-}"
-
-# Does `robotctl pad pair` have to pause `btd` on this board? `--pause-btd-on-pair`.
-#
-# Separate from `WEIRD_BLE` because they fix different faults, and a board can need this one
-# without wanting `Privacy = device` — measured, see `configure_bluetooth`. `--weird-ble` implies
-# it, so every board provisioned before this flag existed keeps behaving the same way.
-PAUSE_BTD="${DUCK_PAUSE_BTD:-}"
-
-# Where the answer is left for `robotctl`, which has to pause `btd` while a pad bonds on such a
-# board. Under /var/lib rather than in a release directory: it is a fact about this board and must
-# survive an update and a rollback.
-#
-# The name is now narrower than what it means — it marks "pause btd for a pairing", which is no
-# longer tied to `Privacy = device`. Kept as-is deliberately: `robotctl` reads this exact path, and
-# renaming it would make every board already carrying one stop pausing `btd` with nothing to say
-# why. Rename both together, or neither.
-WEIRD_BLE_MARKER=/var/lib/robot/weird-ble
-
-# A gamepad is paired with `sudo robotctl pad pair` on the installed release, with the pad held in
-# pairing mode. This script's part of it is the one BlueZ setting a pad needs, which is here because
-# it takes a reboot to apply — see `configure_bluetooth`.
 
 # Where this script puts itself so it is still around after the reboot it asks for.
 SELF=/usr/local/sbin/robot-setup-board
 
-# Where the sibling scripts come from, for the commands this prints. Same override names as
-# `install.sh`, so a fork or a pinned tag is one decision for the whole bring-up rather than
-# per script. Nothing here is fetched by this script — see `fetch_cmd`.
-REPO="${DUCK_REPO:-pollen-robotics/microduck}"
+# Standalone copies can fetch the same assets from the public WonderDuck repository.
+REPO="${DUCK_REPO:-Hiwonder/wonderduck}"
 REF="${DUCK_REF:-main}"
-RAW="https://raw.githubusercontent.com/${REPO}/${REF}/scripts"
-
-# For a private repository: a token with read access to contents. Only ever interpolated into
-# the commands this prints, and by name (`$DUCK_TOKEN`) rather than by value — a bring-up log
-# gets pasted into chat, and a token that leaks that way cannot be rotated without touching
-# every board. What it decides is *which form* to print, not what to run.
-TOKEN="${DUCK_TOKEN:-}"
-
-# Wifi migration lives in its own script — see `check_network` for why. Named here so the
-# advice this prints and the thing it points at cannot drift apart.
-#
-# A full path, not a bare filename: the advice is copy-pasted, and `sudo sh migrate-network.sh`
-# only works from whichever directory happens to hold it. /tmp is where the fetch this prints
-# puts it, and where an operator following the README already has it.
-MIGRATE_NAME=migrate-network.sh
-MIGRATE="/tmp/${MIGRATE_NAME}"
-# Where that script leaves itself once run, which is what to point at after a reboot: by then
-# the copy in /tmp is gone, and telling someone to run a file that no longer exists is worse
-# than telling them nothing.
+RAW="https://raw.githubusercontent.com/${REPO}/${REF}"
+CHECKOUT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 MIGRATE_SELF=/usr/local/sbin/robot-migrate-network
 NET_CHECK_UNIT=/etc/systemd/system/robot-net-check.service
 
 # Only what `robotd` needs. The prototype also enables i2c-gpio-pihat, aic3104-pihat and a
-# camera overlay; none apply here — our IMU rides the Dynamixel bus rather than I²C, and
+# camera overlay; none apply here — the bus IMU rides the HX serial link rather than I²C, and
 # `robotd` owns no camera or audio.
 REQUIRED_OVERLAY=uart2-m0
 
@@ -122,43 +76,11 @@ say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33mwarning:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
 
-# The command that puts a sibling script on this board, as a string to *print*.
-#
-# This script downloads exactly one thing — the ONNX Runtime tarball, from a public
-# microsoft/onnxruntime release — so it never needs a token itself. Its siblings do, while
-# the repository is private, and every step of bring-up that told someone to fetch one
-# without a header sent them into a 404 that reads like a wrong URL.
-#
-# Two forms, keyed on whether this run was given a token, because the wrong one is worse than
-# no advice: a private repo not told to send one 404s, and a public one told to send an unset
-# or stale one gets an auth failure rather than the file. Printing the form that matches the
-# situation this script is actually in is the only version an operator can paste blind.
-#
-# `$DUCK_TOKEN` stays unexpanded so the printed line is safe to paste into a bug report.
-fetch_cmd() {
-    # $1 script name, e.g. migrate-network.sh
-    if [ -n "$TOKEN" ]; then
-        # shellcheck disable=SC2016  # $DUCK_TOKEN must stay literal — see above.
-        printf 'curl -fsSL -H "Authorization: Bearer $DUCK_TOKEN" %s/%s -o /tmp/%s' \
-            "$RAW" "$1" "$1"
-    else
-        printf 'curl -fsSL %s/%s -o /tmp/%s' "$RAW" "$1" "$1"
-    fi
-}
-
-# How to run the wifi migration *from where this board actually is*, as a string to print.
-#
-# Three states, and naming the wrong one wastes a round trip: once run it lives at a
-# persistent path, before that it is a file in /tmp, and on a board that has not fetched it
-# there is nothing to run at all — which is the state a fresh board is in, and the one the
-# advice used to ignore.
 migrate_advice() {
     if [ -x "$MIGRATE_SELF" ]; then
         printf 'sudo %s' "$MIGRATE_SELF"
-    elif [ -f "$MIGRATE" ]; then
-        printf 'sudo sh %s' "$MIGRATE"
     else
-        printf '%s\n    sudo sh %s' "$(fetch_cmd "$MIGRATE_NAME")" "$MIGRATE"
+        printf '%s' 'from the WonderDuck checkout, run sudo sh scripts/migrate-network.sh'
     fi
 }
 
@@ -222,7 +144,7 @@ check_environment() {
     done
 }
 
-# Enable the UART the Dynamixel bus lives on.
+# Enable the motor-bus UART.
 #
 # Two traps here, both of which fail *silently* — which is why this is scripted rather than
 # written up as a checklist:
@@ -348,14 +270,11 @@ install_onnxruntime() {
 # *risk*: it is the one step that can make a headless board unreachable, so it belongs behind
 # an explicit decision rather than inside bring-up you can re-run whenever.
 #
-# What this does check matters because `configd` drives NetworkManager over D-Bus: a board
-# still on netplan answers every `net.*` call with "no such device", which is a confusing
-# failure to meet later rather than named here.
 check_network() {
     migrate_cmd="$(migrate_advice)"
 
     if ! command -v nmcli >/dev/null 2>&1; then
-        warn "wifi is still netplan's, so configd cannot manage it. Migrate first:
+        warn "nmcli is missing. To manage Wi-Fi in Studio, run the network migration:
     ${migrate_cmd}
   Then reboot and re-run this. Everything else here is done regardless."
         return 0
@@ -379,7 +298,7 @@ check_network() {
 # Take the login console off the motor UART.
 #
 # UART2 is the RK3566 debug console, so Armbian runs `serial-getty@ttyS2` on it by default.
-# A getty does not merely hold the port open — it *reads* from it, consuming the Dynamixel
+# A getty does not merely hold the port open — it *reads* from it, consuming the servo
 # replies before `robotd` ever sees them. Every servo then looks absent, which is
 # indistinguishable from hardware that is unpowered or unwired.
 #
@@ -424,27 +343,6 @@ free_motor_port() {
     fi
 }
 
-# The one Bluetooth setting a gamepad needs from this script, on the boards that need it.
-#
-# **Only with `DUCK_WEIRD_BLE=1`** — `--weird-ble` on `provision-board.sh`. Without it this touches
-# nothing, because most boards want nothing touched.
-#
-# Some adapters require `Privacy = device` to form a bond, while others work with BlueZ's default
-# `Privacy = off`.
-#
-# Why it is a flag rather than the default. `device` is not free: under it a pad cannot form a *new*
-# bond while `btd` advertises, so `robotctl pad pair` has to stop `btd` for the pairing window on any
-# board that has it. Setting `device` everywhere would impose that on boards that never needed it.
-# `robotctl` needs to know too, since it is what pauses `btd`. It reads a marker this writes rather
-# than re-deriving the answer from `main.conf`: an explicit record of the decision someone made
-# cannot be confused with a `Privacy` value that arrived some other way.
-#
-# `--pause-btd-on-pair` enables the advertising workaround without changing privacy.
-# `--weird-ble` enables both the pause and `Privacy = device`, for adapters that require it.
-#
-# The change sets `needs_reboot` rather than restarting bluetooth. Restarting the daemon here leaves
-# the kernel holding hci0 while bluetoothd reports "No default controller available", which needs a
-# reboot to clear.
 # ── audio: the TLV320AIC3104 codec (speaker + microphone) ─────────────────────────────────
 #
 # The robot's voice and ear. Ported from the prototype installer's audio bring-up, and like
@@ -464,16 +362,12 @@ free_motor_port() {
 #   5. Mixer levels at boot: aic3104-init.service, running the vendored amixer script
 #      before robotd so the greet is audible.
 #
-# The voice bank itself is NOT provisioned here — the release's postinstall renders it with
-# the `sounds` binary the release carries, seeded from the SoC serial.
-
-# Fetch a repository file (deploy/audio/...) into $2. The token, when given, rides along —
-# same reasoning as fetch_cmd, done rather than printed.
+# Use the board files from this checkout when running the script from source.
 fetch_repo_file() {
-    if [ -n "$TOKEN" ]; then
-        curl -fsSL -H "Authorization: Bearer $TOKEN" "${RAW%/scripts}/$1" -o "$2"
+    if [ -f "${CHECKOUT}/$1" ]; then
+        cp "${CHECKOUT}/$1" "$2"
     else
-        curl -fsSL "${RAW%/scripts}/$1" -o "$2"
+        curl -fsSL "${RAW}/$1" -o "$2"
     fi
 }
 
@@ -699,7 +593,7 @@ SUBSYSTEM=="i2c-dev", ATTR{name}=="i2c-gpio-pihat", SYMLINK+="i2c-pihat"'
 # board runs `overlay_prefix=rk3568` — so the loader resolves the `overlays=` word to
 # `rk3568-radxa-zero3-rpi-camera-v2.dtbo`, finds nothing, and boots happily with no camera.
 # Same silent class of failure as the wrong prefix in `configure_overlay`. The prototype hit
-# this and mirrors the file (`microduck_runtime/install.sh`); so does this.
+# this and mirrors the file under the expected prefix.
 #
 # Copying rather than symlinking, matching the prototype: an Armbian package update replaces the
 # unprefixed file, and a stale mirror is at least a *working* camera rather than a dangling link.
@@ -738,36 +632,16 @@ configure_camera() {
 }
 
 configure_bluetooth() {
-    if [ -z "$WEIRD_BLE" ] && [ -z "$PAUSE_BTD" ]; then
-        # Reported rather than silent, because a board that needs either workaround and was
-        # provisioned without the flag presents as a pad that will not pair for no visible reason.
-        say "leaving bluetooth alone (no --weird-ble, no --pause-btd-on-pair)"
-        say "  a pad that pairs and then flaps wants neither; one that will not pair wants one"
-        # The marker is deliberately *not* removed here. Without a flag this function changes
-        # nothing, so a board that has `Privacy = device` still has it — and clearing the marker
-        # would leave `robotctl` no longer pausing `btd` on a board that still needs it, which is
-        # the silent version of the bug these flags exist for. Undoing it is a hand edit.
-        return 0
-    fi
-
+    [ "$WEIRD_BLE" = 1 ] || return 0
     if [ ! -f "$BT_CONF" ]; then
         warn "no ${BT_CONF}; skipping the gamepad Bluetooth settings"
-        return 0
-    fi
-
-    # The marker alone, for a board that pairs under `off` once `btd` is out of the way. Returns
-    # before touching `Privacy`, which is the whole point of the flag: on such a board `device` is
-    # what breaks it.
-    if [ -z "$WEIRD_BLE" ]; then
-        write_pause_marker
-        say "left Privacy alone (--pause-btd-on-pair without --weird-ble)"
         return 0
     fi
 
     if grep -Eq '^[[:space:]]*Privacy[[:space:]]*=[[:space:]]*device' "$BT_CONF"; then
         say "bluetooth Privacy already device"
     else
-        say "setting Privacy = device in ${BT_CONF} (--weird-ble)"
+        say "setting Privacy = device in ${BT_CONF} (DUCK_WEIRD_BLE=1)"
         if grep -Eq '^[[:space:]]*#?[[:space:]]*Privacy[[:space:]]*=' "$BT_CONF"; then
             sed -i -E 's|^[[:space:]]*#?[[:space:]]*Privacy[[:space:]]*=.*|Privacy = device|' "$BT_CONF"
         elif grep -q '^\[General\]' "$BT_CONF"; then
@@ -778,8 +652,6 @@ configure_bluetooth() {
         needs_reboot=1
     fi
 
-    # Written after the setting, so the marker never claims a board is configured that is not.
-    write_pause_marker
 }
 
 # A classic (BR/EDR) gamepad's reports go through the kernel, not through bluetoothd.
@@ -814,35 +686,6 @@ configure_classic_hid() {
     needs_reboot=1
 }
 
-# The marker `robotctl` reads to decide whether to pause `btd` for a pairing.
-#
-# Its own function because both flags write it and only one of them touches `Privacy` — which is the
-# distinction this whole section exists to make.
-write_pause_marker() {
-    if [ -f "$WEIRD_BLE_MARKER" ]; then
-        say "btd-pause marker already at ${WEIRD_BLE_MARKER}"
-        return 0
-    fi
-    mkdir -p "$(dirname "$WEIRD_BLE_MARKER")"
-    cat > "$WEIRD_BLE_MARKER" <<'MARKER'
-# This board needs btd paused while a gamepad bonds.
-#
-# On the aic8800 radio a pad cannot form a NEW bond while btd advertises, so `robotctl pad pair`
-# stops btd for the pairing window, power-cycles the adapter, and starts btd again afterwards. An
-# existing bond is unaffected: a bonded pad connects and drives with the whole stack up.
-#
-# This says nothing about Privacy. A board provisioned with --pause-btd-on-pair keeps BlueZ's
-# default (off); one provisioned with --weird-ble also has Privacy = device because it cannot bond
-# under off at all. Setting device on a board that did not need it makes a bond flap with
-# `PIN or Key Missing` instead, so the two are deliberately separate.
-#
-# A workaround for a radio that is not what ships. Delete this file and drop BtdPaused from
-# robotctl when the radio changes.
-MARKER
-    chmod 644 "$WEIRD_BLE_MARKER"
-    say "wrote ${WEIRD_BLE_MARKER} so robotctl pauses btd while a pad bonds"
-}
-
 # What the board looks like now. Printed whether or not anything was changed, because "is
 # this board ready" is a question worth being able to ask on its own.
 report() {
@@ -858,30 +701,6 @@ report() {
   is wrong. Check:  dmesg | grep -iE 'ttyS|serial'
   robotd will start, fail to open the bus, and report unhealthy — which is honest, but it
   will not drive anything."
-    fi
-
-    # Gamepad readiness. This board's part of it is two independent settings; who may read the pad is
-    # `padd.service`'s business now, and pairing one is `sudo robotctl pad pair`.
-    #
-    # Both are reported, because the pair of them is what says which of the three configurations a
-    # board is in — and the advice for a pad that will not bond depends on which one is missing.
-    if [ -f "$WEIRD_BLE_MARKER" ]; then
-        printf '  %-22s %s\n' "btd on pairing" "paused — the marker is set"
-    else
-        printf '  %-22s %s\n' "btd on pairing" \
-            "not paused — a pad that will not bond wants --pause-btd-on-pair"
-    fi
-
-    if [ -f "$BT_CONF" ] && grep -Eq '^[[:space:]]*Privacy[[:space:]]*=[[:space:]]*device' "$BT_CONF"; then
-        # Worth naming the consequence every time: `device` is what makes a bond flap on a board
-        # that only needed the pause, and that failure looks like success at first.
-        printf '  %-22s %s\n' "bluetooth privacy" \
-            "device — drop --weird-ble if a bond flaps with PIN or Key Missing"
-    else
-        # Covers both `off` and absent, which behave the same. Named as a possible cause rather than
-        # a fault: with btd paused, most boards bond a pad exactly like this.
-        printf '  %-22s %s\n' "bluetooth privacy" \
-            "off — if a pad will not bond even with btd paused, try --weird-ble"
     fi
 
     # The device node is what gilrs opens, so this is the only claim that matters.
@@ -959,13 +778,7 @@ report() {
         printf '  %-22s %s\n' "ONNX Runtime" "ABSENT — robotd cannot load a policy"
     fi
 
-    # Failed units, named.
-    #
-    # Here rather than in board-test.sh because that runs in a container with no systemd, so
-    # this is the only place it can be asked. It exists because a unit failing at boot is
-    # invisible until someone thinks to look: `systemd-networkd-wait-online` failed on every
-    # boot of this board for a week, costing 20s each time and delaying updaterd behind
-    # network-online.target, and nothing reported it.
+    # Include systemd failures in the bring-up report.
     if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
         failed="$(systemctl list-units --state=failed --no-legend --plain 2>/dev/null \
             | awk '{print $1}' | tr '\n' ' ')"
@@ -1015,11 +828,7 @@ report() {
         if [ "$persisted" = 1 ]; then
             echo "  sudo ${SELF}"
         else
-            # Piped in, so there was no file to persist. Print the fetch rather than a comment
-            # saying one is needed — /tmp is cleared by the reboot this is asking for, and the
-            # operator has no shell history to recover the command from either.
-            printf '  %s\n' "$(fetch_cmd setup-board.sh)"
-            echo "  sudo sh /tmp/setup-board.sh"
+            echo "  From the WonderDuck checkout: sudo sh scripts/setup-board.sh"
         fi
         cat <<'EOF'
 
@@ -1029,29 +838,7 @@ EOF
         return 0
     fi
 
-    say "board ready — install the daemon next"
-    echo
-    printf '  %s\n' "$(fetch_cmd install.sh)"
-    if [ -n "$TOKEN" ]; then
-        # Literal, not expanded: this line gets pasted around, and the value must not.
-        # shellcheck disable=SC2016
-        printf '  %s\n' 'sudo DUCK_TOKEN="$DUCK_TOKEN" sh /tmp/install.sh'
-        cat <<'EOF'
-
-  Both halves need the token while the repository is private: raw.githubusercontent.com 404s
-  without the header, and sudo does not pass the variable through on its own. Once the
-  repository is public, drop the header and the prefix.
-EOF
-    else
-        echo "  sudo sh /tmp/install.sh"
-        cat <<'EOF'
-
-  If that 404s rather than downloading, the repository is private and needs a token — a 404
-  is what GitHub returns for a private path, so it looks like a wrong URL. Export DUCK_TOKEN
-  and re-run this script: it reprints these two lines with the header and the sudo prefix.
-  install.sh needs the token for the release assets as well, not only for the fetch.
-EOF
-    fi
+    say "board setup finished; see the checks above and the WonderDuck README for software deployment."
 }
 
 main() {

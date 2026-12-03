@@ -1,6 +1,6 @@
 //! The `imu_to_dxl` v2 board (LSM6DSV16X), decoded.
 //!
-//! One IMU, one code path. The board rides the Dynamixel bus and its 12-byte block is
+//! One IMU, one code path. The board rides the serial bus and its 12-byte block is
 //! fetched in the same `sync_read` as the servos, so there is no separate sensor to poll
 //! and no fusion to run on the host — the chip's SFLP block ships a game-rotation
 //! quaternion and estimates its own gyro bias.

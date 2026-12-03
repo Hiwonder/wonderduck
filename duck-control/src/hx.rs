@@ -1,7 +1,6 @@
 //! HX bus backend.
 //!
-//! HX-30HM uses the same compact `0xFF 0xFF` frame shape as the bench driver, but its
-//! production control path is deliberately kept separate from the Dynamixel implementation.
+//! HX-30HM uses compact frames starting with 0xFF 0xFF.
 //! Each control tick reads all model joints with one broadcast `SYNC_READ`;
 //! the IMU either joins it as ID200 or supplies an independent I2C sample.
 //! targets use one broadcast `SYNC_WRITE`.
@@ -95,8 +94,7 @@ enum ServoRelease {
 /// whole robot into slow motion whatever the policy asks for: measured on ours, 14 joints
 /// read 1000 while the mouth read 5, and a 200-count step that settles in 40 ms elsewhere
 /// took the full window and stopped 100 counts short. Nothing in this runtime writes these
-/// registers, so a board that powers up that way stays that way until somebody reads them —
-/// which is the same reason the Dynamixel backend asserts its EEPROM registers.
+/// registers during motion, so startup checks them.
 ///
 /// Zero means "no limit" in all three; the policy owns the timing.
 const MOTION_REGISTERS: &[(u8, u8, u16)] = &[
@@ -231,9 +229,7 @@ pub struct HxIo {
     /// The last all-joint torque state confirmed from the servos.
     ///
     /// HX servos resume holding when they receive goal-position traffic after torque has been
-    /// disabled. Keep the bus silent after a verified relax so that its physical result matches
-    /// the torque-off request rather than relying on the Dynamixel-specific behavior of ignoring
-    /// goals while torque is disabled.
+    /// disabled. Keep the bus silent after a verified relax.
     torque_enabled: Option<bool>,
     limp_mouth_goal: Option<u16>,
     accessory_motion: AccessoryMotion,
@@ -334,24 +330,6 @@ impl HxIo {
     pub fn check_control_stream(&mut self) -> Result<()> {
         self.begin_control_observation();
         self.read_control_blocks(PRESENT_POSITION, PRESENT_POSITION_LEN).map(|_| ())
-    }
-
-    /// Verify servo motion shaping without querying the IMU.
-    pub fn check_servo_motion_registers(&mut self) -> Result<usize> {
-        let mut fixed = 0;
-        let mut failed = Vec::new();
-        for id in HX_BUS_JOINT_IDS {
-            let result = self.read_register_block(id, ACCELERATION, 7)
-                .and_then(|block| self.check_servo_motion_registers_of(id, &block));
-            match result {
-                Ok(count) => fixed += count,
-                Err(error) => {
-                    failed.push(startup_config::servo_failure(id, &error));
-                    if self.status_unconfirmed { break; }
-                }
-            }
-        }
-        startup_config::startup_check_result(fixed, failed)
     }
 
     fn check_servo_motion_registers_of(&mut self, id: u8, block: &[u8]) -> Result<usize> {
@@ -550,28 +528,6 @@ impl HxIo {
         })
     }
 
-    /// Encode the configured home pose for an explicit diagnostic ID list.
-    ///
-    /// The caller may omit joints, such as the mouth, or order IDs for a physical bus. Each ID
-    /// is looked up in `JOINT_IDS` before using the matching home angle and direction. Unknown
-    /// IDs have no defined home pose and are rejected before any serial I/O is attempted.
-    pub fn diagnostic_home_positions(ids: &[u8]) -> Result<Vec<u16>> {
-        let home = home_target();
-        ids.iter()
-            .map(|id| {
-                let index = JOINT_IDS
-                    .iter()
-                    .position(|configured| configured == id)
-                    .ok_or_else(|| {
-                        IoError::Bus(format!(
-                            "HX diagnostic home has no configured joint for ID {id}"
-                        ))
-                    })?;
-                encode_position(index, home[index])
-            })
-            .collect()
-    }
-
     /// Write raw position registers for a diagnostic probe.
     ///
     /// This deliberately does not enable torque, change gains, or wait for acknowledgements:
@@ -630,17 +586,8 @@ impl HxIo {
         Ok(())
     }
 
-    /// Set torque on an explicit diagnostic servo list and verify each servo's register.
-    ///
-    /// HX uses addressed `WRITE` for torque changes. A broadcast `SYNC_WRITE` never returns a
-    /// status frame, so a serial write alone cannot establish that a servo actually released.
-    /// ID 200 is an IMU and is never part of a torque list.
-    pub fn diagnostic_set_torque(&mut self, ids: &[u8], on: bool) -> Result<()> {
-        self.set_torque_ids(ids, on)
-    }
-
     pub fn set_gain(&mut self, kp: u16) -> Result<()> {
-        // The shared safety layer passes the Dynamixel kP value here. HX has a different
+        // The shared policy uses a legacy kP scale. HX has a different
         // PID register contract, so treating that number as an HX P byte would silently
         // retune every actuator. Walking uses the motor's configured PID instead.
         tracing::debug!(kp, "HX backend ignores incompatible runtime position gain");
@@ -1050,7 +997,7 @@ impl HxIo {
         error
     }
 
-    /// Match the official Dynamixel transport: discard only unexpected input, then enqueue
+    /// Discard unexpected input, then enqueue
     /// the packet without a transmit drain. The physical half-duplex interface switches
     /// direction below this process; `write_all` must not be followed by `tcdrain`, whose
     /// current RK3568 UART driver turns a sub-millisecond wire transmission into ~12 ms.

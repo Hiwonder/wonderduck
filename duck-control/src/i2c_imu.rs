@@ -326,10 +326,6 @@ impl I2cImu {
         }
     }
 
-    pub fn read_latest(&self) -> Result<ImuData> {
-        self.sample().map(|sample| sample.imu)
-    }
-
     pub fn sample(&self) -> Result<Sample> {
         self.state
             .lock()

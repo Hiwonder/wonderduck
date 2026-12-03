@@ -12,9 +12,6 @@
 //! already running rather than a pass of its own. [`Turn`] says why that matters: the pipeline
 //! tried rotating in GStreamer once and it cost the board 22 fps.
 
-/// The grey ultralytics pads a letterbox with, and therefore what calibration and training saw.
-pub const PAD: u8 = 114;
-
 /// How a frame was fitted into the model input, so detections can be mapped back out of it.
 #[derive(Debug, Clone, Copy)]
 pub struct Letterbox {
@@ -23,17 +20,7 @@ pub struct Letterbox {
     pub pad_y: f32,
 }
 
-/// Fitted dimensions and coordinate transform for a square model input.
-pub fn letterbox_layout(
-    width: usize,
-    height: usize,
-    size: usize,
-    turn: Turn,
-) -> (Letterbox, usize, usize) {
-    letterbox_rect_layout(width, height, (size, size), turn)
-}
-
-/// Fitted dimensions and coordinate transform for an input given as (width, height).
+/// Coordinate transform from the upright frame into the model input.
 pub fn letterbox_rect_layout(
     width: usize,
     height: usize,
@@ -114,42 +101,7 @@ impl Turn {
     }
 }
 
-/// `UYVY` straight into a letterboxed RGB square — one pass, and only the pixels that survive.
-///
-/// **This replaced converting the frame and then shrinking it, which cost 345 ms of the 407 ms a
-/// look took on the robot.** The tee carries 720×1280 4:2:2 because that is what the encoder wants;
-/// the model wants 320×320 RGB. Converting all 921 600 pixels to throw 89% of them away is nine
-/// times the arithmetic for the same answer, so this samples the source at the target grid instead —
-/// 102 400 pixels, integer maths, no intermediate buffer.
-///
-/// Nearest-neighbour, and chroma from the pair without interpolation: the input is a blurred
-/// photograph of a room being downscaled by four, and nothing in a bounding box survives at that
-/// precision.
-pub fn letterbox_from_uyvy(
-    uyvy: &[u8],
-    width: usize,
-    height: usize,
-    size: usize,
-    turn: Turn,
-    out: &mut Vec<u8>,
-) -> Letterbox {
-    letterbox_from_uyvy_with_pad(uyvy, width, height, size, turn, PAD, out)
-}
-
-/// Convert and letterbox with an explicit padding value.
-pub fn letterbox_from_uyvy_with_pad(
-    uyvy: &[u8],
-    width: usize,
-    height: usize,
-    size: usize,
-    turn: Turn,
-    pad: u8,
-    out: &mut Vec<u8>,
-) -> Letterbox {
-    letterbox_rect_from_uyvy_with_pad(uyvy, width, height, (size, size), turn, pad, out)
-}
-
-/// Convert and letterbox into an RGB input given as (width, height).
+/// Rotate, resize and pad directly from UYVY into the model's RGB input.
 pub fn letterbox_rect_from_uyvy_with_pad(
     uyvy: &[u8],
     width: usize,
@@ -206,7 +158,7 @@ pub fn letterbox_rect_from_uyvy_with_pad(
 
 /// The frame as an upright RGB picture, scaled to fit a box, with no padding.
 ///
-/// [`letterbox_from_uyvy`] above is for the model: a square, padded, at whatever size the network
+/// [`letterbox_rect_from_uyvy_with_pad`] produces a padded image at the size the network
 /// wants. This is for a *person or a program looking at the picture* — a JPEG on its way to a
 /// Space that runs a model of its own — so it keeps the aspect ratio and pads nothing.
 ///
@@ -246,7 +198,7 @@ pub fn rgb_from_uyvy(
             let row = source_y * stride;
             if row + stride > uyvy.len() {
                 // A frame that arrives mid-teardown is short. What is missing stays black rather
-                // than taking the daemon down over a picture — the same call `letterbox_from_uyvy`
+                // than taking the daemon down over a picture — the same call the letterbox sampler
                 // makes.
                 continue;
             }

@@ -6,16 +6,10 @@
 # Exposure is *not* part of what this delivers — the engine's AE converges once at stream start
 # and then stops, so `mediad`'s `exposure` module owns the sensor. See the note below.
 #
-#   sudo sh /tmp/setup-rkaiq.sh
+#   sudo sh scripts/setup-rkaiq.sh
 #   sudo /usr/local/sbin/robot-setup-rkaiq          # later, to re-check
 #
-# Full paths, because this advice gets copy-pasted and /tmp does not survive a reboot. The
-# first run leaves a copy at the second path.
-#
-# **`hooks/preinstall` runs this too**, from `scripts/setup-rkaiq.sh` in the release, so a board
-# provisioned before this existed gets the engine from an ordinary update rather than from
-# somebody remembering a command. Same contract as `setup-gstreamer.sh`: never prompt, never be
-# fatal, and say what happened.
+# Run from a WonderDuck checkout so the bundled shim source is available.
 #
 #   --sensor NAME   tuning to install for (default imx219). Radxa's IQ package only ships
 #                   imx219 and ov5647; anything else needs its own
@@ -243,7 +237,7 @@ fi
 
 if [ ! -f "$SHIM_SRC" ]; then
     die "no ${SHIM_SRC} beside this script.
-  The release carries scripts/rkaiq-modinfo-shim.c next to scripts/setup-rkaiq.sh; a copy of
+  The checkout contains scripts/rkaiq-modinfo-shim.c next to scripts/setup-rkaiq.sh; a copy of
   the script alone cannot build the shim, and the engine segfaults without it."
 fi
 
@@ -253,11 +247,7 @@ if ! command -v gcc >/dev/null 2>&1; then
         || die "could not install gcc, so the shim cannot be built"
 fi
 
-# Only when there is something to build. `hooks/preinstall` runs this script on every update, so
-# an unconditional `gcc` is a compile on every release for ever on a board that already has the
-# shim. The built source is kept
-# beside the object, the way `setup-npu.sh` keeps its `.dts`, and a release that changes the C
-# file rebuilds because the copy no longer matches.
+# Save the source beside the compiled shim and rebuild when the source changes.
 #
 # Keyed on the source alone, and not on `uname -r`, because the shim does not depend on the
 # kernel it was built against: it brute-forces the kernel's struct size at *runtime*, once, on
@@ -328,12 +318,8 @@ cat > "${DROP_IN_DIR}/robot.conf" <<DROPIN
 # LD_PRELOAD is what keeps the engine from segfaulting on this kernel, and the pin is what keeps it
 # from programming the ISP with the sensor's boot resolution.
 #
-# **The third is an ordering invariant, and it was learned the hard way.** The engine attaches to the
-# ISP and then waits for a *stream start* event — and it misses one that already happened. Restart it
-# while \`mediad\` is streaming (which every \`robotctl update apply\` did, because the pre-install hook
-# runs this script) and it sits on "wait stream start event..." for ever: no stats loop, no auto
-# exposure, no white balance, and a green picture that a reboot fixes only because the reboot happens
-# to order the two correctly. So whenever the engine starts, the camera stream is bounced behind it.
+# Restarting the engine during capture loses the stream-start event. Restart the running
+# camera service after the engine so it can attach to the ISP before the next stream starts.
 #
 # \`try-restart\`, so a board with no \`mediad\` running is left alone, and \`--no-block\`, because a unit
 # waiting on another unit's job inside its own start transaction is how you deadlock systemd.

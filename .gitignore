@@ -1,5 +1,4 @@
-# Any level, not just the root: running cargo inside a member directory creates a
-# nested one (updater/target), and `/target` would not match it.
+# Cargo build outputs
 target/
 .runtime-install.lock
 .runtime-release.json
@@ -11,13 +10,7 @@ target/
 .software-update-recovery/
 .software-update-*/
 
-# ── never commit signing material ────────────────────────────────────────────
-#
-# `cargo xtask keygen` refuses to write keys inside the repo, so these patterns are
-# belt-and-braces for keys arriving some other way — copied in by hand, dropped by a
-# script, left behind by a test. A committed signing key cannot be un-leaked by
-# deleting the file: it stays in history, and every robot that trusts it must be
-# considered compromised.
+# Private keys and local secrets
 *.key
 *.pem
 secret*
@@ -27,7 +20,7 @@ secret*
 /dist
 /staged
 
-# Playground and scratch state (see updater/examples/playground.rs).
+# Local verification output
 /verify
 
 # Local simulation and training checkouts are separate repositories.
@@ -35,26 +28,15 @@ secret*
 /mjlab/
 /bam/
 
-# Python bytecode from the demo Space, which is source rather than a build here.
+# Python tooling and local environments
 __pycache__/
+.venv/
 
 # Local agent instructions are provided by the workspace, not source code.
 /AGENTS.md
 
 # Local integration documentation.
 /docs/
-
-# A venv beside a Space's source, for running one locally. `uv venv` writes its own `.gitignore`
-# holding `*` so it self-ignores; this is for the person who reaches for `python -m venv`, which
-# does not, and it is the same accident `__pycache__` above was added for.
-.venv/
-
-# Downloaded training policies and their generated export/diagnostic records.
-/policies/*.onnx
-/policies/*.export.json
-/policies/*.download.json
-/policies/*.receipt.json
-/policies/*.csv
 
 # Runtime data and private settings in the installed source root.
 /media-runtime-candidate/

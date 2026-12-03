@@ -18,7 +18,6 @@
 //! than hanging the caller.
 
 mod camera_process;
-mod chorale;
 mod control;
 mod emergency_relax;
 mod coordinated_mouth;
@@ -28,10 +27,15 @@ mod device_version;
 mod gamepad_process;
 mod head_tracking;
 mod human_control;
+#[cfg(test)]
+mod motor_reboot_tests;
 mod motion_cpu;
 mod motion_tracking;
 mod maze;
 mod managed_models;
+mod managed_swap;
+
+use managed_swap::ManagedSwap;
 
 
 
@@ -68,7 +72,6 @@ mod status_bus;
 mod status_stop;
 mod target_follow_stability;
 mod telemetry;
-mod theremin;
 
 
 use std::path::{Path, PathBuf};
@@ -114,12 +117,6 @@ const MAX_LINE: usize = 64 * 1024;
 /// Per-tick logging would be ~4.3M lines a day at 50 Hz. That is not merely noise: under a
 /// journal size cap it is what *evicts* the logs support needs.
 const LOOP_SUMMARY_INTERVAL: Duration = Duration::from_secs(300);
-
-/// How fast the beak follows the vowel being sung, as a time constant.
-///
-/// A vowel is a step — `ah` opens the mouth to 0.90 and `mm` to 0.02 — and a servo asked to jump
-/// between them on a 20 ms tick twitches rather than sings. This is roughly how fast a jaw moves.
-const CHORALE_MOUTH_TAU_S: f64 = 0.09;
 
 /// How far a subscriber may fall behind before it starts losing frames.
 ///
@@ -169,7 +166,7 @@ const EXIT_HEAD_31_MS: u64 = 500;
 /// How many consecutive failed bus reads the policy may drive through on the last good
 /// sample before it stops.
 ///
-/// **One dropped Dynamixel transaction is ordinary** — `robotd` says so itself when it logs
+/// **One dropped bus transaction is ordinary** — `robotd` says so itself when it logs
 /// one — and it must therefore be *invisible*. It was not: a failed read used to stop the
 /// policy for that tick, which commanded the hold pose and reset the controller, so every
 /// ordinary dropped read produced a visible twitch. Measured on a bench robot at ~8 drops a
@@ -513,9 +510,9 @@ impl Args {
         Ok(())
     }
 
-    fn validate_policy_gravity(&self, protocol: BusProtocol, source: ImuSource, frozen: bool) -> Result<(), String> {
+    fn validate_policy_gravity(&self, source: ImuSource, frozen: bool) -> Result<(), String> {
         if !self.policy_overrides.policy_gravity_from_reference { return Ok(()); }
-        if self.record.is_none() || protocol != BusProtocol::Hx || self.fake || self.sim.is_some() {
+        if self.record.is_none() || self.fake || self.sim.is_some() {
             return Err("--policy-gravity-from-reference requires --record and physical bus.protocol = hx".into());
         }
         let reference = self.reference_imu_source.ok_or_else(||
@@ -534,10 +531,7 @@ impl Args {
         Ok(())
     }
 
-    fn selected_imu_source(&self, protocol: BusProtocol) -> Result<ImuSource, String> {
-        if (self.imu_source.is_some() || self.imu_last || self.reference_imu_source.is_some()) && protocol != BusProtocol::Hx {
-            return Err("--imu-source requires bus.protocol = hx".into());
-        }
+    fn selected_imu_source(&self) -> Result<ImuSource, String> {
         let source = self.imu_source.unwrap_or_default();
         if let Some(reference) = self.reference_imu_source {
             if reference == ImuSource::Id200Host || reference == source
@@ -723,9 +717,6 @@ fn resolve_enable_policies(
         }
         match item {
             EnableSlot::Headstand => {
-                if policy.mode != Mode::Walk {
-                    return Err("headstand requires walk mode".into());
-                }
                 let configured = policy
                     .skills
                     .iter()
@@ -812,37 +803,10 @@ fn apply_policy_selection(
     Ok(())
 }
 
-/// What the control loop publishes about itself.
-///
-/// Atomics rather than a mutex on purpose: the IPC side must never be able to block on the
-/// control loop. A robot whose loop is wedged still has to be able to say "I am not
-/// healthy" — if answering required the loop's lock, the one situation where `updaterd`
-/// needs an answer is the situation it would hang in.
-/// [`Mode`] as the byte [`RobotState::mode`] holds, and back.
-///
-/// Two tiny functions rather than a numeric cast, so the mapping is written down once: a mode
-/// added later gets a code here and nowhere else, and an unknown byte reads as walking rather
-/// than panicking on the IPC thread.
-fn mode_code(mode: Mode) -> u8 {
-    match mode {
-        Mode::Walk => 0,
-        Mode::Roller => 1,
-    }
-}
-
-fn mode_of(code: u8) -> Mode {
-    match code {
-        1 => Mode::Roller,
-        _ => Mode::Walk,
-    }
-}
-
 /// The policy file names for one mode, as a set.
 ///
 /// `None` in a skill slot doubles as "this robot cannot do that", which is what lets `dispatch`
-/// refuse a `robot.do` for a skill this mode has no network for instead of queueing a request the
-/// loop will drop — and roller mode is exactly that case: no standing network, a crouch where the
-/// ground pick was.
+/// refuse a skill request when its network is absent.
 #[derive(Debug, Clone, Default)]
 struct PolicyNames {
     walk: Option<String>,
@@ -957,7 +921,7 @@ fn publish_managed_models(state: &RobotState, intents: &Intents, controller: &Op
     let models = controller.as_ref().map_or_else(Vec::new, |controller| controller.managed_models(cfg));
     // These mixed-velstand exports use the verified command ranges in the
     // training recipe. Their ONNX files have no range metadata.
-    let verified_walk = cfg.mode == Mode::Walk && models.iter()
+    let verified_walk = models.iter()
         .find(|model| model.id == "velstand" && !model.path.is_empty())
         .is_some_and(|model| matches!(model.sha256.as_str(),
             "b64374f06e85c2f5ac142e7e0ffba7d230af85d3f8b27f430260c72c2618950c"
@@ -1051,8 +1015,8 @@ struct RobotState {
     consecutive_errors: AtomicU32,
     /// Control-loop bus reads that exhausted the receive timeout, cumulative.
     bus_read_timeouts: AtomicU64,
-    /// The HX transport reports receive timeouts as a distinct error type.
-    has_hx_bus: bool,
+    /// None when fake or simulator I/O replaces the configured motor bus.
+    physical_bus: Option<BusProtocol>,
     wing_flap_enabled: AtomicBool,
     /// Failed attempts to bring the bus up — opening it, verifying its registers, or
     /// reading the startup pose. Non-zero means the loop is still waiting for a robot to
@@ -1122,13 +1086,6 @@ struct RobotState {
     device_configuration_generation: AtomicU64,
     subscriptions: Arc<telemetry::Subscriptions>,
     device_subscriptions: Arc<telemetry::Subscriptions>,
-    /// What `btd` should be advertising, published when it changes.
-    ///
-    /// A broadcast channel like the state stream, and for the same reason: `btd` subscribes, and a
-    /// `robotd` with nobody subscribed must not be blocked by that. Small buffer — a subscriber
-    /// that has fallen behind on beacons wants the newest one, not a backlog of beats that have
-    /// already passed.
-    chorale_tx: tokio::sync::broadcast::Sender<proto::ChoraleAdvertise>,
     /// Why the policy is not loaded, if it is not. Set once at startup; the loop keeps
     /// running and holds the pose, so a broken bundle is a rollback rather than a crash.
     policy_error: ArcSwapOption<String>,
@@ -1151,10 +1108,7 @@ struct RobotState {
     /// what was asked for, and the pair is what distinguishes "no policy wanted" from "the
     /// policy this release ships would not load".
     ///
-    /// **One swap for the whole set rather than seven fields**, because a mode switch replaces
-    /// all of them at once: a reader that caught `walk` from roller beside `stand` from walking
-    /// would be told about a robot that does not exist. Swapped by the control loop, which is
-    /// the only thing that loads a policy.
+    /// The loop publishes the complete policy set atomically after loading it.
     policies: ArcSwap<PolicyNames>,
     /// The per-slot report `robot.policies` serves — paths, origins, and any slot whose override
     /// could not be loaded.
@@ -1185,27 +1139,6 @@ struct RobotState {
     audio_enabled: bool,
     /// Print one-second timing summaries for the complete servo/IMU read and control tick.
     measure_servo_read_time: AtomicBool,
-    /// Whether a theremin can be picked up: the params allow one, and the depth stream is
-    /// actually delivering frames. Published by the loop rather than read once at startup,
-    /// because unlike a voice bank the sensor comes and goes — `tofd` restarts, the ToF
-    /// drops off the I²C bus — and an accepted theremin on a duck with no depth is a
-    /// feature that silently does nothing.
-    theremin_ready: AtomicBool,
-    /// Whether `[theremin] enabled` allows an instrument at all, and there is a voice to play
-    /// it in. Read once at startup, like the policies — and kept separate from
-    /// [`State::theremin_ready`] so that the refusal can name the switch. Off is the default,
-    /// so "the feature is not turned on" is the answer most of these refusals want, and
-    /// sending that person to look at `tofd` wastes their evening.
-    theremin_allowed: bool,
-    /// Whether this robot's config allows it to sing with others. Read once at startup, like the
-    /// policies: `[chorale] accept`, false by default.
-    chorale_accepted: bool,
-    /// `walk` or `roller`, as `robot.mode` reports it.
-    ///
-    /// Not constant any more: `robot.setMode` switches it while the robot runs, so this is stored
-    /// rather than read from the params it started as. An `AtomicU8` over [`Mode`] because it is
-    /// read on the IPC side and written by the control loop, and there is nothing to allocate.
-    mode: AtomicU8,
     /// Published by the loop so the IPC side can answer without consulting it.
     fallen: AtomicBool,
     /// The policy is driving and has been asked for a non-zero velocity.
@@ -1257,6 +1190,7 @@ impl RobotState {
         params: &Params,
         config_path: &std::path::Path,
         intents: Arc<Intents>,
+        physical_bus: Option<BusProtocol>,
     ) -> Self {
         Self {
             status_journal: PathBuf::new(),
@@ -1269,7 +1203,7 @@ impl RobotState {
             achieved_hz: AtomicU64::new(0),
             consecutive_errors: AtomicU32::new(0),
             bus_read_timeouts: AtomicU64::new(0),
-            has_hx_bus: params.bus.protocol == BusProtocol::Hx,
+            physical_bus,
             wing_flap_enabled: AtomicBool::new(false),
             startup_bus_failures: AtomicU32::new(0),
             startup_servo_configuration_failures: ArcSwapOption::empty(),
@@ -1315,7 +1249,6 @@ impl RobotState {
             device_configuration_generation: AtomicU64::new(0),
             subscriptions: Arc::new(telemetry::Subscriptions::default()),
             device_subscriptions: Arc::new(telemetry::Subscriptions::default()),
-            chorale_tx: tokio::sync::broadcast::Sender::new(8),
             policy_error: ArcSwapOption::empty(),
             policy_change_error: ArcSwapOption::empty(),
             policies: ArcSwap::from_pointee(PolicyNames::of(&params.policy.resolved())),
@@ -1330,10 +1263,6 @@ impl RobotState {
             has_voice: params.audio.enabled && has_any_wav(&params.audio.bank),
             audio_enabled: params.audio.enabled,
             measure_servo_read_time: AtomicBool::new(false),
-            theremin_ready: AtomicBool::new(false),
-            theremin_allowed: params.theremin.enabled && params.audio.enabled,
-            chorale_accepted: params.chorale.accept,
-            mode: AtomicU8::new(mode_code(params.policy.mode)),
             fallen: AtomicBool::new(false),
             moving: AtomicBool::new(false),
             homed: AtomicBool::new(false),
@@ -1360,17 +1289,13 @@ impl RobotState {
             |healthy: bool, degraded: bool, reason: Option<String>| proto::HealthResult {
                 healthy,
                 wing_flap_enabled: self.wing_flap_enabled.load(Ordering::Acquire),
-                action_position_limits: if self.has_hx_bus {
-                    duck_control::model::JOINT_IDS.iter().copied().enumerate()
+                action_position_limits: duck_control::model::JOINT_IDS.iter().copied().enumerate()
                         .filter_map(|(joint, id)| duck_control::hx::joint_position_bounds(joint).ok()
                             .map(|bounds| (id, bounds)))
                         .chain(duck_control::model::ACCESSORY_SERVO_IDS.into_iter().zip(
                             duck_control::model::ACCESSORY_SERVO_LIMITS.map(|(min, max)| [min, max]),
                         ))
-                        .collect()
-                } else {
-                    Default::default()
-                },
+                        .collect(),
                 imu_firmware_version: self.imu_firmware_version.load_full().map(|version| (*version).clone()),
                 degraded,
                 reason,
@@ -1386,8 +1311,7 @@ impl RobotState {
                 control_loop: Some(self.loop_health()),
                 bus: proto::BusHealth {
                     consecutive_errors: self.consecutive_errors.load(Ordering::Relaxed),
-                    read_timeouts: self.has_hx_bus
-                        .then(|| self.bus_read_timeouts.load(Ordering::Relaxed)),
+                    read_timeouts: Some(self.bus_read_timeouts.load(Ordering::Relaxed)),
                     startup_failures: self.startup_bus_failures.load(Ordering::Relaxed),
                 },
                 imu: Some(proto::ImuHealth {
@@ -1617,7 +1541,8 @@ async fn run_robotd() -> ExitCode {
     if let Some(port) = args.port.clone() {
         params.bus.port = port;
     }
-    let physical_status_bus = !args.fake && args.sim.is_none() && params.bus.protocol == BusProtocol::Hx;
+    let physical_bus = (!args.fake && args.sim.is_none()).then_some(params.bus.protocol);
+    let physical_status_bus = physical_bus == Some(BusProtocol::Hx);
     let status_journal = status_bus::journal_path(&args.socket, physical_status_bus);
     // Do not clear an interrupted session until recovery has also verified that
     // the servos are released. The control thread retries this with IPC available.
@@ -1633,9 +1558,6 @@ async fn run_robotd() -> ExitCode {
     if !tof_enabled {
         tracing::info!("UNO Q ToF polling is disabled");
     }
-    if args.motion_only || !tof_enabled {
-        params.theremin.enabled = false;
-    }
     if let Err(error) = args.policy_overrides.apply(&mut params.policy) {
         tracing::error!(%error, "invalid policy startup overrides");
         return ExitCode::FAILURE;
@@ -1647,14 +1569,14 @@ async fn run_robotd() -> ExitCode {
             return ExitCode::FAILURE;
         }
     }
-    let imu_source = match args.selected_imu_source(params.bus.protocol) {
+    let imu_source = match args.selected_imu_source() {
         Ok(source) => source,
         Err(error) => {
             tracing::error!(%error, "invalid IMU source");
             return ExitCode::FAILURE;
         }
     };
-    if let Err(error) = args.validate_policy_gravity(params.bus.protocol, imu_source,
+    if let Err(error) = args.validate_policy_gravity(imu_source,
         std::env::var_os("ROBOT_FREEZE_POLICY_IMU").is_some_and(|value| value == "1")) {
         tracing::error!(%error, "invalid policy gravity source");
         return ExitCode::FAILURE;
@@ -1668,7 +1590,7 @@ async fn run_robotd() -> ExitCode {
             calibration = "raw_no_bias_or_scale_or_pose_correction", extra_median = false,
             "host IMU gravity pipeline selected; saved calibration is not applied");
     }
-    if !args.fake && args.sim.is_none() && params.bus.protocol == BusProtocol::Hx {
+    if !args.fake && args.sim.is_none() {
         tracing::info!(source = imu_source.as_str(), imu_last = args.imu_last,
             same_snapshot_timing = imu_source.timed(), "IMU source selected");
     }
@@ -1676,7 +1598,7 @@ async fn run_robotd() -> ExitCode {
         tracing::error!(%error, "invalid servo diagnostic IDs");
         return ExitCode::FAILURE;
     }
-    if !args.servo_diagnostics_ids.is_empty() && !args.fake && (args.sim.is_some() || params.bus.protocol != BusProtocol::Hx) {
+    if !args.servo_diagnostics_ids.is_empty() && !args.fake && args.sim.is_some() {
         tracing::error!("servo diagnostics require the HX backend");
         return ExitCode::FAILURE;
     }
@@ -1720,7 +1642,7 @@ async fn run_robotd() -> ExitCode {
 
     // QMI firmware owns one frozen bias for both fusion and policy angular rate.
     // Historical gyro files remain only as provenance for paired tilt alignment.
-    let pose_calibration = if !args.fake && args.sim.is_none() && params.bus.protocol == BusProtocol::Hx {
+    let pose_calibration = if !args.fake && args.sim.is_none() {
         match imu_calibration::PoseCalibration::load(
             Path::new(imu_calibration::PAIR_PATH), Path::new(imu_calibration::ACTIVE_PATH),
             &params.bus.port, imu_source, args.use_imu_calibration,
@@ -1815,7 +1737,7 @@ async fn run_robotd() -> ExitCode {
     ));
 
     let requires_voltage_recovery = physical_status_bus && low_voltage_lock.requires_rearm();
-    let mut state = RobotState::new(&params, &params_path, Arc::clone(&intents));
+    let mut state = RobotState::new(&params, &params_path, Arc::clone(&intents), physical_bus);
     #[cfg(target_os = "linux")]
     if physical_status_bus {
         state.wing_flap_enabled.store(
@@ -1855,8 +1777,7 @@ async fn run_robotd() -> ExitCode {
             record::Metadata::from_params(
                 &params_path,
                 &params,
-                matches!(params.bus.protocol, BusProtocol::Hx)
-                    && std::env::var_os("ROBOT_FREEZE_POLICY_IMU")
+                std::env::var_os("ROBOT_FREEZE_POLICY_IMU")
                         .is_some_and(|value| value == "1"),
             )
             .with_imu_source(imu_source)
@@ -1959,7 +1880,7 @@ async fn run_robotd() -> ExitCode {
         }
     };
     let start_studio = || studio_process::StudioProcess::start(&args.socket, &params.bus.port);
-    let studio_enabled = web_enabled && params.bus.protocol == BusProtocol::Hx && imu_source == ImuSource::Id200;
+    let studio_enabled = web_enabled && imu_source == ImuSource::Id200;
     let mut web = None;
     let mut studio = None;
     let mut web_retry = web_enabled.then(ServiceRestart::new);
@@ -2208,25 +2129,18 @@ fn run_init(params: &Params, duration: Duration, imu_source: ImuSource, imu_last
     let home = if hold_current_pose {
         None
     } else {
-        Some(if params.bus.protocol == BusProtocol::Hx {
-            match try_controller(&params.policy.resolved(), false, BusProtocol::Hx, None) {
-                Ok(Some(controller)) => controller.home_target(),
-                Ok(None) => {
-                    tracing::error!("cannot initialize custom joints without a policy HOME");
-                    return ExitCode::FAILURE;
-                }
-                Err(error) => {
-                    tracing::error!(%error, "cannot resolve joint HOME");
-                    return ExitCode::FAILURE;
-                }
+        Some(match try_controller(&params.policy.resolved(), false, None) {
+            Ok(Some(controller)) => controller.home_target(),
+            Ok(None) => {
+                tracing::error!("cannot initialize custom joints without a policy HOME");
+                return ExitCode::FAILURE;
             }
-        } else {
-            DEFAULT_POSITION
+            Err(error) => {
+                tracing::error!(%error, "cannot resolve joint HOME");
+                return ExitCode::FAILURE;
+            }
         })
     };
-    // The same open as the daemon's, replacement adoption included: `init` is what someone
-    // reaches for right after a motor swap, and it must not be the one path that refuses the
-    // new servo.
     let mut calibration_restore = duck_control::hx::CalibrationRestoreAttempts::default();
     let Some(mut io) = open_bus(&params.bus, 0, imu_source, imu_last, use_accel_calibration, None, &mut calibration_restore) else {
         return ExitCode::FAILURE;
@@ -2309,7 +2223,7 @@ fn spawn_control_thread(
         .name("control".into())
         .spawn(move || {
             #[cfg(target_os = "linux")]
-            if !fake && sim.is_none() && bus.protocol == BusProtocol::Hx {
+            if !fake && sim.is_none() {
                 configure_startup_servos(&bus, &state, imu_source, imu_last);
             }
             if !wait_for_startup_status_bus_recovery(&bus, &state, &intents, imu_source, imu_last, period) {
@@ -2380,7 +2294,7 @@ fn spawn_control_thread(
             // afterwards. Retrying the read alone was not enough: execution never got there.
             runtime.block_on(async move {
                 #[cfg(target_os = "linux")]
-                while bus.protocol == BusProtocol::Hx && state.low_voltage_lock.requires_rearm() {
+                while state.low_voltage_lock.requires_rearm() {
                     if wait_for_low_voltage_recovery(&bus, &state, &intents, imu_source, imu_last).await {
                         break;
                     }
@@ -2397,7 +2311,8 @@ fn spawn_control_thread(
                         return;
                     }
                     #[cfg(target_os = "linux")]
-                    if let BusIo::Hx(hx) = &mut io {
+                    {
+                        let hx = &mut io;
                         hx.set_record_feedback(record_extended_servo_feedback);
                         if let Some(source) = reference_imu_source {
                             if let Err(error) = hx.set_reference_imu_source(source) {
@@ -2455,7 +2370,7 @@ fn configure_startup_servos(bus: &params::Bus, state: &RobotState, imu_source: I
             Ok(io)
         });
         match opened {
-            Ok(BusIo::Hx(mut io)) => {
+            Ok(mut io) => {
                 pending.retain_mut(|servo| {
                     match io.check_servo_at_startup(servo.id, low_voltage_lock::RECOVER_VOLTAGE, &mut servo.remaining) {
                         Ok(count) => { corrected += count; false }
@@ -2483,7 +2398,6 @@ fn configure_startup_servos(bus: &params::Bus, state: &RobotState, imu_source: I
                         device_version::supports_wing_flap(Path::new(device_version::PATH)), Ordering::Release);
                 }
             }
-            Ok(BusIo::Dynamixel(_)) => unreachable!("startup configuration requires HX"),
             Err(error) => {
                 tracing::warn!(attempt, %error, "cannot open HX bus for startup parameters");
                 for servo in &mut pending { servo.reason = error.to_string(); }
@@ -2827,7 +2741,6 @@ async fn wait_for_low_voltage_recovery(bus: &params::Bus, state: &RobotState, in
             intents.set_enabled(false);
             let _ = intents.take_power_request();
             let _ = intents.take_reboot_motors();
-            let _ = intents.take_mode_switch();
             admitted = true;
             state.startup_voltage_ready.store(true, Ordering::Release);
             tracing::warn!("voltage recovered; awaiting an explicit start");
@@ -2878,309 +2791,17 @@ fn release_voltage_preflight_bus(
 
 /// The real bus on the board; a fake elsewhere, so `open_bus_waiting` has one signature.
 #[cfg(target_os = "linux")]
-enum BusIo {
-    Dynamixel(duck_control::bus::DynamixelIo),
-    Hx(duck_control::hx::HxIo),
-}
-
-#[cfg(target_os = "linux")]
-impl BusIo {
-    fn check_registers(&mut self) -> duck_control::io::Result<usize> {
-        match self {
-            Self::Dynamixel(io) => io.check_registers(),
-            Self::Hx(io) => io.check_registers(),
-        }
-    }
-
-    /// The factory-default replacement protocol is a Dynamixel-only recovery path. HX devices
-    /// use a different wire protocol and are still checked normally by `check_registers`.
-    fn missing_servos(&mut self) -> duck_control::io::Result<Vec<u8>> {
-        match self {
-            Self::Dynamixel(io) => io.missing_servos(),
-            Self::Hx(_) => Ok(Vec::new()),
-        }
-    }
-
-    fn adopt_replacement(&mut self, id: u8) -> duck_control::io::Result<bool> {
-        match self {
-            Self::Dynamixel(io) => io.adopt_replacement(id),
-            Self::Hx(_) => Ok(false),
-        }
-    }
-
-    fn interpolate_to(
-        &mut self,
-        target: &[f64; NUM_JOINTS],
-        duration: Duration,
-        step: Duration,
-    ) -> duck_control::io::Result<()> {
-        match self {
-            Self::Dynamixel(io) => io.interpolate_to(target, duration, step),
-            Self::Hx(io) => io.interpolate_to(target, duration, step),
-        }
-    }
-
-    fn set_torque(&mut self, on: bool) -> duck_control::io::Result<()> {
-        match self {
-            Self::Dynamixel(io) => io.set_torque(on),
-            Self::Hx(io) => io.set_torque(on),
-        }
-    }
-
-    fn set_gain(&mut self, kp: u16) -> duck_control::io::Result<()> {
-        match self {
-            Self::Dynamixel(io) => io.set_gain(kp),
-            Self::Hx(io) => io.set_gain(kp),
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-impl RobotIo for BusIo {
-    fn maintenance_handoff(&mut self, release: bool) -> duck_control::io::Result<()> {
-        match self {
-            Self::Dynamixel(io) => io.maintenance_handoff(release),
-            Self::Hx(io) => io.maintenance_handoff(release),
-        }
-    }
-
-    fn maintenance_reclaim_for_shutdown(&mut self) -> duck_control::io::Result<()> {
-        match self {
-            Self::Dynamixel(io) => io.maintenance_reclaim_for_shutdown(),
-            Self::Hx(io) => io.maintenance_reclaim_for_shutdown(),
-        }
-    }
-
-    fn measures_load(&self) -> bool {
-        match self {
-            Self::Dynamixel(io) => io.measures_load(),
-            Self::Hx(io) => io.measures_load(),
-        }
-    }
-
-    fn read(&mut self) -> duck_control::io::Result<duck_control::io::Sensors> {
-        match self {
-            Self::Dynamixel(io) => io.read(),
-            Self::Hx(io) => io.read(),
-        }
-    }
-
-    fn read_with_cycle_deadline(
-        &mut self,
-        deadline: Instant,
-    ) -> duck_control::io::Result<duck_control::io::Sensors> {
-        match self {
-            Self::Dynamixel(io) => io.read(),
-            Self::Hx(io) => io.read_with_cycle_deadline(deadline),
-        }
-    }
-
-    fn sample_device_observation(&mut self, deadline: Instant) -> Option<proto::DeviceObservation> {
-        match self {
-            Self::Dynamixel(io) => io.sample_device_observation(deadline),
-            Self::Hx(io) => io.sample_device_observation(deadline),
-        }
-    }
-
-    fn sample_individual_device_observation(&mut self, deadline: Instant) -> duck_control::io::Result<Option<proto::DeviceObservation>> {
-        match self {
-            Self::Dynamixel(io) => io.sample_individual_device_observation(deadline),
-            Self::Hx(io) => io.sample_individual_device_observation(deadline),
-        }
-    }
-
-    fn set_individual_device_observation(&mut self, active: bool) {
-        match self {
-            Self::Dynamixel(io) => io.set_individual_device_observation(active),
-            Self::Hx(io) => io.set_individual_device_observation(active),
-        }
-    }
-
-    fn supports_individual_device_observation(&self) -> bool {
-        match self {
-            Self::Dynamixel(io) => io.supports_individual_device_observation(),
-            Self::Hx(io) => io.supports_individual_device_observation(),
-        }
-    }
-
-    fn prepare_individual_device_observation(&mut self) -> duck_control::io::Result<()> {
-        match self {
-            Self::Dynamixel(io) => io.prepare_individual_device_observation(),
-            Self::Hx(io) => io.prepare_individual_device_observation(),
-        }
-    }
-
-    fn quarantine_device_bus(&mut self) {
-        match self {
-            Self::Dynamixel(io) => io.quarantine_device_bus(),
-            Self::Hx(io) => io.quarantine_device_bus(),
-        }
-    }
-
-    fn torque_release_verified(&self) -> bool {
-        match self {
-            Self::Dynamixel(io) => io.torque_release_verified(),
-            Self::Hx(io) => io.torque_release_verified(),
-        }
-    }
-
-    fn recover_device_bus(&mut self) -> duck_control::io::Result<()> {
-        match self {
-            Self::Dynamixel(io) => io.recover_device_bus(),
-            Self::Hx(io) => io.recover_device_bus(),
-        }
-    }
-
-    fn begin_device_observation(&mut self, generation: u64) {
-        match self {
-            Self::Dynamixel(io) => io.begin_device_observation(generation),
-            Self::Hx(io) => io.begin_device_observation(generation),
-        }
-    }
-
-    fn end_device_observation(&mut self) {
-        match self {
-            Self::Dynamixel(io) => io.end_device_observation(),
-            Self::Hx(io) => io.end_device_observation(),
-        }
-    }
-
-    fn write(&mut self, targets: &duck_control::io::JointTargets) -> duck_control::io::Result<()> {
-        match self {
-            Self::Dynamixel(io) => io.write(targets),
-            Self::Hx(io) => io.write(targets),
-        }
-    }
-
-    fn write_timed_positions(
-        &mut self,
-        positions: &[Option<f64>; NUM_JOINTS],
-        accessories: &duck_control::io::AccessoryPositions,
-        duration_ms: u16,
-    ) -> duck_control::io::Result<bool> {
-        match self {
-            Self::Dynamixel(io) => io.write_timed_positions(positions, accessories, duration_ms),
-            Self::Hx(io) => io.write_timed_positions(positions, accessories, duration_ms),
-        }
-    }
-
-    fn set_gain(&mut self, kp: u16) -> duck_control::io::Result<()> {
-        BusIo::set_gain(self, kp)
-    }
-
-    fn set_position_p_gain(&mut self, kp: u8) -> duck_control::io::Result<()> {
-        match self {
-            Self::Dynamixel(io) => io.set_position_p_gain(kp),
-            Self::Hx(io) => io.set_position_p_gain(kp),
-        }
-    }
-
-    fn set_torque(&mut self, on: bool) -> duck_control::io::Result<()> {
-        BusIo::set_torque(self, on)
-    }
-
-    fn prepare_torque_only(&mut self, positions: &[f64; duck_control::NUM_JOINTS]) -> duck_control::io::Result<()> {
-        match self {
-            Self::Dynamixel(io) => io.prepare_torque_only(positions),
-            Self::Hx(io) => io.prepare_torque_only(positions),
-        }
-    }
-
-    fn read_positions_raw(&mut self, ids: &[u8]) -> duck_control::io::Result<Vec<u16>> {
-        match self {
-            Self::Dynamixel(io) => RobotIo::read_positions_raw(io, ids),
-            Self::Hx(io) => RobotIo::read_positions_raw(io, ids),
-        }
-    }
-
-    fn write_positions_raw(&mut self, ids: &[u8], positions: &[u16]) -> duck_control::io::Result<()> {
-        match self {
-            Self::Dynamixel(io) => RobotIo::write_positions_raw(io, ids, positions),
-            Self::Hx(io) => RobotIo::write_positions_raw(io, ids, positions),
-        }
-    }
-
-    fn write_limp_mouth(&mut self, opening: Option<f64>) -> duck_control::io::Result<()> {
-        match self {
-            Self::Hx(io) => io.write_limp_mouth(opening),
-            Self::Dynamixel(_) => Ok(()),
-        }
-    }
-
-    fn write_accessory_motion(&mut self, input: AccessoryMotionInput) -> duck_control::io::Result<()> {
-        match self {
-            Self::Hx(io) => io.write_accessory_motion(input),
-            Self::Dynamixel(_) => Ok(()),
-        }
-    }
-
-    fn reboot(&mut self, id: u8) -> duck_control::io::Result<()> {
-        match self {
-            Self::Dynamixel(io) => io.reboot(id),
-            Self::Hx(io) => io.reboot(id),
-        }
-    }
-
-    fn slow_sensors(&mut self) -> duck_control::io::Result<duck_control::io::SlowSensors> {
-        match self {
-            Self::Dynamixel(io) => io.slow_sensors(),
-            Self::Hx(io) => io.slow_sensors(),
-        }
-    }
-
-    fn poll_diagnostics(&mut self, budget: Duration) {
-        match self {
-            Self::Dynamixel(io) => io.poll_diagnostics(budget),
-            Self::Hx(io) => io.poll_diagnostics(budget),
-        }
-    }
-
-    fn record_servo_diagnostics(&mut self, budget: Duration) -> Option<duck_control::servo_diagnostics::Capture> {
-        match self {
-            Self::Dynamixel(io) => io.record_servo_diagnostics(budget),
-            Self::Hx(io) => io.record_servo_diagnostics(budget),
-        }
-    }
-
-    fn imu_stale(&self) -> duck_control::io::ImuStale {
-        match self {
-            Self::Dynamixel(io) => io.imu_stale(),
-            Self::Hx(io) => io.imu_stale(),
-        }
-    }
-
-    fn imu_ready(&self) -> bool {
-        match self {
-            Self::Dynamixel(io) => io.imu_ready(),
-            Self::Hx(io) => io.imu_ready(),
-        }
-    }
-
-    fn restart_imu_stream(&mut self) {
-        match self {
-            Self::Dynamixel(io) => io.restart_imu_stream(),
-            Self::Hx(io) => io.restart_imu_stream(),
-        }
-    }
-}
+type BusIo = duck_control::hx::HxIo;
 
 #[cfg(not(target_os = "linux"))]
 type BusIo = FakeIo;
 
 #[cfg(target_os = "linux")]
 fn open_backend(bus: &params::Bus, imu_source: ImuSource, imu_last: bool) -> duck_control::io::Result<BusIo> {
-    match bus.protocol {
-        BusProtocol::Dynamixel => {
-            duck_control::bus::DynamixelIo::open(&bus.port, bus.fast_sync_read)
-                .map(BusIo::Dynamixel)
-        }
-        BusProtocol::Hx => {
-            let mut io = duck_control::hx::HxIo::open(&bus.port)?;
-            io.set_imu_source(imu_source);
-            io.set_imu_last(imu_last)?;
-            Ok(BusIo::Hx(io))
-        }
-    }
+    let mut io = BusIo::open(&bus.port)?;
+    io.set_imu_source(imu_source);
+    io.set_imu_last(imu_last)?;
+    Ok(io)
 }
 
 /// Open and verify the bus, waiting for a robot to answer.
@@ -3259,10 +2880,7 @@ async fn open_bus_waiting(
             if io.is_none() {
                 io = Some(open_backend(bus, imu_source, imu_last).map_err(|error| error.to_string())?);
             }
-            match io.as_mut().expect("bus opened") {
-                BusIo::Hx(hx) => hx.set_torque(false).map_err(|error| error.to_string()),
-                _ => Err("该舵机总线不支持卸力回读，结果未确认".into()),
-            }
+            io.as_mut().expect("bus opened").set_torque(false).map_err(|error| error.to_string())
         }) {
             next_check = Instant::now();
             continue;
@@ -3489,23 +3107,13 @@ fn open_bus(bus: &params::Bus, attempt: u32, imu_source: ImuSource, imu_last: bo
 fn check_open_bus(io: &mut BusIo, bus: &params::Bus, attempt: u32, imu_source: ImuSource, use_accel_calibration: bool, state: Option<&RobotState>, calibration_restore: &mut duck_control::hx::CalibrationRestoreAttempts) -> bool {
     let loud = attempt == 0 || attempt.is_multiple_of(STARTUP_READ_LOG_EVERY);
     let port = bus.port.as_str();
-    if let (Some(state), BusIo::Hx(hx)) = (state, &mut *io) {
-        refresh_imu_firmware_version(hx, state, loud);
+    if let Some(state) = state {
+        refresh_imu_firmware_version(io, state, loud);
     }
-    // Under the same `loud` rule as everything else here — a board waiting on servo power
-    // retries this forever. Worth saying at all because the whole tick budget hangs off it,
-    // and "turned off in robotd.toml" is otherwise indistinguishable from "this board is slow".
-    if bus.protocol == BusProtocol::Dynamixel && !bus.fast_sync_read && loud {
-        tracing::warn!("bus.fast_sync_read is off; every sync read is a plain one");
-    }
-    // A missing or faulty servo must not stop the settings of the other joints
-    // from being checked. The result still gates motion until every check and
-    // any replacement-device adoption succeed.
-    let registers = match (&mut *io, state) {
-        (BusIo::Hx(hx), Some(state)) => check_startup_servo_recovery(hx, state),
+    let registers = match state {
+        Some(state) => check_startup_servo_recovery(io, state),
         _ => io.check_registers(),
     };
-    let adoption_ok = adopt_missing_servo(io, loud);
     match registers {
         Ok(0) if loud => tracing::info!("motor registers already correct"),
         Ok(0) => {}
@@ -3522,10 +3130,8 @@ fn check_open_bus(io: &mut BusIo, bus: &params::Bus, attempt: u32, imu_source: I
             return false;
         }
     }
-    if !adoption_ok { return false; }
-    if let BusIo::Hx(hx) = io
-        && imu_source != ImuSource::Id200Host
-    {
+    if imu_source != ImuSource::Id200Host {
+        let hx = io;
         if imu_source.shared_bus() {
             if let Err(error) = hx.restore_missing_persistent_calibration(port, use_accel_calibration, calibration_restore) {
                 if loud { tracing::error!(%error, "cannot restore missing MCU calibration"); }
@@ -3556,67 +3162,6 @@ fn check_open_bus(io: &mut BusIo, bus: &params::Bus, attempt: u32, imu_source: I
         }
     }
     true
-}
-
-/// The motor-swap path: if exactly one expected servo is silent and a factory-fresh one
-/// answers instead, flash the new one as the missing joint.
-///
-/// A ping census of the fifteen expected IDs is all a complete bus pays for this. The
-/// factory-defaults probe — which reopens the port at 57 600 baud — only runs once a single
-/// servo is known to be missing, so an ordinary boot never scans for anything.
-///
-/// Returns whether the bus is worth checking further. `false` is "keep waiting": every servo
-/// unpowered, a servo missing with nothing fresh to replace it, or two missing at once, which
-/// cannot be told apart and is left to a human.
-#[cfg(target_os = "linux")]
-fn adopt_missing_servo(io: &mut BusIo, loud: bool) -> bool {
-    use duck_control::bus::replacement_target;
-
-    let missing = match io.missing_servos() {
-        Ok(missing) => missing,
-        Err(e) => {
-            if loud {
-                tracing::error!(error = %e, "cannot ping the servos; waiting");
-            }
-            return false;
-        }
-    };
-    if missing.is_empty() {
-        return true;
-    }
-    if missing.len() == duck_control::NUM_JOINTS {
-        // Not a swap, just no power yet; `check_registers` below says so in the words people
-        // already know.
-        return true;
-    }
-    let Some(id) = replacement_target(&missing) else {
-        if loud {
-            tracing::error!(
-                ?missing,
-                "several servos are missing; a replacement can only be adopted one at a time, waiting"
-            );
-        }
-        return false;
-    };
-    match io.adopt_replacement(id) {
-        Ok(true) => true,
-        Ok(false) => {
-            if loud {
-                tracing::error!(
-                    id,
-                    "servo missing and nothing answers at factory defaults (id 1, 57600 baud); \
-                     is it plugged in? waiting"
-                );
-            }
-            false
-        }
-        Err(e) => {
-            if loud {
-                tracing::error!(error = %e, id, "adopting the replacement servo failed; waiting");
-            }
-            false
-        }
-    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -3683,7 +3228,7 @@ enum Bringup {
 impl Bringup {
     /// The interpolated target for this tick, or `None` once the ramp is done.
     ///
-    /// Linear, like `DynamixelIo::interpolate_to` which `robotd init` uses — same shape, except this
+    /// Linear, like the HX interpolation that `robotd init` uses, except this
     /// one is computed per tick instead of blocking the thread, because here the loop is running.
     fn homing_target(&self, now: Instant, home: &[f64; NUM_JOINTS]) -> Option<[f64; NUM_JOINTS]> {
         let Bringup::Homing { from, since } = self else {
@@ -3940,7 +3485,7 @@ mod partial_maintenance_tests {
     #[test]
     fn recovered_voltage_allows_maintenance_to_verify_bus_before_manual_start() {
         let intents = Arc::new(Intents::new());
-        let state = RobotState::new(&Params::default(), Path::new("/test/robotd.toml"), intents);
+        let state = RobotState::new(&Params::default(), Path::new("/test/robotd.toml"), intents, None);
         state.startup_read_only.store(true, Ordering::Relaxed);
         state.startup_voltage_ready.store(false, Ordering::Relaxed);
         state.low_voltage_lock.trip().unwrap();
@@ -4010,7 +3555,7 @@ mod partial_maintenance_tests {
     #[test]
     fn faulted_partial_maintenance_checks_voltage_on_each_reachable_servo() {
         let intents = Arc::new(Intents::new());
-        let state = RobotState::new(&Params::default(), Path::new("/test/robotd.toml"), intents);
+        let state = RobotState::new(&Params::default(), Path::new("/test/robotd.toml"), intents, None);
         let mut scan = observations(proto::clock::monotonic_ns());
         for servo in scan.servos.iter_mut().filter(|servo| servo.valid) {
             servo.voltage = Some(7.9);
@@ -4189,17 +3734,6 @@ trait StatusObservationBus {
 }
 
 impl<T: RobotIo> StatusObservationBus for Safety<T> {
-    fn prepare_status(&mut self) -> duck_control::io::Result<()> { self.prepare_individual_device_observation() }
-    fn set_status_individual(&mut self, active: bool) { self.set_individual_device_observation(active); }
-    fn begin_status(&mut self, generation: u64) { self.begin_device_observation(generation); }
-    fn sample_status(&mut self, deadline: Instant) -> duck_control::io::Result<Option<proto::DeviceObservation>> {
-        self.sample_individual_device_observation(deadline)
-    }
-    fn quarantine_status(&mut self) { self.quarantine_device_bus(); }
-}
-
-#[cfg(target_os = "linux")]
-impl StatusObservationBus for BusIo {
     fn prepare_status(&mut self) -> duck_control::io::Result<()> { self.prepare_individual_device_observation() }
     fn set_status_individual(&mut self, active: bool) { self.set_individual_device_observation(active); }
     fn begin_status(&mut self, generation: u64) { self.begin_device_observation(generation); }
@@ -4409,7 +3943,6 @@ async fn adopt_startup_pose<T: RobotIo>(
     safety: &mut Safety<T>,
     state: &RobotState,
     intents: &Intents,
-    verified_torque_release: bool,
     period: Duration,
 ) -> Option<[f64; NUM_JOINTS]> {
     let mut attempt = 0u32;
@@ -4447,9 +3980,6 @@ async fn adopt_startup_pose<T: RobotIo>(
                 state.status_bus_fault.store(false, Ordering::Release);
                 state.homed.store(false, Ordering::Release);
                 return Ok(());
-            }
-            if !verified_torque_release {
-                return Err("该舵机总线不支持卸力回读，结果未确认".into());
             }
             safety.set_torque(false).map_err(|error| error.to_string())
         }) {
@@ -4542,9 +4072,6 @@ async fn adopt_startup_pose<T: RobotIo>(
                         continue;
                     }
                     if service_startup_emergency(state, intents, || {
-                        if !verified_torque_release {
-                            return Err("该舵机总线不支持卸力回读，结果未确认".into());
-                        }
                         safety.set_torque(false).map_err(|error| error.to_string())
                     }) {
                         continue;
@@ -4587,7 +4114,7 @@ async fn finish_startup_exit<T: RobotIo>(safety: &mut Safety<T>, state: &RobotSt
         tracing::error!("shutdown bus write skipped: motor status or torque release is unconfirmed");
     } else if state.release_torque_on_exit.load(Ordering::Acquire) {
         let released = finish_exit(safety, false, state.exit_head_timing).await.is_ok();
-        state.exit_release_verified.store(released && state.has_hx_bus, Ordering::Release);
+        state.exit_release_verified.store(released, Ordering::Release);
     }
     if state.exit_sit.load(Ordering::Acquire) != 0 {
         state.exit_sit.store(EXIT_SIT_DONE, Ordering::Release);
@@ -4626,7 +4153,7 @@ async fn finish_startup_exit<T: RobotIo>(safety: &mut Safety<T>, state: &RobotSt
 /// a change to a network that is not driving now happens wherever the robot is — mid-sit,
 /// mid-stride — and a walking robot whose targets stop arriving for a second falls over.
 struct PendingSwap {
-    change: intents::PolicyChange,
+    change: Arc<intents::PolicyWork<intents::PolicyChange>>,
     /// The config the change asks for, from the one that is running.
     candidate: params::PolicyParams,
     cfg: params::ResolvedPolicy,
@@ -4638,67 +4165,6 @@ struct PendingSwap {
     loading: std::sync::mpsc::Receiver<Result<Option<Controller>, String>>,
     /// What the thread came back with, once it has.
     built: Option<Result<Option<Controller>, String>>,
-}
-
-struct ManagedPrepared {
-    controller: Option<Controller>,
-    staged: PathBuf,
-    destination: PathBuf,
-}
-
-struct ManagedSwap {
-    request: Arc<managed_models::Request>,
-    candidate: params::PolicyParams,
-    cfg: params::ResolvedPolicy,
-    loading: Option<std::sync::mpsc::Receiver<Result<Option<ManagedPrepared>, String>>>,
-    prepared: Option<ManagedPrepared>,
-    committing: Option<std::sync::mpsc::Receiver<Result<(), managed_models::CommitError>>>,
-    committed: bool,
-    disturbs: bool,
-    home_started: bool,
-}
-
-fn managed_candidate(
-    current: &params::PolicyParams,
-    model: &str,
-    path: &Path,
-) -> Result<params::PolicyParams, String> {
-    let mut candidate = current.clone();
-    if proto::is_custom_model_id(model) && params::is_none_sentinel(path) {
-        candidate.skills.retain(|skill| skill.name != model);
-    } else if let Some(slot) = Slot::parse(model) {
-        let cfg = current.resolved();
-        if slot == Slot::Velstand && cfg.velstand_available {
-            let path = (!params::is_none_sentinel(path)).then(|| path.to_owned());
-            candidate.set_slot(slot, path);
-        } else if cfg.slot(slot).is_some() {
-            candidate.set_slot(slot, Some(path.to_owned()));
-        } else {
-            return Err(format!("{model} is not enabled"));
-        }
-    } else if let Some(skill) = candidate.skills.iter_mut().find(|skill| skill.name == model) {
-        skill.path = Some(path.to_owned());
-    } else if let Some(mut skill) = candidate.resolved_skills().into_iter().find(|skill| skill.name == model) {
-        skill.path = Some(path.to_owned());
-        candidate.skills.push(skill);
-    } else if proto::is_custom_model_id(model) {
-        candidate.skills.push(managed_models::custom_skill(model, path));
-    } else {
-        return Err(format!("{model} is not enabled"));
-    }
-    Ok(candidate)
-}
-
-fn managed_disturbs(model: &str, driving: Option<&Driving>) -> bool {
-    match driving {
-        Some(Driving::Walk) => matches!(model, "walk" | "velstand"),
-        Some(Driving::Stand) => matches!(model, "stand" | "velstand"),
-        Some(Driving::Velstand) => model == "velstand",
-        Some(Driving::SitStand) => model == "sitstand",
-        Some(Driving::Seated) | None => false,
-        Some(Driving::GroundPick) => model == "ground_pick",
-        Some(Driving::Skill(name)) => model == name,
-    }
 }
 
 impl PendingSwap {
@@ -4841,16 +4307,14 @@ fn candidate_params(
 fn try_controller(
     policy_cfg: &params::ResolvedPolicy,
     limp_fall: bool,
-    protocol: BusProtocol,
     expected_home: Option<[f64; NUM_JOINTS]>,
 ) -> Result<Option<Controller>, PolicyError> {
-    try_controller_with_candidate(policy_cfg, limp_fall, protocol, expected_home, None)
+    try_controller_with_candidate(policy_cfg, limp_fall, expected_home, None)
 }
 
 fn try_controller_with_candidate(
     policy_cfg: &params::ResolvedPolicy,
     limp_fall: bool,
-    protocol: BusProtocol,
     expected_home: Option<[f64; NUM_JOINTS]>,
     candidate: Option<(&Path, &[u8])>,
 ) -> Result<Option<Controller>, PolicyError> {
@@ -4891,7 +4355,7 @@ fn try_controller_with_candidate(
                 .collect(),
         };
         match Policy::load_with_candidate(&paths, DEFAULT_STANDING_THRESHOLD, candidate) {
-            Ok(mut policy) => {
+            Ok(policy) => {
                 for (index, skill) in policy_cfg.skills.iter().enumerate() {
                     if skill.name == "headstand"
                         && !policy
@@ -4903,24 +4367,13 @@ fn try_controller_with_candidate(
                         ));
                     }
                 }
-                let home = if protocol == BusProtocol::Hx {
-                    let home = policy.joint_home()?;
-                    if expected_home.is_some_and(|expected| expected != home) {
-                        return Err(PolicyError::JointContract(
-                            "HOME changed; stop and restart robotd before using this bundle".into(),
-                        ));
-                    }
-                    tracing::info!(home = ?home, "joint HOME loaded from policy metadata");
-                    home
-                } else {
-                    DEFAULT_POSITION
-                };
-                // Roller mode has no standing network — command magnitude stops selecting
-                // it. Nothing else reserves it: limp-fall hands back by *letting* the
-                // standing network be selected, which is what stands the robot up.
-                if policy_cfg.mode == Mode::Roller {
-                    policy.set_standing_disabled(true);
+                let home = policy.joint_home()?;
+                if expected_home.is_some_and(|expected| expected != home) {
+                    return Err(PolicyError::JointContract(
+                        "HOME changed; stop and restart robotd before using this bundle".into(),
+                    ));
                 }
+                tracing::info!(home = ?home, "joint HOME loaded from policy metadata");
                 tracing::warn!(
                     mode = policy_cfg.mode.as_str(),
                     walk = ?policy_cfg.walk.as_ref().map(|p| p.display().to_string()),
@@ -4938,11 +4391,7 @@ fn try_controller_with_candidate(
                     nominal_voltage = policy_cfg.nominal_voltage,
                     "policy loaded"
                 );
-                let home_target = if protocol == BusProtocol::Hx {
-                    duck_control::hx::home_target()
-                } else {
-                    home
-                };
+                let home_target = duck_control::hx::home_target();
                 tracing::info!(home = ?home_target, "physical HOME target configured");
                 Ok(Some(Controller::new(policy, tuning, skills, home, home_target)))
             }
@@ -4974,51 +4423,6 @@ fn cut_torque_before_poweroff<T: RobotIo>(safety: &mut Safety<T>) {
     tracing::error!(
         attempts = POWEROFF_TORQUE_ATTEMPTS,
         "torque may still be on; powering off anyway"
-    );
-}
-
-/// Load the other mode's bundle, and only then say the mode changed.
-///
-/// `Policy::load` validates and warms up each network, so this blocks the loop for a moment.
-/// Both callers are places where that costs nothing: a robot holding the home pose, or one with
-/// no torque at all.
-fn load_mode(
-    target: Mode,
-    intents: &Intents,
-    policy_params: &mut params::PolicyParams,
-    policy_cfg: &mut params::ResolvedPolicy,
-    controller: &mut Option<Controller>,
-    limp_fall: bool,
-    state: &RobotState,
-    slot_errors: &SlotErrors,
-    protocol: BusProtocol,
-    expected_home: Option<[f64; NUM_JOINTS]>,
-) {
-    let previous_mode = policy_params.mode;
-    policy_params.mode = target;
-    let cfg = policy_params.resolved();
-    state.policy_error.store(None);
-    let mut replacement = build_controller(&cfg, limp_fall, state, protocol, expected_home);
-    if let Err(error) = transfer_precision(state, controller, &mut replacement) {
-        policy_params.mode = previous_mode;
-        tracing::error!(%error, "mode switch cannot preserve the precision policy");
-        state.policy_change_error.store(Some(Arc::new(error.to_string())));
-        return;
-    }
-    *controller = replacement;
-    publish_managed_models(state, intents, controller, &cfg);
-    // Published together with the mode, and only after the load: a client that reads
-    // `robot.mode` and gets the new one must not then be told the old mode's networks.
-    state.policies.store(Arc::new(PolicyNames::of(&cfg)));
-    state.mode.store(mode_code(target), Ordering::Relaxed);
-    state
-        .policy_slots
-        .store(Arc::new(slot_report(policy_params, &cfg, slot_errors)));
-    *policy_cfg = cfg;
-    tracing::warn!(
-        mode = target.as_str(),
-        loaded = controller.is_some(),
-        "mode switch complete"
     );
 }
 
@@ -5059,10 +4463,9 @@ fn build_controller(
     policy_cfg: &params::ResolvedPolicy,
     limp_fall: bool,
     state: &RobotState,
-    protocol: BusProtocol,
     expected_home: Option<[f64; NUM_JOINTS]>,
 ) -> Option<Controller> {
-    match try_controller(policy_cfg, limp_fall, protocol, expected_home) {
+    match try_controller(policy_cfg, limp_fall, expected_home) {
         Ok(controller) => controller,
         Err(e) => {
             tracing::error!(error = %e, "policy unavailable; holding the pose");
@@ -5127,7 +4530,7 @@ async fn control_loop<T: RobotIo>(
     );
 
     let Some(mut hold) = adopt_startup_pose(&mut safety, &state, &intents,
-                                            params.bus.protocol == BusProtocol::Hx, period).await else {
+                                            period).await else {
         return;
     };
     if state.stopping.load(Ordering::Acquire) {
@@ -5139,7 +4542,6 @@ async fn control_loop<T: RobotIo>(
         &policy_cfg,
         params.safety.limp_fall,
         &state,
-        params.bus.protocol,
         None,
     );
     if let Some(loaded) = controller.as_ref() {
@@ -5177,8 +4579,7 @@ async fn control_loop<T: RobotIo>(
         .map_or(DEFAULT_POSITION, Controller::home);
     let home = match controller.as_ref() {
         Some(controller) => controller.home_target(),
-        None if params.bus.protocol == BusProtocol::Hx => duck_control::hx::home_target(),
-        None => DEFAULT_POSITION,
+        None => duck_control::hx::home_target(),
     };
 
     if state.stopping.load(Ordering::Acquire) {
@@ -5225,11 +4626,7 @@ async fn control_loop<T: RobotIo>(
     let mut policy_was_enabled = false;
     let mut resume_seated_policy = false;
     let mut bringup = Bringup::Limp;
-    // A mode switch in flight: the mode to end up in, once the robot is home. `None` the rest of
-    // the time, which is nearly always.
-    let mut mode_change: Option<Mode> = None;
-    // A policy load in flight, for the same reason and on the same path as `mode_change`: the
-    // robot goes home first, and the swap happens there.
+    // A policy update takes effect once the robot reaches the required pose.
     let mut pending_swap: Option<PendingSwap> = None;
     let mut managed_swap: Option<ManagedSwap> = None;
 
@@ -5363,50 +4760,6 @@ async fn control_loop<T: RobotIo>(
             params.audio.player.clone(),
         )
     });
-    let pet: Option<pet_detect::worker::PetHandle> = if params.audio.enabled
-        && params.audio.pet_detect_resolved(params.policy.mode)
-        && let Some(model) = params.audio.pet_model_resolved()
-        && model.exists()
-    {
-        match pet_detect::worker::PetHandle::spawn(pet_detect::worker::PetConfig {
-            alsa_device: params.audio.capture_device(),
-            model_path: model.clone(),
-            enter_threshold: params.audio.pet_enter_threshold,
-            exit_threshold: params.audio.pet_exit_threshold,
-        }) {
-            Ok(handle) => {
-                tracing::warn!(model = %model.display(), "petting detection listening");
-                Some(handle)
-            }
-            Err(e) => {
-                // Not unhealthy: the classifier is a feature, not the robot. A missing
-                // model on a release that ships one is caught by the packaging tripwires.
-                tracing::warn!(error = %e, "petting detection unavailable");
-                None
-            }
-        }
-    } else {
-        // Configured on but nothing to run: a bench robotd, a board that predates the
-        // model, or audio off. Quietly so on purpose — the mic is optional equipment.
-        None
-    };
-
-    // The theremin. `[theremin] enabled` is off by default, so on most ducks this is `None`
-    // and nothing here subscribes to depth at all — `tofd` keeps its own counsel, and
-    // `robotctl monitor` is unaffected either way, since it subscribes to `tofd` itself.
-    //
-    // On a duck that has turned it on, the depth reader starts *now* and parks on `tofd`'s
-    // socket whether or not anyone ever asks for an instrument: one blocked read costs
-    // nothing, and connecting lazily would make the first arming window wait for a
-    // connection as well as for frames — a second of silence that reads as a broken feature.
-    // Also off when audio is off, since a theremin with no voice is a mouth opening for no
-    // reason.
-    let mut theremin = (params.theremin.enabled && params.audio.enabled)
-        .then(|| theremin::Theremin::spawn(params.theremin.socket.clone(), params.theremin.hand()));
-    // How far the beak is open for the chorale, slewed across ticks — see where it is written.
-    let mut chorale_mouth = 0.0f64;
-    // And how the head sways while singing, applied to the next tick's command.
-    let mut chorale_head = [0.0f64; 4];
     let mut idle_yawn = idle_yawn::IdleYawn::new(
         params.idle,
         std::time::SystemTime::now()
@@ -5415,27 +4768,7 @@ async fn control_loop<T: RobotIo>(
             .as_nanos() as u64,
     );
 
-    // The note the theremin is holding, kept across ticks so a hand leaving the frame fades
-    // the note at its own pitch instead of gliding to the bottom of the range on its way out.
-    let mut theremin_hz = 0.0f64;
-
-    // The chorale. Off unless the config opted in — see `[chorale] accept`, and note that off
-    // means putting nothing on the air rather than declining politely.
-    let mut chorale = (params.chorale.accept && params.audio.enabled)
-        .then(|| {
-            let personality = voice.as_mut().and_then(|v| v.personality())?;
-            Some(chorale::Chorale::new(
-                personality.pitch_center_hz,
-                personality.seed,
-            ))
-        })
-        .flatten();
-    if chorale.is_some() {
-        tracing::warn!("chorale: this robot will sing with others");
-    }
-
-    let freeze_policy_imu = matches!(params.bus.protocol, BusProtocol::Hx)
-        && std::env::var_os("ROBOT_FREEZE_POLICY_IMU").is_some_and(|value| value == "1");
+    let freeze_policy_imu = std::env::var_os("ROBOT_FREEZE_POLICY_IMU").is_some_and(|value| value == "1");
     let imu_filter = policy_overrides.imu_filter.unwrap_or(true);
     let imu_gyro_filter = imu_filter && policy_overrides.imu_gyro_filter.unwrap_or(true);
     tracing::info!(
@@ -5501,199 +4834,28 @@ async fn control_loop<T: RobotIo>(
         let model_feedback_lost = model_motion_active
             && state.consecutive_errors.load(Ordering::Relaxed) >= state.max_consecutive_errors;
         if let Some(request) = state.managed_models.take() {
-            if mode_change.is_some() || pending_swap.is_some() || managed_swap.is_some()
+            if pending_swap.is_some() || managed_swap.is_some()
                 || shutdown_sit.is_some() || shutdown_rest.is_some() || powered_off
                 || state.stopping.load(Ordering::Acquire)
             {
                 state.managed_models.finish(&request.operation, "failed", Some("另一个策略操作正在进行或机器人正在关闭".into()));
             } else {
-                match managed_candidate(&policy_params, &request.model, &request.path) {
+                match ManagedSwap::start(Arc::clone(&request), &policy_params, &state, &params_path,
+                                         params.safety.limp_fall, policy_home) {
+                    Ok(pending) => managed_swap = Some(pending),
                     Err(error) => state.managed_models.finish(&request.operation, "failed", Some(error)),
-                    Ok(candidate) => {
-                        let cfg = candidate.resolved();
-                        let load_cfg = cfg.clone();
-                        let file = request.path.clone();
-                        let model = request.model.clone();
-                        let operation_id = request.operation.id.clone();
-                        let expected_candidate_digest = request.candidate_sha256.clone();
-                        let config_path = params_path.clone();
-                        let current_digest = request.expected_sha256.clone();
-                        if !state.managed_models.matches_current(&model, &current_digest) {
-                            state.managed_models.finish(&request.operation, "failed", Some("模型已变化，请刷新后重试".into()));
-                        } else {
-                        let limp_fall = params.safety.limp_fall;
-                        let protocol = params.bus.protocol;
-                        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                        let started = std::thread::Builder::new().name("model-prepare".into()).spawn(move || {
-                            use sha2::{Digest, Sha256};
-                            let result = (|| {
-                                let bytes = if params::is_none_sentinel(&file) {
-                                    None
-                                } else {
-                                    Some(std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?)
-                                };
-                                let digest = bytes.as_ref().map_or_else(String::new, |bytes|
-                                    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect());
-                                if digest != expected_candidate_digest {
-                                    return Err("模型文件摘要与上传内容不一致".to_owned());
-                                }
-                                if current_digest == digest {
-                                    return Ok(None);
-                                }
-                                let controller = try_controller_with_candidate(&load_cfg, limp_fall, protocol,
-                                    Some(policy_home), bytes.as_deref().map(|bytes| (file.as_path(), bytes)))
-                                    .map_err(|e| e.to_string())?;
-                                if controller.is_none() { return Err("策略未启用".to_owned()); }
-                                let (staged, destination) = managed_models::stage(&config_path, &operation_id, &model, &file, &digest)?;
-                                Ok(Some(ManagedPrepared { controller, staged, destination }))
-                            })();
-                            let _ = tx.send(result);
-                        });
-                        match started {
-                            Ok(_) => managed_swap = Some(ManagedSwap {
-                                request, candidate, cfg, loading: Some(rx), prepared: None,
-                                committing: None, committed: false, disturbs: false, home_started: false,
-                            }),
-                            Err(error) => state.managed_models.finish(&request.operation, "failed", Some(error.to_string())),
-                        }
-                        }
-                    }
                 }
             }
         }
-        if let Some(mut pending) = managed_swap.take() {
-            let mut done = false;
-            if !done && let Some(rx) = pending.loading.as_ref() {
-                match rx.try_recv() {
-                    Ok(Ok(None)) => {
-                        state.managed_models.finish(&pending.request.operation, "unchanged", None);
-                        done = true;
-                    }
-                    Ok(Ok(prepared @ Some(_))) => { pending.prepared = prepared; pending.loading = None; }
-                    Ok(Err(error)) => {
-                        state.managed_models.finish(&pending.request.operation, "failed", Some(error));
-                        done = true;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        state.managed_models.finish(&pending.request.operation, "failed", Some("模型准备线程异常退出".into()));
-                        done = true;
-                    }
-                }
-            }
-            if !done && !pending.committed && pending.loading.is_none() && pending.committing.is_none() && pending.prepared.is_some() {
-                let prepared = pending.prepared.as_ref().expect("checked above");
-                let transfer_check = match (prepared.controller.as_ref(), controller.as_ref()) {
-                    (Some(new), Some(old)) => new.check_precision_transfer_from(old).map_err(|error| error.to_string()),
-                    _ => Ok(()),
-                };
-                let current_matches = state.managed_models.matches_current(
-                    &pending.request.model, &pending.request.expected_sha256);
-                if !current_matches {
-                    state.managed_models.finish(&pending.request.operation, "failed", Some("模型已变化，请刷新后重试".into()));
-                    done = true;
-                } else if proto::is_custom_model_id(&pending.request.model)
-                    && params::is_none_sentinel(&pending.request.path) && intents.enabled()
-                {
-                    let _ = std::fs::remove_file(&prepared.staged);
-                    state.managed_models.finish(&pending.request.operation, "failed", Some("停用策略后才能删除自定义模型".into()));
-                    done = true;
-                } else if state.stopping.load(Ordering::Acquire) || powered_off
-                    || shutdown_sit.is_some() || shutdown_rest.is_some()
-                    || state.exit_sit.load(Ordering::Acquire) != 0 || model_feedback_lost {
-                    let _ = std::fs::remove_file(&prepared.staged);
-                    state.managed_models.finish(&pending.request.operation, "failed", Some("机器人正在关闭或设备采样中断".into()));
-                    done = true;
-                } else if let Err(error) = transfer_check {
-                    let _ = std::fs::remove_file(&prepared.staged);
-                    state.managed_models.finish(&pending.request.operation, "failed", Some(error));
-                    done = true;
-                } else {
-                    let staged = prepared.staged.clone();
-                    let destination = prepared.destination.clone();
-                    let candidate = pending.request.path.clone();
-                    let expected_digest = pending.request.candidate_sha256.clone();
-                    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                    match std::thread::Builder::new().name("model-commit".into()).spawn(move || {
-                        let result = managed_models::commit_checked(&staged, &destination, &candidate, &expected_digest);
-                        let _ = tx.send(result);
-                    }) {
-                        Ok(_) => pending.committing = Some(rx),
-                        Err(error) => {
-                            state.managed_models.finish(&pending.request.operation, "failed", Some(error.to_string()));
-                            done = true;
-                        }
-                    }
-                }
-            }
-            if !done && let Some(rx) = pending.committing.as_ref() {
-                match rx.try_recv() {
-                    Ok(Ok(())) => {
-                        pending.committing = None;
-                        pending.committed = true;
-                    }
-                    Ok(Err(managed_models::CommitError::NotApplied(error))) => {
-                        state.managed_models.finish(&pending.request.operation, "failed", Some(error));
-                        done = true;
-                    }
-                    Ok(Err(managed_models::CommitError::Uncertain(error))) => {
-                        state.managed_models.finish(&pending.request.operation, "uncertain", Some(error));
-                        done = true;
-                    }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        state.managed_models.finish(&pending.request.operation, "uncertain", Some("模型配置提交结果未知；请检查当前模型配置".into()));
-                        done = true;
-                    }
-                }
-            }
-            if !done && pending.committed {
-                if state.stopping.load(Ordering::Acquire) || powered_off
-                    || shutdown_sit.is_some() || shutdown_rest.is_some()
-                    || state.exit_sit.load(Ordering::Acquire) != 0 || model_feedback_lost
-                {
-                    if pending.home_started && matches!(bringup, Bringup::Homing { .. }) {
-                        hold = last_targets;
-                        bringup = Bringup::Ready;
-                    }
-                    state.managed_models.finish(&pending.request.operation, "uncertain",
-                        Some("服务正在关闭或设备采样中断，模型已写入配置但尚未确认切换".into()));
-                    done = true;
-                }
-            }
-            if !done && pending.committed {
-                let driving = if model_motion_active { controller.as_ref().and_then(Controller::driving) } else { None };
-                pending.disturbs |= managed_disturbs(&pending.request.model, driving.as_ref());
-                if model_motion_active && pending.disturbs && bringup == Bringup::Ready && !pending.home_started {
-                    let age_ns = proto::clock::monotonic_ns().saturating_sub(sensors_read_ns);
-                    if sensors_read_ns != 0 && age_ns <= (period * 2).as_nanos() as u64
-                        && let Some(sensors) = coast.last.as_ref()
-                    {
-                        bringup = Bringup::Homing { from: sensors.positions, since: tick_start };
-                        pending.home_started = true;
-                    }
-                } else if !intents.enabled() || !matches!(bringup, Bringup::Homing { .. }) {
-                    let mut prepared = pending.prepared.take().expect("committed model exists");
-                    let result = transfer_precision(&state, &mut controller, &mut prepared.controller);
-                    match result {
-                        Err(error) => state.managed_models.finish(&pending.request.operation, "uncertain", Some(error.to_string())),
-                        Ok(()) => {
-                            if !pending.disturbs && let (Some(new), Some(old)) = (prepared.controller.as_mut(), controller.as_ref()) {
-                                new.carry_over(old);
-                            }
-                            controller = prepared.controller;
-                            policy_params = pending.candidate.clone();
-                            policy_cfg = pending.cfg.clone();
-                            state.policies.store(Arc::new(PolicyNames::of(&policy_cfg)));
-                            state.policy_slots.store(Arc::new(slot_report(&policy_params, &policy_cfg, &slot_errors)));
-                            publish_managed_models(&state, &intents, &controller, &policy_cfg);
-                            state.managed_models.finish(&pending.request.operation, "applied", None);
-                        }
-                    }
-                    done = true;
-                }
-            }
-            if !done { managed_swap = Some(pending); }
+        if let Some(pending) = managed_swap.take() {
+            managed_swap = pending.poll(managed_swap::Tick {
+                state: &state, intents: &intents, controller: &mut controller,
+                policy_params: &mut policy_params, policy_cfg: &mut policy_cfg, slot_errors: &slot_errors,
+                motion_active: model_motion_active,
+                stopping_or_feedback_lost: powered_off || shutdown_sit.is_some() || shutdown_rest.is_some() || model_feedback_lost,
+                bringup: &mut bringup, hold: &mut hold, last_targets: &last_targets,
+                last_sample: coast.last.as_ref(), sensors_read_ns, period, now: tick_start,
+            });
         }
 
         if state.status_bus_fault.load(Ordering::Acquire) {
@@ -5839,12 +5001,7 @@ async fn control_loop<T: RobotIo>(
                 state.exit_sit_succeeded.store(false, Ordering::Release);
                 state.exit_sit.store(EXIT_SIT_DONE, Ordering::Release);
             }
-            let result = safety.set_torque(false).map_err(|error| error.to_string())
-                .and_then(|()| if params.bus.protocol == BusProtocol::Hx {
-                    Ok(())
-                } else {
-                    Err("该舵机总线不支持卸力回读，结果未确认".to_owned())
-                });
+            let result = safety.set_torque(false).map_err(|error| error.to_string());
             match &result {
                 Ok(()) => tracing::warn!("emergency torque release verified"),
                 Err(error) => tracing::error!(%error, "emergency torque release not verified"),
@@ -5932,19 +5089,10 @@ async fn control_loop<T: RobotIo>(
             if let Some(voice) = voice.as_mut() {
                 voice.set_mouth_enabled(state.mouth_sound_enabled.load(Ordering::Relaxed));
                 voice.set_mouth_playlist(state.mouth_playlist.load_full());
-                voice.theremin_settle();
                 voice.update_hold(intents.sound_hold());
                 for tag in intents.take_sounds() { voice.play(tag.as_str(), false); }
                 if let Some(name) = intents.take_sound_clip() { voice.play_clip(Arc::from(name.as_str())); }
                 voice.poll_clip();
-                if let Some(pet) = pet.as_ref() {
-                    while let Some(event) = pet.try_recv_event() {
-                        if matches!(event, pet_detect::PettingEvent::Start)
-                            && !safety.fallen() && controller.as_ref().is_none_or(|controller| !controller.busy())
-                        { voice.play("coo", false); }
-                    }
-                    while pet.try_recv_sound().is_some() {}
-                }
             }
             let observation = match sample_status_devices(&state, &intents, &mut safety,
                                                           &mut device_schedule, period, tick_start + period) {
@@ -6021,7 +5169,6 @@ async fn control_loop<T: RobotIo>(
                             },
                             publish_velocity: publish_measurements, publish_load: false,
                             odom: proto::OdomState { position: odometry.position(), yaw: odometry.yaw() },
-                            theremin: None, chorale: None,
                         });
                     }
                 }
@@ -6052,7 +5199,7 @@ async fn control_loop<T: RobotIo>(
             // A missing policy state is not proof of rest: startup, a scripted action,
             // precision motion, homing and shutdown can all be actively moving the robot.
             let transitions_active = matches!(bringup, Bringup::Homing { .. })
-                || mode_change.is_some() || pending_swap.is_some()
+                || pending_swap.is_some()
                 || shutdown_sit.is_some() || shutdown_rest.is_some()
                 || limp_fall != LimpFall::Idle
                 || controller.as_ref().is_some_and(|controller|
@@ -6433,7 +5580,7 @@ async fn control_loop<T: RobotIo>(
         let autonomous_ready = snapshot.enabled && was_driving && bringup == Bringup::Ready
             && safety.imu_ready() && !powered_off && !snapshot.pose.active
             && shutdown_sit.is_none() && shutdown_rest.is_none()
-            && mode_change.is_none() && pending_swap.is_none()
+            && pending_swap.is_none()
             && state.exit_sit.load(Ordering::Acquire) == 0
             && snapshot.stop_generation == previous_stop_generation
             && controller.as_ref().is_some_and(|controller| !controller.busy() && !controller.is_sitting());
@@ -6741,7 +5888,7 @@ async fn control_loop<T: RobotIo>(
                     && !snapshot.pose.active && bringup == Bringup::Ready
                     && shutdown_sit.is_none() && shutdown_rest.is_none() && !powered_off
                     && state.exit_sit.load(Ordering::Acquire) == 0
-                    && mode_change.is_none() && pending_swap.is_none()
+                    && pending_swap.is_none()
                     && snapshot.stop_generation == previous_stop_generation;
                 if !arrival_action_owns_motion && (fresh.is_some() || !coordinated_tracker.arrived()) {
                     if coordinated_tracker.arrival_action_running() {
@@ -6848,7 +5995,7 @@ async fn control_loop<T: RobotIo>(
                 tracing::warn!("robot.init ignored: the robot is powering off")
             }
             Some(PowerRequest::Init | PowerRequest::GamepadSelect)
-                if params.bus.protocol == BusProtocol::Hx && controller.is_none() =>
+                if controller.is_none() =>
             {
                 tracing::error!("robot.init refused: no validated policy joint HOME");
             }
@@ -7011,7 +6158,7 @@ async fn control_loop<T: RobotIo>(
                 {
                     Err("the skill request was stopped")
                 } else if !intents.enabled() || bringup != Bringup::Ready || shutdown_sit.is_some()
-                    || resume_seated_policy || mode_change.is_some() || pending_swap.is_some()
+                    || resume_seated_policy || pending_swap.is_some()
                     || !was_driving || fresh.is_none() || !safety.imu_ready()
                     || limp_fall != LimpFall::Idle || powered_off
                 {
@@ -7092,7 +6239,6 @@ async fn control_loop<T: RobotIo>(
             } else {
                 intents.sound_hold()
             };
-            voice.theremin_settle();
             voice.update_hold(hold);
             for tag in intents.take_sounds() {
                 voice.play(tag.as_str(), false);
@@ -7108,154 +6254,6 @@ async fn control_loop<T: RobotIo>(
                     && intents.mouth_sound_repeating(),
                 tick_start,
             );
-
-            // Petting: coo, exactly when the prototype coos — not fallen, no scripted move
-            // in flight. The verdict is used bare here (not the armed fall gate): this is a
-            // sound cue, and cooing while face-down would be worse than staying quiet.
-            if let Some(pet) = pet.as_ref() {
-                while let Some(ev) = pet.try_recv_event() {
-                    match ev {
-                        pet_detect::PettingEvent::Start => {
-                            let calm =
-                                !safety.fallen() && controller.as_ref().is_none_or(|c| !c.busy());
-                            if calm {
-                                tracing::info!("petting started");
-                                voice.play("coo", false);
-                            } else {
-                                tracing::debug!("petting detected (ignored: busy or down)");
-                            }
-                        }
-                        pet_detect::PettingEvent::End => tracing::debug!("petting ended"),
-                    }
-                }
-                // Ambient sound events have no consumer until the autonomous brain arrives;
-                // surfaced at debug so mic tuning on a bench has data to look at.
-                while let Some(ev) = pet.try_recv_sound() {
-                    tracing::debug!(event = ?ev, "ambient sound");
-                }
-            }
-        }
-
-        // A drive-mode switch: `robot.setMode`, which the pad's held D-pad up sends.
-        //
-        // The robot goes back to its home pose first and the policies load there, for the reason
-        // the prototype relaunched into pose 0: swapping the network under a moving gait means the
-        // next tick is a different policy's idea of what the legs were doing. Torque stays on
-        // throughout — the robot holds itself up across the swap rather than sitting down.
-        if let Some(code) = intents.take_mode_switch() {
-            let target = mode_of(code);
-            if target == policy_params.mode {
-                tracing::info!(
-                    mode = target.as_str(),
-                    "already in that mode; nothing to switch"
-                );
-            } else if mode_change.is_some() {
-                tracing::warn!(mode = target.as_str(), "a mode switch is already in flight");
-            } else if pending_swap.is_some() || state.managed_models.unresolved() {
-                // The other half of the guard on the policy change below. A change is derived
-                // from the params that are running, so a switch accepted now would rebuild
-                // everything at the home pose and then have the load land on top of it, putting
-                // the old mode's params, networks and slot report back with `robot.mode` still
-                // saying the new one.
-                tracing::warn!(
-                    mode = target.as_str(),
-                    "mode switch refused: a policy change is still loading; ask again when it lands"
-                );
-            } else if shutdown_sit.is_some() || powered_off {
-                // The robot is on its way down. Homing from inside the sit would stand it back
-                // up at gain, and the sit would then cut the torque out from under it: the shape
-                // of #159, by a third door after `robot.init` and the enable-driven bring-up.
-                tracing::warn!(
-                    mode = target.as_str(),
-                    "mode switch refused: the robot is shutting down"
-                );
-            } else {
-                // What happens next depends on where the robot is, so the line a human reads off
-                // it should too: a limp robot swaps where it stands and does not move, and saying
-                // "going home" about that describes a ramp nobody is going to see.
-                if bringup == Bringup::Limp {
-                    tracing::warn!(
-                        from = policy_params.mode.as_str(),
-                        to = target.as_str(),
-                        "mode switch: swapping the policies now; the robot is limp and stays limp"
-                    );
-                } else {
-                    tracing::warn!(
-                        from = policy_params.mode.as_str(),
-                        to = target.as_str(),
-                        "mode switch: going home before loading the other policies"
-                    );
-                }
-                // The prototype's cue, and worth keeping: one quack for walking, two for roller,
-                // so the robot says which mode it is going to without anybody reading a log.
-                if let Some(voice) = voice.as_mut() {
-                    voice.play("chirp", false);
-                    if target == Mode::Roller {
-                        voice.play("chirp", false);
-                    }
-                }
-                mode_change = Some(target);
-            }
-        }
-
-        // A switch in flight, taken from whatever state the robot is in. Every tick rather than
-        // only on the tick the request landed, because the two things it needs are not always
-        // there on that tick, and a request that could not be acted on must wait rather than
-        // vanish: it used to arm `mode_change` and do nothing else on a blind tick, and nothing
-        // looked at `mode_change` again until the robot next homed for some other reason, with
-        // every later request refused as "already in flight".
-        //
-        // Waiting is what makes "the robot went down while a switch was pending" a state of its
-        // own, and the gate for it belongs here rather than in the arms below: every state the
-        // robot can reach while waiting gets the same answer, and none of them can be written
-        // without one. The request site refuses a switch on a robot that is shutting down; a
-        // switch that was already waiting when the shutdown began is that same request arriving
-        // late, and `robot.init` is turned away on this path for the same reason.
-        if let Some(target) = mode_change {
-            if shutdown_sit.is_some() || powered_off {
-                mode_change = None;
-                tracing::warn!(
-                    mode = target.as_str(),
-                    "mode switch dropped: the robot is shutting down"
-                );
-            } else {
-                match bringup {
-                    // Ramping. The end of the ramp does the swap, with the robot still at home.
-                    Bringup::Homing { .. } => {}
-                    // Nothing is moving, so there is no gait to protect and no home to ramp to.
-                    // Swap now and stay limp: `Ready` means torque on and at home, and a ramp
-                    // written to servos nobody powered is neither. Going through `Homing` from
-                    // here used to leave the robot `Ready` with no torque write, so the next
-                    // Start found no bring-up to do and the policy drove a robot that could
-                    // not move.
-                    Bringup::Limp => {
-                        mode_change = None;
-                        load_mode(
-                            target,
-                            &intents,
-                            &mut policy_params,
-                            &mut policy_cfg,
-                            &mut controller,
-                            params.safety.limp_fall,
-                            &state,
-                            &slot_errors,
-                            params.bus.protocol,
-                            Some(policy_home),
-                        );
-                    }
-                    // Home the robot with the machinery `init` and a fall recovery already use: it
-                    // ramps per tick, and `driving` is false until it reaches Ready. From a sample,
-                    // which is where the ramp starts, so a blind tick waits for the next one.
-                    Bringup::Ready => {
-                        if let Some(sensors) = sensors.as_ref() {
-                            bringup = Bringup::Homing {
-                                from: sensors.positions,
-                                since: tick_start,
-                            };
-                        }
-                    }
-                }
-            }
         }
 
         // A policy change: `robot.loadPolicy`. The networks load on their own thread, and where
@@ -7268,15 +6266,15 @@ async fn control_loop<T: RobotIo>(
         // wherever the robot is, carrying the running state across, so a `walk` reset under a
         // seated robot is a config change and not a stand-up.
         if let Some(change) = intents.take_policy_change() {
-            if mode_change.is_some() || pending_swap.is_some() {
+            if pending_swap.is_some() {
                 tracing::warn!("a policy change is already in flight; ignoring this one");
             } else if shutdown_sit.is_some() {
                 tracing::warn!(
-                    change = describe_change(&change),
+                    change = describe_change(&change.value),
                     "policy change refused: the robot is shutting down"
                 );
             } else if let Some(candidate) = candidate_params(
-                &change,
+                &change.value,
                 &policy_params,
                 &params_path,
                 &mut slot_errors,
@@ -7291,31 +6289,30 @@ async fn control_loop<T: RobotIo>(
                     None
                 };
                 let disturbs = controller.as_ref().is_some_and(Controller::precision_active)
-                    || change_disturbs(driving.as_ref(), &change, &policy_cfg, &cfg);
+                    || change_disturbs(driving.as_ref(), &change.value, &policy_cfg, &cfg);
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
                 let load_cfg = cfg.clone();
                 let limp_fall = params.safety.limp_fall;
-                let protocol = params.bus.protocol;
                 let spawned = std::thread::Builder::new()
                     .name("policy-load".to_owned())
                     .spawn(move || {
                         // A receiver that has gone away is a loop that has stopped; nothing
                         // to do with the result then.
                         let _ = tx.send(
-                            try_controller(&load_cfg, limp_fall, protocol, Some(policy_home))
+                            try_controller(&load_cfg, limp_fall, Some(policy_home))
                                 .map_err(|e| e.to_string()),
                         );
                     });
                 match spawned {
                     Err(e) => tracing::error!(
-                        change = describe_change(&change),
+                        change = describe_change(&change.value),
                         error = %e,
                         "cannot start loading the policy; keeping what is running"
                     ),
                     Ok(_) => {
                         if disturbs {
                             tracing::warn!(
-                                change = describe_change(&change),
+                                change = describe_change(&change.value),
                                 driving = %driving.as_ref().map_or_else(String::new, |d| d.to_string()),
                                 "policy change replaces the network driving: going home before swapping"
                             );
@@ -7336,7 +6333,7 @@ async fn control_loop<T: RobotIo>(
                             }
                         } else {
                             tracing::warn!(
-                                change = describe_change(&change),
+                                change = describe_change(&change.value),
                                 driving = %driving.as_ref().map_or_else(|| "nothing".to_owned(), |d| d.to_string()),
                                 "policy change leaves the network driving alone: swapping in place"
                             );
@@ -7357,19 +6354,11 @@ async fn control_loop<T: RobotIo>(
             pending.poll();
         }
 
-        // The sit-then-power-off sequence: `robot.shutdown`, or a genuinely empty pack.
-        // The battery reading is a ~10 s EMA refreshed once a second, so a load sag cannot
-        // reach the floor — a pack that gets there is spent.
         let battery_v = f64::from_bits(state.battery_v.load(Ordering::Relaxed));
-        let battery_empty = params.bus.protocol != BusProtocol::Hx
-            && params.safety.battery_empty_shutdown
-            && battery_v > 0.0
-            && battery_v <= duck_control::model::BATTERY_EMPTY_V;
-        //
         // Latch a power-off requested during a rest until the rest has ended.
         let (shutdown, rest) = if !powered_off && shutdown_sit.is_none()
             && state.exit_sit.load(Ordering::Acquire) == 0 {
-            (intents.take_shutdown() || battery_empty, intents.take_rest())
+            (intents.take_shutdown(), intents.take_rest())
         } else {
             (false, false)
         };
@@ -7391,17 +6380,13 @@ async fn control_loop<T: RobotIo>(
                 && safety.imu_ready() && limp_fall == LimpFall::Idle
                 && let Some(controller) = controller.as_mut().filter(|controller| controller.has_sitstand())
             {
-                let action = if params.bus.protocol == BusProtocol::Hx {
-                    match rest_action::RestAction::load() {
-                        Ok(action) => Ok(Some(action)),
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            tracing::info!("rest: no Studio rest.csv, using the built-in rest pose");
-                            Ok(None)
-                        }
-                        Err(error) => Err(error),
+                let action = match rest_action::RestAction::load() {
+                    Ok(action) => Ok(Some(action)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        tracing::info!("rest: no Studio rest.csv, using the built-in rest pose");
+                        Ok(None)
                     }
-                } else {
-                    Ok(None)
+                    Err(error) => Err(error),
                 };
                 match action {
                     Ok(action) => {
@@ -7451,7 +6436,7 @@ async fn control_loop<T: RobotIo>(
                 && !safety.fallen()
                 && controller.as_ref().is_some_and(|c| c.has_sitstand());
             if can_sit {
-                tracing::warn!(battery_empty, "shutdown: sitting down before power off");
+                tracing::warn!("shutdown: sitting down before power off");
                 // Goodbye peck; non-blocking — it plays out during the sit.
                 if let Some(voice) = voice.as_mut() {
                     voice.play("peck", false);
@@ -7462,7 +6447,7 @@ async fn control_loop<T: RobotIo>(
                     .begin_shutdown_sit();
                 shutdown_sit = Some(tick_start);
             } else {
-                tracing::warn!(battery_empty, "shutdown: cutting torque and powering off");
+                tracing::warn!("shutdown: cutting torque and powering off");
                 cut_torque_before_poweroff(&mut safety);
                 // Goodbye peck; blocking, so it is heard before the poweroff kills this
                 // process's cgroup. The one deliberate block in the loop, on its last tick.
@@ -7746,12 +6731,12 @@ async fn control_loop<T: RobotIo>(
         let other_unsafe_motion = deadman.is_some() || safety.fallen() || in_limp_fall
                 || !snapshot.enabled || bringup != Bringup::Ready || sensors.is_none()
                 || snapshot.pose.active || shutdown_sit.is_some()
-                || mode_change.is_some() || pending_swap.is_some()
+                || pending_swap.is_some()
                 || controller.as_ref().is_none_or(|controller| controller.busy());
         let unsafe_motion = stop_changed || other_unsafe_motion;
         let gamepad_ready = deadman.is_none() && !safety.fallen() && !in_limp_fall
             && snapshot.enabled && bringup == Bringup::Ready && sensors.is_some()
-            && shutdown_sit.is_none() && mode_change.is_none()
+            && shutdown_sit.is_none()
             && pending_swap.is_none() && safety.imu_ready() && !powered_off;
         if state.precision_ready.load(Ordering::Acquire) && previous_gamepad_ready && !gamepad_ready {
             let mut guard = state.human_control.lock();
@@ -7855,7 +6840,6 @@ async fn control_loop<T: RobotIo>(
             && twist_target == [0.0; 3]
             && twist_ema.iter().all(|v| v.abs() < TWIST_IDLE_EPSILON)
             && snapshot.head_age >= idle_yawn.after()
-            && chorale_head.iter().all(|v| v.abs() < 1e-3)
             && controller.as_ref().is_some_and(|c| !c.busy());
         let idle = idle_yawn.tick(tick_start, still, period);
         // Bring the robot up when someone asks it to drive and it has no torque yet.
@@ -7929,26 +6913,6 @@ async fn control_loop<T: RobotIo>(
         } else if let Bringup::Homing { .. } = bringup
             && bringup.homing_target(tick_start, &home).is_none()
         {
-            // Home, and a switch waiting: load the other mode's bundle here, where the robot is
-            // standing still at a known pose with torque on. `Policy::load` validates and warms
-            // up each network, so this blocks the loop for a moment — deliberately, and in the one
-            // place where a stalled command stream costs nothing, because the robot is holding a
-            // pose rather than mid-stride. Missed ticks in that window are expected.
-            if let Some(target) = mode_change.take() {
-                load_mode(
-                    target,
-                    &intents,
-                    &mut policy_params,
-                    &mut policy_cfg,
-                    &mut controller,
-                    params.safety.limp_fall,
-                    &state,
-                    &slot_errors,
-                    params.bus.protocol,
-                    Some(policy_home),
-                );
-            }
-
             tracing::warn!("at the home pose; the policy has the robot");
             bringup = Bringup::Ready;
             hold = home;
@@ -7996,7 +6960,7 @@ async fn control_loop<T: RobotIo>(
                     publish_managed_models(&state, &intents, &controller, &cfg);
                     // Whatever this slot could not do before, it is not doing it now: either
                     // it loaded, or it went back to a default that is known to.
-                    match &change {
+                    match &change.value {
                         intents::PolicyChange::Slot { slot, .. } => slot_errors.clear(*slot),
                         // A reload re-reads every file, so every slot's verdict is fresh again.
                         intents::PolicyChange::ResetAll | intents::PolicyChange::Reload => {
@@ -8013,7 +6977,7 @@ async fn control_loop<T: RobotIo>(
                     )));
                     policy_cfg = cfg;
                     tracing::warn!(
-                        change = describe_change(&change),
+                        change = describe_change(&change.value),
                         loaded = controller.is_some(),
                         in_place = !disturbs,
                         "policy change complete"
@@ -8023,7 +6987,7 @@ async fn control_loop<T: RobotIo>(
                     // `candidate` is dropped, so config, the resolved paths and the running
                     // networks are all still the ones that were working a tick ago.
                     tracing::error!(
-                        change = describe_change(&change),
+                        change = describe_change(&change.value),
                         error = %e,
                         "policy change failed; keeping the policy that was running"
                     );
@@ -8031,9 +6995,9 @@ async fn control_loop<T: RobotIo>(
                     // what `robot.policies` shows the caller polling for an outcome, and what
                     // makes health degraded until the slot is loaded or reset. It does not
                     // make the robot unhealthy — nothing about the release is wrong.
-                    match change {
+                    match &change.value {
                         intents::PolicyChange::Slot { slot, .. } => {
-                            slot_errors.set(slot, e);
+                            slot_errors.set(*slot, e);
                             state.policy_slots.store(Arc::new(slot_report(
                                 &policy_params,
                                 &policy_cfg,
@@ -8300,13 +7264,7 @@ async fn control_loop<T: RobotIo>(
         }
         let mut command = PolicyCommand {
             twist: assisted_twist,
-            // The chorale's sway rides on top of the head command from the preceding tick.
-            head: [
-                head_ema[0] + chorale_head[0],
-                head_ema[1] + chorale_head[1] + idle.pitch,
-                head_ema[2] + chorale_head[2],
-                head_ema[3] + chorale_head[3],
-            ],
+            head: [head_ema[0], head_ema[1] + idle.pitch, head_ema[2], head_ema[3]],
             body: BodyPose {
                 z: body_ema[0],
                 roll: body_ema[1],
@@ -8317,7 +7275,7 @@ async fn control_loop<T: RobotIo>(
         // the same pose before inference, in its HOME-relative command coordinates. The
         // tracked targets still go to the servos below: the policy alone may not reach the
         // precise position required by the camera and initial-position handoff.
-        let manual_head = if params.bus.protocol == BusProtocol::Hx && driving
+        let manual_head = if driving
             && !snapshot.pose.active && !safety.fallen() && !in_limp_fall
             && shutdown_sit.is_none() && shutdown_rest.is_none()
             && controller.as_ref().is_some_and(|controller| !controller.busy() && !controller.is_sitting())
@@ -8541,7 +7499,7 @@ async fn control_loop<T: RobotIo>(
         state.moving.store(moving, Ordering::Relaxed);
         let other_action_busy = controller.as_ref().is_some_and(Controller::busy)
             || matches!(bringup, Bringup::Homing { .. })
-            || shutdown_sit.is_some() || mode_change.is_some() || pending_swap.is_some();
+            || shutdown_sit.is_some() || pending_swap.is_some();
         state.human_other_action_busy.store(other_action_busy, Ordering::Release);
         state.human_action_busy.store(
             other_action_busy || controller.as_ref().is_some_and(Controller::precision_active),
@@ -8566,183 +7524,10 @@ async fn control_loop<T: RobotIo>(
         targets[duck_control::model::MOUTH_INDEX] =
             idle.mouth_target(manual_mouth, driving);
 
-        // The theremin: a hand's distance in front of the beak, turned into a note and a
-        // mouth opening. Before the mouth is written, because while an instrument is up it
-        // *is* what the mouth is doing — the intent from a client is not competing with it.
-        let mut theremin_state = None;
-        if let Some(instrument) = theremin.as_mut() {
-            // Whether an instrument could be picked up right now, for the IPC side to
-            // refuse on. Republished every tick because the sensor can go away under a
-            // running daemon.
-            state.theremin_ready.store(
-                instrument.has_frames() && voice.is_some(),
-                Ordering::Relaxed,
-            );
-            if let Some(active) = intents.take_theremin_request() {
-                instrument.set_active(active);
-            }
-            // Nothing takes the instrument away but asking. Walking used to drop it, because
-            // a captured background is a picture of one spot — with no background there is
-            // nothing to invalidate, and a duck that plays while it walks is a feature.
-            let note = instrument.tick(tick_start);
-            match note {
-                Some(note) => {
-                    let mut block = note.state;
-                    // Silence keeps the last pitch rather than gliding to the bottom of the
-                    // range: a fade at the note you were playing is a note ending, and a fade
-                    // on the way down is a note falling over.
-                    let level = match note.closeness {
-                        Some(closeness) => {
-                            if let Some(voice) = voice.as_mut()
-                                && let Some(hz) = voice.theremin_hz_at(closeness)
-                            {
-                                theremin_hz = hz;
-                            }
-                            block.note_hz = Some(theremin_hz);
-                            1.0
-                        }
-                        None => 0.0,
-                    };
-                    if let Some(voice) = voice.as_mut() {
-                        // Idempotent, so this is also what picks the instrument up on the
-                        // first tick after the request — there is no separate start edge to
-                        // get wrong.
-                        if voice.theremin_start() {
-                            voice.theremin_set(theremin_hz, level, note.mouth);
-                        }
-                    }
-                    // Whatever the policy is doing, unlike the mouth *intent* below. The
-                    // mouth is not part of any policy, and a duck playing a theremin while
-                    // sitting — which is how anyone will first try this — has to be able to
-                    // open its beak: gating on `driving` made the visible half of the whole
-                    // gesture silently absent on a sitting robot.
-                    if snapshot.enabled && bringup == Bringup::Ready {
-                        targets[duck_control::model::MOUTH_INDEX] =
-                            duck_control::model::mouth_target(note.mouth);
-                    }
-                    theremin_state = Some(block);
-                }
-                // The instrument is down. Putting the voice down too is idempotent, so this
-                // covers both "it was just dropped" and "there has never been one".
-                None => {
-                    if let Some(voice) = voice.as_mut() {
-                        voice.theremin_stop();
-                    }
-                }
-            }
-        }
-
-        // The chorale: where in the piece the ensemble is, and this duck's line of it. Before the
-        // mouth, like the theremin, because while a duck is singing its beak is doing that.
-        let mut chorale_state = None;
-        if let Some(ensemble) = chorale.as_mut() {
-            if let Some((active, piece_pin)) = intents.take_chorale_request() {
-                ensemble.set_active(active, tick_start, piece_pin);
-            }
-            for heard in intents.take_chorale_heard() {
-                ensemble.heard(&heard, tick_start);
-            }
-            let tick = ensemble.tick(tick_start);
-            if let Some(advertise) = tick.advertise {
-                // Handed to whatever `btd` connection is subscribed. Only when it changes, which
-                // is about once a beat rather than fifty times a second.
-                let _ = state.chorale_tx.send(advertise);
-            }
-            // The mouth: a target from the vowel being sung, written on every tick **while a
-            // chorale is up** — which is the bug this replaced. Writing it only while a note
-            // actually sounded left the target at whatever the hold pose had put there between
-            // notes, so a beak could simply stay open.
-            //
-            // "While a chorale is up" and not "while this robot may sing", which was the *second*
-            // bug: owning the mouth whenever `[chorale] accept` was true meant the trigger could
-            // not open it any more, on a robot that was not singing and might never sing. Opting in
-            // grants the chorale nothing until it is actually running.
-            let mut head_target = [0.0f64; 4];
-            let mouth_target = match tick.singing {
-                Some((part, beats)) => {
-                    if let Some(voice) = voice.as_mut()
-                        && voice.sing_start(ensemble.score(), part)
-                    {
-                        voice.sing_at(beats, true);
-                    }
-                    let line = ensemble.score().line(part);
-                    let (mut low, mut high) = (127.0f64, 0.0f64);
-                    let mut current = None;
-                    for note in line {
-                        low = low.min(f64::from(note.midi));
-                        high = high.max(f64::from(note.midi));
-                        if beats >= note.start_beat && beats < note.end_beat() {
-                            current = Some(*note);
-                        }
-                    }
-                    match current {
-                        Some(note) => {
-                            // Where this note sits in the duck's own line, for the head lift.
-                            let reach = ((f64::from(note.midi) - low) / (high - low).max(1.0))
-                                .clamp(0.0, 1.0);
-                            head_target = chorale::head_expression(beats, reach);
-                            // The audio releases the last 8% of a note so a repeated pitch
-                            // re-articulates; the beak does the same, visibly — without this a
-                            // run of same-vowel notes reads as one long weird note.
-                            let sung = (beats - note.start_beat) / note.beats;
-                            if sung < 0.92 {
-                                note.vowel.open()
-                            } else {
-                                note.vowel.open() * 0.2
-                            }
-                        }
-                        // Between notes: beak closed, but keep swaying — a singer breathing is
-                        // still part of the choir.
-                        None => {
-                            head_target = chorale::head_expression(beats, 0.0);
-                            0.0
-                        }
-                    }
-                }
-                None => {
-                    if let Some(voice) = voice.as_mut() {
-                        voice.sing_stop();
-                    }
-                    0.0
-                }
-            };
-            if ensemble.active() {
-                // Slewed, not snapped. A vowel is a step — `ah` is 0.90 and `mm` is 0.05 — and a
-                // servo asked to jump between them on a 20 ms tick twitches rather than sings.
-                // The head rides the same slew: the sway targets are already smooth sinusoids,
-                // and the slew is what makes the *start and stop* of singing gentle.
-                let alpha = (period.as_secs_f64() / CHORALE_MOUTH_TAU_S).clamp(0.0, 1.0);
-                chorale_mouth += (mouth_target - chorale_mouth) * alpha;
-                for (offset, target) in chorale_head.iter_mut().zip(head_target) {
-                    *offset += (target - *offset) * alpha;
-                }
-                if snapshot.enabled && bringup == Bringup::Ready {
-                    targets[duck_control::model::MOUTH_INDEX] =
-                        duck_control::model::mouth_target(chorale_mouth);
-                }
-                chorale_state = Some(proto::ChoraleState {
-                    listening: true,
-                    part: tick.singing.map(|(part, _)| part.as_str().to_owned()),
-                    beats: tick.singing.map(|(_, beats)| beats),
-                    joining: tick.joining,
-                    voices: tick.voices as u32,
-                });
-            } else {
-                // Nothing on the wire and nothing on the servo: the mouth belongs to whoever else
-                // wants it, which is the trigger — and the head settles back to where it was
-                // asked to look, through the same slew rather than a snap.
-                chorale_mouth = 0.0;
-                let alpha = (period.as_secs_f64() / CHORALE_MOUTH_TAU_S).clamp(0.0, 1.0);
-                for offset in chorale_head.iter_mut() {
-                    *offset += (0.0 - *offset) * alpha;
-                }
-            }
-        }
-
         let head_takeover = snapshot.maze.is_some() || !snapshot.enabled || snapshot.pose.active
             || safety.fallen() || in_limp_fall || shutdown_sit.is_some() || shutdown_rest.is_some()
             || state.exit_sit.load(Ordering::Acquire) != 0 || powered_off
-            || bringup != Bringup::Ready || mode_change.is_some() || pending_swap.is_some()
+            || bringup != Bringup::Ready || pending_swap.is_some()
             || controller.as_ref().is_none_or(|controller| controller.busy() || controller.is_sitting())
             || (driving && !matches!(policy_label.as_ref(), "stand" | "walk" | "velstand"));
         let head_available = !head_takeover && driving && !inference_failed && bringup == Bringup::Ready;
@@ -8760,13 +7545,13 @@ async fn control_loop<T: RobotIo>(
                 && snapshot.enabled && !autonomous_paused && !in_limp_fall && !snapshot.pose.active
                 && shutdown_sit.is_none() && shutdown_rest.is_none() && !powered_off
                 && state.exit_sit.load(Ordering::Acquire) == 0 && bringup == Bringup::Ready
-                && mode_change.is_none() && pending_swap.is_none()
+                && pending_swap.is_none()
                 && snapshot.stop_generation == intents.snapshot().stop_generation;
             let failed_arrival_step = inference_failed && coordinated_tracker.arrived()
                 && snapshot.enabled && !safety.fallen() && !in_limp_fall && !snapshot.pose.active
                 && shutdown_sit.is_none() && shutdown_rest.is_none() && !powered_off
                 && state.exit_sit.load(Ordering::Acquire) == 0 && bringup == Bringup::Ready
-                && mode_change.is_none() && pending_swap.is_none()
+                && pending_swap.is_none()
                 && snapshot.stop_generation == intents.snapshot().stop_generation;
             if !arrival_action_owns_motion && !failed_arrival_step
                 && (head_takeover || !coordinated_tracker.arrived())
@@ -8881,8 +7666,8 @@ async fn control_loop<T: RobotIo>(
                 && current.enabled && current.stop_generation == snapshot.stop_generation
                 && state.exit_sit.load(Ordering::Acquire) == 0 && !safety.fallen() && !in_limp_fall
                 && !current.pose.active && bringup == Bringup::Ready && !powered_off
-                && shutdown_sit.is_none() && shutdown_rest.is_none() && mode_change.is_none()
-                && pending_swap.is_none() && theremin_state.is_none() && chorale_state.is_none()
+                && shutdown_sit.is_none() && shutdown_rest.is_none()
+                && pending_swap.is_none()
                 && current.coordinated_tracking.as_ref().is_some_and(|tracking|
                     Some(tracking.sequence) == coordinated_tracking_sequence
                         && tracking.fresh && tracking.params.camera.is_some())
@@ -8962,7 +7747,6 @@ async fn control_loop<T: RobotIo>(
                 && jaw_available && jaw.is_none() && !coordinated_mouth.active()
                 && !maintenance_holding && !write_guard.emergency_release_active()
                 && !write_guard.maintenance_transition_blocked() && !write_guard.status_blocked()
-                && theremin_state.is_none() && chorale_state.is_none()
                 && fresh.as_ref().is_some_and(|sample| sample.positions[duck_control::model::MOUTH_INDEX].is_finite())
                 && current.enabled && current.stop_generation == snapshot.stop_generation
                 && current.mouth < proto::mouth_gesture::PRESSURE_START
@@ -9320,8 +8104,6 @@ async fn control_loop<T: RobotIo>(
                     position: odometry.position(),
                     yaw: odometry.yaw(),
                 },
-                theremin: theremin_state.clone(),
-                chorale: chorale_state.clone(),
             });
         }
 
@@ -9409,8 +8191,7 @@ async fn control_loop<T: RobotIo>(
         }
     }
     if let Some(pending) = managed_swap.take() {
-        let status = if pending.committed || pending.committing.is_some() { "uncertain" } else { "failed" };
-        state.managed_models.finish(&pending.request.operation, status, Some("控制服务已停止".into()));
+        pending.stop(&state.managed_models);
     }
     if let Some(request) = state.managed_models.take() {
         state.managed_models.finish(&request.operation, "failed", Some("控制服务已停止".into()));
@@ -9446,7 +8227,7 @@ async fn control_loop<T: RobotIo>(
             && !safety.fallen() && safety.imu_ready()
             && state.consecutive_errors.load(Ordering::Relaxed) == 0;
         let released = finish_exit(&mut safety, safe_to_position, state.exit_head_timing).await.is_ok();
-        state.exit_release_verified.store(released && state.has_hx_bus, Ordering::Release);
+        state.exit_release_verified.store(released, Ordering::Release);
     }
     if !shutdown_after_maintenance && !state.low_voltage_lock.requires_rearm() {
         if let Err(error) = LimpFall::Idle.apply_position_p_gain(&mut safety, fall_position_gains) {
@@ -10089,8 +8870,7 @@ fn is_motion_intent(call: &proto::Call) -> bool {
         | proto::Call::RobotPose(_) | proto::Call::RobotMouth(_) | proto::Call::RobotAccessoryTrigger(_) | proto::Call::RobotWingFlap(_)
         | proto::Call::RobotSound(_)
         | proto::Call::RobotSoundClip(_)
-        | proto::Call::RobotTheremin(_) | proto::Call::RobotChorale(_)
-        | proto::Call::RobotShutdown | proto::Call::RobotSetMode(_)
+        | proto::Call::RobotShutdown
         | proto::Call::RobotLoadPolicy(_) | proto::Call::RobotReloadPolicies
         | proto::Call::RobotSetSkill(_) | proto::Call::RobotRemoveSkill(_))
 }
@@ -10099,7 +8879,7 @@ fn is_motion_intent(call: &proto::Call) -> bool {
 fn is_manual_movement(call: &proto::Call) -> bool {
     matches!(call,
         proto::Call::RobotMove(_) | proto::Call::RobotHead(_) | proto::Call::RobotLook(_)
-        | proto::Call::RobotPose(_) | proto::Call::RobotDo(_) | proto::Call::RobotSetMode(_) | proto::Call::RobotWingFlap(_)
+        | proto::Call::RobotPose(_) | proto::Call::RobotDo(_) | proto::Call::RobotWingFlap(_)
         | proto::Call::RobotPrecisionMove(proto::PrecisionMoveParams::Start { .. }))
 }
 
@@ -10153,9 +8933,6 @@ async fn handle_session(
     // channel and a state stream, so the loop below waits on whichever speaks first.
     let mut states: Option<tokio::sync::broadcast::Receiver<proto::RobotState>> = None;
     let mut devices: Option<tokio::sync::broadcast::Receiver<proto::DeviceObservation>> = None;
-    // What to advertise, once `btd` has subscribed. A second stream on the same connection, which
-    // is why the read loop selects over a pair of options rather than one receiver.
-    let mut beacons: Option<tokio::sync::broadcast::Receiver<proto::ChoraleAdvertise>> = None;
     let mut decimate = Duration::ZERO;
     let mut _subscription: Option<telemetry::Subscription> = None;
     let mut _device_subscription: Option<telemetry::Subscription> = None;
@@ -10163,61 +8940,12 @@ async fn handle_session(
     let mut next_device_due: Option<Instant> = None;
 
     loop {
-        // Three things can happen: a request arrives, a state frame is due for a subscriber, or a
-        // beacon is due for `btd`. Written as nested selects rather than one, because the two
-        // streams are independent options and a client normally has neither.
-        let line = match (states.as_mut(), beacons.as_mut()) {
-            (None, None) => lines.next_line().await?,
-            (None, Some(rx)) => {
-                tokio::select! {
-                    line = lines.next_line() => line?,
-                    received = rx.recv() => {
-                        match received {
-                            Ok(advertise) => {
-                                write_line(
-                                    &mut write_half,
-                                    &proto::Request::notify(&proto::Call::ChoraleBeaconSet(advertise)),
-                                )
-                                .await?;
-                            }
-                            // Lagged: `btd` fell behind on beats. The newest beacon is the only
-                            // one worth having — an old beat is a beat that has already passed.
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                                tracing::debug!(dropped = n, "chorale subscriber fell behind");
-                            }
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
-                        }
-                        continue;
-                    }
-                }
-            }
-            (Some(rx), beacon_rx) => {
-                let mut pending = beacon_rx;
+        let line = match states.as_mut() {
+            None => lines.next_line().await?,
+            Some(rx) => {
                 let mut pending_devices = devices.as_mut();
                 tokio::select! {
                     line = lines.next_line() => line?,
-                    received = async {
-                        match pending.as_mut() {
-                            Some(rx) => rx.recv().await,
-                            // Never resolves, so the select falls to the other arms.
-                            None => std::future::pending().await,
-                        }
-                    } => {
-                        match received {
-                            Ok(advertise) => {
-                                write_line(
-                                    &mut write_half,
-                                    &proto::Request::notify(&proto::Call::ChoraleBeaconSet(advertise)),
-                                )
-                                .await?;
-                            }
-                            Err(tokio::sync::broadcast::error::RecvError::Lagged(n)) => {
-                                tracing::debug!(dropped = n, "chorale subscriber fell behind");
-                            }
-                            Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
-                        }
-                        continue;
-                    }
                     received = rx.recv() => {
                         match received {
                             Ok(frame) => {
@@ -10362,7 +9090,6 @@ async fn handle_session(
                                 intents.set_enabled(false);
                                 let _ = intents.take_power_request();
                                 let _ = intents.take_reboot_motors();
-                                let _ = intents.take_mode_switch();
                                 proto::IntentResult::already(proto::LOW_VOLTAGE_REARMED)
                             }
                             Ok(false) => proto::IntentResult::refused("电压尚未稳定恢复"),
@@ -10425,7 +9152,6 @@ async fn handle_session(
                     intents.set_enabled(false);
                     let _ = intents.take_power_request();
                     let _ = intents.take_reboot_motors();
-                    let _ = intents.take_mode_switch();
                     state.emergency_relax.request(request.id.is_some())
                 })
             };
@@ -10810,13 +9536,6 @@ async fn handle_session(
                                 };
                                 if result.accepted && replacing_owner {
                                     clear_human_intents(&intents);
-                                    let _ = intents.take_mode_switch();
-                                    if intents.take_theremin_request() == Some(false) {
-                                        intents.request_theremin(false);
-                                    }
-                                    if matches!(intents.take_chorale_request(), Some((false, _))) {
-                                        intents.request_chorale(false, None);
-                                    }
                                 }
                                 if result.accepted && !already_owner
                                     && params.source == proto::HumanControlSource::Gamepad
@@ -10944,6 +9663,19 @@ async fn handle_session(
                     request.id.clone().map(|id| proto::Response::ok(Some(id), &proto::IntentResult::refused("manual movement is disabled on the active page")))
                 } else if !allowed {
                     request.id.clone().map(|id| proto::Response::ok(Some(id), &proto::IntentResult::refused("another control source owns the robot")))
+                } else if let proto::Call::RobotRebootMotors(params) = call {
+                    request.id.clone().map(|id| {
+                        let result = if state.physical_bus == Some(BusProtocol::Hx) {
+                            proto::IntentResult::refused("HX 舵机不支持重启")
+                        } else {
+                            if access == human_control::Access::Owner {
+                                guard.mark_action();
+                            }
+                            intents.request_reboot_motors(params.ids.clone());
+                            proto::IntentResult::accepted()
+                        };
+                        proto::Response::ok(Some(id), &result)
+                    })
                 } else if matches!(call, proto::Call::RobotGamepadSelect)
                     && (access != human_control::Access::Owner || session.source() != Some(proto::HumanControlSource::Gamepad))
                 {
@@ -11028,12 +9760,6 @@ async fn handle_session(
             }
             continue;
         };
-
-        if let Ok(proto::Call::ChoraleSubscribe) = &call {
-            // `btd` asking what to put on the air. One connection carries both directions: this
-            // stream down, and `chorale.heard` notifications up.
-            beacons = Some(state.chorale_tx.subscribe());
-        }
 
         if let Ok(proto::Call::RobotSubscribe(params)) = &call {
             decimate = params
@@ -11231,12 +9957,6 @@ fn apply_intent(state: &RobotState, intents: &Intents, call: &proto::Call) -> bo
         }
         proto::Call::RobotMouth(p) => {
             intents.set_mouth(*p);
-            true
-        }
-        // A beacon `btd` heard. A notification because it is one-way and frequent, and because
-        // there is nothing to say back about a beat.
-        proto::Call::ChoraleHeard(p) => {
-            intents.heard_chorale(p.clone());
             true
         }
         // A skill as a notification: how a client spells "the button is held" — `padd`
@@ -11917,25 +10637,27 @@ fn dispatch(
     call: &proto::Call,
 ) -> proto::Response {
     // Serialize admission and legacy config writes, without taking a lock on the control loop.
-    let _policy_gate = if matches!(call, proto::Call::RobotApplyModel(_) | proto::Call::RobotSetMode(_)
+    let _policy_gate = if matches!(call, proto::Call::RobotApplyModel(_)
         | proto::Call::RobotLoadPolicy(_) | proto::Call::RobotReloadPolicies
         | proto::Call::RobotSetSkill(_) | proto::Call::RobotRemoveSkill(_)) {
-        match state.managed_models.gate.try_lock() {
+        let gate = match state.managed_models.gate.try_lock() {
             Ok(guard) => Some(guard),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                return if matches!(call, proto::Call::RobotApplyModel(_)) {
-                    proto::Response::ok(Some(id), &proto::ApplyModelResult {
-                        accepted: false, operation_id: None, reason: Some("另一项策略操作正在进行".into()),
-                    })
-                } else {
-                    proto::Response::ok(Some(id), &proto::IntentResult::refused("另一项策略操作正在进行"))
-                };
-            }
+            Err(std::sync::TryLockError::WouldBlock) => None,
             Err(std::sync::TryLockError::Poisoned(_)) => panic!("policy admission mutex poisoned"),
+        };
+        if gate.is_none() || intents.policy_work_pending() {
+            return if matches!(call, proto::Call::RobotApplyModel(_)) {
+                proto::Response::ok(Some(id), &proto::ApplyModelResult {
+                    accepted: false, operation_id: None, reason: Some("另一项策略操作正在进行".into()),
+                })
+            } else {
+                proto::Response::ok(Some(id), &proto::IntentResult::refused("另一项策略操作正在进行"))
+            };
         }
+        gate
     } else { None };
     if state.managed_models.unresolved() && matches!(call,
-        proto::Call::RobotSetMode(_) | proto::Call::RobotLoadPolicy(_) |
+        proto::Call::RobotLoadPolicy(_) |
         proto::Call::RobotReloadPolicies | proto::Call::RobotSetSkill(_) | proto::Call::RobotRemoveSkill(_)) {
         return proto::Response::ok(Some(id), &proto::IntentResult::refused("模型更新正在进行"));
     }
@@ -12057,49 +10779,6 @@ fn dispatch(
             )
         }
 
-        // Picking the theremin up, or putting it down. Refused here for what this side can
-        // already know — no voice, no depth frames, the feature switched off — and *not* for
-        // circumstance: the loop puts the instrument down by itself when the robot starts
-        // walking or goes over, which is a thing that happens after the answer.
-        //
-        // Note what the answer does not promise: arming. That takes about half a second of
-        // depth frames, because the theremin's zero is whatever is in front of the duck at
-        // that moment, and one frame is not a background. Whether it took, and the one
-        // refusal a player will actually hit — a hand already in front of the beak — arrive
-        // in `robot.state`'s theremin block.
-        proto::Call::RobotTheremin(p) => {
-            let result = if !state.has_voice {
-                proto::ThereminResult {
-                    accepted: false,
-                    reason: Some("this robot has no voice to play a theremin in".to_owned()),
-                }
-            } else if p.active && !state.theremin_allowed {
-                proto::ThereminResult {
-                    accepted: false,
-                    reason: Some(
-                        "the theremin is off by default — turn `[theremin] enabled` on with \
-                         `robotctl configure`, which offers the robotd restart it needs"
-                            .to_owned(),
-                    ),
-                }
-            } else if p.active && !state.theremin_ready.load(Ordering::Relaxed) {
-                proto::ThereminResult {
-                    accepted: false,
-                    reason: Some(
-                        "no depth frames — the ToF sensor is not delivering (is tofd running?)"
-                            .to_owned(),
-                    ),
-                }
-            } else {
-                intents.request_theremin(p.active);
-                proto::ThereminResult {
-                    accepted: true,
-                    reason: None,
-                }
-            };
-            proto::Response::ok(Some(id), &result)
-        }
-
         // A sound is queued for the loop's next tick. Never refused for *circumstance* —
         // unlike a skill it moves nothing, and a chirp out of a fallen robot is
         // diagnostics, not danger — but refused when this robot has no voice at all, the
@@ -12140,31 +10819,6 @@ fn dispatch(
             proto::Response::ok(Some(id), &proto::IntentResult::accepted())
         }
 
-        // Switch drive mode. Refused here for the two things this side knows: a mode nobody has
-        // heard of, and a robot with no policy to switch between — the loop arbitrates the rest.
-        //
-        // "Already in that mode" is an acceptance rather than a refusal: the caller asked for a
-        // state and that state is what they get, and a pad held a beat too long should not report
-        // an error.
-        proto::Call::RobotSetMode(p) => {
-            let target = match p.mode.as_str() {
-                "walk" => Some(Mode::Walk),
-                "roller" => Some(Mode::Roller),
-                _ => None,
-            };
-            let result = match target {
-                None => proto::IntentResult::refused("mode must be \"walk\" or \"roller\""),
-                Some(_) if state.policies.load().walk.is_none() => proto::IntentResult::refused(
-                    "no policy on this robot, so there is nothing to switch between",
-                ),
-                Some(mode) => {
-                    intents.request_mode_switch(mode_code(mode));
-                    proto::IntentResult::accepted()
-                }
-            };
-            proto::Response::ok(Some(id), &result)
-        }
-
         // What each slot is running, from where, and why it is not running what was asked. Served
         // from the snapshot the control loop publishes, so it answers during startup too rather
         // than racing the first load.
@@ -12175,7 +10829,7 @@ fn dispatch(
         proto::Call::RobotPolicies => proto::Response::ok(
             Some(id),
             &proto::PoliciesResult {
-                mode: mode_of(state.mode.load(Ordering::Relaxed))
+                mode: Mode::Walk
                     .as_str()
                     .to_owned(),
                 enabled: state.policy_enabled,
@@ -12248,7 +10902,7 @@ fn dispatch(
         proto::Call::RobotMode => proto::Response::ok(
             Some(id),
             &proto::ModeResult {
-                mode: mode_of(state.mode.load(Ordering::Relaxed))
+                mode: Mode::Walk
                     .as_str()
                     .to_owned(),
             },
@@ -12259,56 +10913,6 @@ fn dispatch(
         // The acknowledgement carries the policy identity: it is constant for the life of the
         // process, so sending it once here costs nothing, where putting it on every frame
         // would allocate two strings per tick on the control thread.
-        // Start or stop looking for other ducks. Refused for what this side can know: no voice to
-        // sing with, and — the one that matters — a robot whose config has not opted in. A chorale
-        // moves the mouth and the head, so an un-opted-in robot does not merely decline, it never
-        // goes on the air at all.
-        proto::Call::RobotChorale(p) => {
-            let result = if !state.chorale_accepted {
-                proto::ChoraleResult {
-                    accepted: false,
-                    reason: Some(
-                        "this robot has not opted in to singing with others (`[chorale] accept` \
-                         in robotd.toml)"
-                            .to_owned(),
-                    ),
-                }
-            } else if !state.has_voice {
-                proto::ChoraleResult {
-                    accepted: false,
-                    reason: Some("this robot has no voice to sing with".to_owned()),
-                }
-            } else if let Some(id) = p.piece.filter(|id| !chorale::known_piece(*id)) {
-                // Refused at the door with the catalogue, rather than accepted into the coin:
-                // a pin that silently did not pin is exactly the confusion it exists to end.
-                proto::ChoraleResult {
-                    accepted: false,
-                    reason: Some(format!(
-                        "piece {id} is not on this robot — it has {}",
-                        chorale::piece_catalogue()
-                    )),
-                }
-            } else {
-                intents.request_chorale(p.active, p.piece);
-                proto::ChoraleResult {
-                    accepted: true,
-                    reason: None,
-                }
-            };
-            proto::Response::ok(Some(id), &result)
-        }
-
-        // `btd` subscribing to what to advertise. The stream itself is set up by the caller; this
-        // only acknowledges, and is deliberately not refused for a robot that has not opted in —
-        // `btd` may subscribe at boot and the answer can change without it reconnecting.
-        proto::Call::ChoraleSubscribe => proto::Response::ok(
-            Some(id),
-            &proto::ChoraleResult {
-                accepted: true,
-                reason: None,
-            },
-        ),
-
         proto::Call::RobotSubscribe(_) => {
             let policies = state.policies.load();
             proto::Response::ok(
@@ -12429,12 +11033,6 @@ fn dispatch(
             proto::Response::ok(Some(id), &result)
         }
 
-        // Never refused: a robot with a tripped servo is exactly the one that needs it.
-        proto::Call::RobotRebootMotors(p) => {
-            intents.request_reboot_motors(p.ids.clone());
-            proto::Response::ok(Some(id), &proto::IntentResult::accepted())
-        }
-
         proto::Call::RobotHealth => proto::Response::ok(Some(id), &state.health()),
         proto::Call::RobotSafeToRestart => proto::Response::ok(Some(id), &state.safe_to_restart()),
         proto::Call::RobotModelApi => proto::Response::ok(
@@ -12443,12 +11041,6 @@ fn dispatch(
                 model_api: MODEL_API,
             },
         ),
-        // No media stack, so no session can be live. `mediad` owns the real answer
-        // (architecture.md §5.2); reporting `false` here is honest for now, and the updater
-        // treats unknown as false anyway.
-        proto::Call::RobotRemoteSessionActive => {
-            proto::Response::ok(Some(id), &proto::SessionActiveResult { active: false })
-        }
         proto::Call::Hello(_) => proto::Response::ok(
             Some(id),
             &proto::HelloResult {

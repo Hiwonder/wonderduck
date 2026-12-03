@@ -3,8 +3,7 @@
 //! Everything between [`RobotIo::read`] and [`RobotIo::write`] is pure computation over
 //! plain data, which is what makes the loop testable without a robot.
 //!
-//! [`Sensors`] combines joints and a valid IMU sample at the backend boundary. Dynamixel
-//! reads them together; HX combines its servo transaction with the latest independent I2C sample.
+//! Sensors combine motor feedback with a board IMU measurement.
 
 use std::time::Instant;
 
@@ -22,10 +21,7 @@ pub struct Sensors {
     pub positions: [f64; NUM_JOINTS],
     /// Joint velocities, rad/s.
     pub velocities: [f64; NUM_JOINTS],
-    /// Present current magnitude, mA. The sign is dropped by whichever driver fills this —
-    /// [`crate::bus`] takes the absolute value as it unpacks the word — because what every
-    /// consumer so far wants is load. It is not recoverable from `velocities`: a joint holding
-    /// a squat or a foot taking weight is near-zero velocity at non-zero current.
+    /// Present current magnitude in mA, including load while a joint holds still.
     pub currents_ma: [f64; NUM_JOINTS],
     /// Exact HX status registers from the control read; absent for other backends.
     pub servo_status: Option<[duck_ipc_proto::ServoStatus; NUM_JOINTS]>,
@@ -269,7 +265,7 @@ pub struct SlowSensors {
     pub temps_c: [f64; NUM_JOINTS],
 }
 
-/// Repeated IMU observations: identical payloads on Dynamixel, unchanged device clocks on I2C.
+/// Repeated IMU observations from the serial bus or an unchanged I2C device clock.
 ///
 /// Two numbers, because they answer two different questions and only one of them is worth
 /// waking someone for. The *total* says how often the board has repeated itself over the whole
@@ -380,7 +376,7 @@ pub trait RobotIo {
     /// a running value of 200.
     fn set_gain(&mut self, kp: u16) -> Result<()>;
 
-    /// Set a temporary native position P byte, independently of the Dynamixel gain scale.
+    /// Set the temporary native HX position P byte.
     /// Unsupported backends must refuse instead of pretending that a fall softened them.
     fn set_position_p_gain(&mut self, _kp: u8) -> Result<()> {
         Err(IoError::Bus(
@@ -433,7 +429,6 @@ pub trait RobotIo {
     fn reboot(&mut self, id: u8) -> Result<()>;
 
     /// Supply voltage and case temperatures. HX reuses its complete control-read cache;
-    /// Dynamixel needs another transaction because its registers are outside the main block.
     fn slow_sensors(&mut self) -> Result<SlowSensors>;
 
     /// Optional backend diagnostics within the remaining control-cycle budget.

@@ -7,7 +7,6 @@
 //! The control path it holds — model, bus, [`io::RobotIo`], observations, policy, safety — is
 //! implemented in this crate.
 
-pub mod bus;
 pub mod accel_calibration;
 pub mod execution_timing;
 pub mod fall;

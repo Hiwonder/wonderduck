@@ -26,9 +26,6 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// Where a release is mounted.
-pub const RELEASE_DIR: &str = "/opt/robot/daemon/current";
-
 /// Where the official policy set lives — **outside the release directory**, on purpose.
 ///
 /// A gait retrain should not need a daemon release, and a daemon fix should not re-download six
@@ -41,16 +38,6 @@ pub const RELEASE_DIR: &str = "/opt/robot/daemon/current";
 /// symlink beside a `releases/` directory is exactly the shape the updater already swaps
 /// atomically.
 pub const POLICY_DIR: &str = "/opt/robot/policies/current";
-
-/// Where the duck detector lives — outside the release, the way [`POLICY_DIR`] is, and for the
-/// same reason: the model is trained and published elsewhere (`pollen-robotics/duck_detector`,
-/// on the Hub as `pollen-robotics/microduck-duck-detector`), a retrain is a tag rather than a
-/// daemon release, and a daemon fix should not re-ship fourteen megabytes of unchanged weights.
-///
-/// Seeded by the release's own `scripts/seed-detector.sh`, moved past with
-/// `robotctl duck-detector update`; `current` is a symlink beside a `releases/` directory, the layout
-/// the policies use and the updater swaps atomically.
-pub const DETECTOR_DIR: &str = "/opt/robot/detector/current";
 
 /// Where policies fetched from the Hub one at a time live — `robotctl policy load <slot> <repo>`.
 ///
@@ -68,35 +55,36 @@ pub mod gamepad_idle;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Params {
+    #[serde(deserialize_with = "configuration_table")]
     pub bus: Bus,
     pub control: Control,
     pub update_gate: UpdateGate,
+    #[serde(deserialize_with = "configuration_table")]
     pub policy: PolicyParams,
     pub safety: SafetyParams,
     pub audio: AudioParams,
-    pub theremin: ThereminParams,
     pub head_imu: HeadImuParams,
-    pub chorale: ChoraleParams,
     pub idle: IdleParams,
     pub media: MediaParams,
-    ///
-    /// `[detect]` until 2026-09: in `robotctl configure` that read as "detect what?", one line
-    /// from `chorale.accept`. Named for what it detects. The alias keeps a file written under the
-    /// old name loading; the editor renames the section the next time it saves that file.
-    #[serde(alias = "detect")]
-    pub duck_detector: DuckDetectorParams,
     /// Which pad button runs which skill. `padd` reads this, not `robotd`.
     pub pad: PadParams,
-    /// Posing the head from the pad's own IMU. `padd` reads this too.
-    ///
-    /// Named for what it is, in full, because `[head_imu]` is two sections up and is the IMU *in*
-    /// the robot's head: the two were `imu_head` and `head_imu` for a while, and that is a name
-    /// apart, not a difference. The alias keeps a file written under the old name loading; the
-    /// editor renames the section the next time it saves that file.
+    /// Compatibility with settings saved by older gamepad control software.
     #[serde(alias = "imu_head")]
     pub pad_imu_head_control: PadImuHeadControlParams,
     /// How fast full stick deflection drives the robot. `padd` reads this as well.
     pub pad_drive: PadDriveParams,
+}
+
+/// Hardware and drive configuration use named fields. Serde's struct visitor also
+/// accepts positional arrays, including an empty array that would select all defaults.
+fn configuration_table<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    toml::Table::deserialize(deserializer)?
+        .try_into()
+        .map_err(serde::de::Error::custom)
 }
 
 /// The pad's walking speed limits: what full stick deflection asks for, per axis and per
@@ -105,7 +93,7 @@ pub struct Params {
 /// Each axis has a bound per direction, signed in the robot's own frame — `vx` forward, `vy` to
 /// the left, `vyaw` counter-clockwise seen from above — so a `_min` is the bound in the negative
 /// direction and is itself negative (or zero, to forbid that direction). The stick is linear
-/// between centre and either bound. Walk mode only: roller mode keeps its own shaping.
+/// between centre and either bound.
 ///
 /// This is what the *pad* asks for, not a limit on the robot. A `robot.move` from anywhere else
 /// is not bounded by it, and the policy only follows commands inside the range it was trained
@@ -167,10 +155,9 @@ impl PadDriveParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct PadImuHeadControlParams {
-    /// Whether head + drive follows the pad IMU when available.
+    /// Former switch for gamepad-tilt head control.
     pub enabled: bool,
-    /// Head radians per pad radian. One is "the head turns as far as the pad did"; more makes a
-    /// small wrist movement a large head movement. The head's own travel limit still applies.
+    /// Gain previously applied to the gamepad tilt.
     pub gain: f64,
 }
 
@@ -585,48 +572,6 @@ impl Default for MediaParams {
     }
 }
 
-/// `[duck_detector]` — finding other ducks in the camera.
-///
-/// **Read by `mediad`, not by `robotd`**, which is a first for this file: the frames are on
-/// `mediad`'s tee and perception belongs next to the sensor. It lives here anyway, because this is
-/// the file `robotctl configure` edits and a robot has one place where its switches are — a second
-/// config file for the second daemon that wants one is how a fleet ends up with settings nobody can
-/// find.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct DuckDetectorParams {
-    /// Off by default. The detector costs ~50 ms of CPU per frame and some heat; a robot that
-    /// nothing asks to look for ducks should not be paying for it.
-    pub enabled: bool,
-    /// Where to look, and therefore *what runs it*: a `.rknn` goes to the NPU, an `.onnx` runs on
-    /// the CPU. Absent means the installed set under [`DETECTOR_DIR`], NPU first — see
-    /// [`DuckDetectorParams::models`].
-    pub model: Option<PathBuf>,
-    /// Frames per second to run the detector at.
-    ///
-    /// **2 Hz is a thermal number, not a taste.** Flat out on a Radxa Zero 3 this reaches 95 °C and
-    /// the CPU throttles to 408 MHz, which is a robot that walks badly to see well. Two looks a
-    /// second is plenty for "is there a duck over there", and costs about a tenth of one core.
-    pub hz: f64,
-    /// Confidence a detection needs, against **this** model.
-    ///
-    /// A quantised model's output tensor carries its own scale, so the number that means 0.9 on the
-    /// float model does not mean 0.9 here — the INT8 scores of the shipped model saturate around
-    /// 1.4. Tuned on the board, not inherited from training.
-    pub threshold: f32,
-}
-
-impl Default for DuckDetectorParams {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            model: None,
-            hz: 2.0,
-            threshold: 0.35,
-        }
-    }
-}
-
 impl MediaParams {
     /// The bitrate the daemon will actually start at.
     pub fn bitrate_resolved(&self) -> u32 {
@@ -647,117 +592,6 @@ impl MediaParams {
                 self.quality.fps(),
             ),
             MediaSource::Test => TEST_PATTERN_GEOMETRY,
-        }
-    }
-}
-
-impl DuckDetectorParams {
-    /// The models to try, best first. Empty when the detector is off.
-    ///
-    /// **A list, not a choice**, because whether the NPU works is not something this file can know.
-    /// The `.rknn` is preferred — it is why the detector is cheap — but a board whose NPU is
-    /// disabled in its device tree (which is how Armbian ships the Radxa Zero 3) or which never ran
-    /// `setup-npu.sh` has no runtime to load it with. Falling through to the `.onnx` means such a
-    /// board still sees, on the CPU, instead of logging one warning and doing nothing for ever.
-    ///
-    /// An explicit `model` is the operator being specific, so it is tried alone.
-    ///
-    /// **Not filtered on existence.** A board whose set was never seeded — first install with no
-    /// network — has neither file, and an empty list here would read as "detector off" in
-    /// `mediad`'s journal when the truth is "detector on, model missing". Letting the loader fail
-    /// on the path names the directory and what fills it.
-    pub fn models(&self) -> Vec<PathBuf> {
-        if !self.enabled {
-            return Vec::new();
-        }
-        if let Some(path) = &self.model {
-            if is_none_sentinel(path) {
-                return Vec::new();
-            }
-            return vec![path.clone()];
-        }
-        let set = PathBuf::from(DETECTOR_DIR);
-        DETECTOR_FILES.iter().map(|name| set.join(name)).collect()
-    }
-}
-
-/// The two files a detector set holds, NPU first. `scripts/seed-detector.sh` and
-/// `updater::policy::DETECTOR_FILES` download exactly this list, and a test in each place holds
-/// them together.
-pub const DETECTOR_FILES: [&str; 2] = ["duck_detect.rknn", "duck_detect.onnx"];
-
-/// `[chorale]` — several ducks singing one piece.
-///
-/// `accept` is **false by default, and that is the whole section.** A chorale is not only a sound:
-/// it moves the mouth and it moves the head. A robot that began animating because another robot
-/// walked into the room would be doing motion nobody asked for, in someone's living room, and two
-/// people's ducks in a café have no business pairing up. Off also means *invisible* rather than
-/// visibly declining — a duck that has not opted in puts nothing on the air at all.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct ChoraleParams {
-    /// Whether this robot may sing with others at all. `false` — and it is derived rather than
-    /// written out, so that the default cannot be changed by editing one word.
-    pub accept: bool,
-}
-
-/// `[theremin]` — the ToF theremin: what counts as a hand, and where the depth frames come
-/// from.
-///
-/// The interesting field is `statuses`, and it is the reason this section exists at all. ST
-/// documents 5 and 9 as "range valid", and a build that believes only those stops seeing a
-/// hand at about 30 cm on this sensor — past that a moving hand comes back as 4 or 13,
-/// *consistency failed*, carrying a distance that is fine for a pitch. That took a bench
-/// session to find, so the set is configurable: a duck whose theremin has a short reach wants
-/// more codes in, and one that plays phantom notes at nothing wants fewer.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct ThereminParams {
-    /// Master switch. **Off by default**: the theremin is a party trick, and a duck that
-    /// nobody asked to play one should not be reaching for the depth stream at all. Turning
-    /// it on grants the *ability* to pick the instrument up — that still takes
-    /// `robot.theremin` — on a duck where somebody wants it and the ToF is known good.
-    pub enabled: bool,
-    /// `tofd`'s depth stream.
-    pub socket: PathBuf,
-    /// Nearest playable range, metres.
-    pub near_m: f64,
-    /// Farthest playable range, metres.
-    pub far_m: f64,
-    /// Fewest zones that make a hand.
-    pub min_zones: usize,
-    /// ST status bytes whose distance is believed. See the section docs — this is the one
-    /// that decides how far the instrument reaches.
-    pub statuses: Vec<u8>,
-    /// How long a note is held through a sensor dropout, milliseconds. This is what keeps a
-    /// flickering zone from chopping a note into gravel.
-    pub hold_ms: u64,
-}
-
-impl Default for ThereminParams {
-    fn default() -> Self {
-        let hand = kinematics::hand::Config::default();
-        Self {
-            enabled: false,
-            socket: PathBuf::from(duck_ipc_proto::socket::TOF),
-            near_m: hand.near_m,
-            far_m: hand.far_m,
-            min_zones: hand.min_zones,
-            statuses: hand.statuses,
-            hold_ms: hand.hold.as_millis() as u64,
-        }
-    }
-}
-
-impl ThereminParams {
-    /// The hand-detection config these params describe.
-    pub fn hand(&self) -> kinematics::hand::Config {
-        kinematics::hand::Config {
-            near_m: self.near_m,
-            far_m: self.far_m,
-            min_zones: self.min_zones,
-            statuses: self.statuses.clone(),
-            hold: std::time::Duration::from_millis(self.hold_ms),
         }
     }
 }
@@ -788,7 +622,7 @@ pub struct HeadImuParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct AudioParams {
-    /// Master switch: no sounds, no mic worker.
+    /// Enable audio playback.
     pub enabled: bool,
     /// ALSA playback device — the TLV320AIC3104 codec.
     pub device: String,
@@ -803,16 +637,6 @@ pub struct AudioParams {
     /// it is the audible "robotd is running"; off for anyone who restarts the daemon all
     /// day and would rather it did so quietly.
     pub greet: bool,
-    /// Listen for petting on the onboard mic and coo about it. Absent means **off**: the
-    /// per-mode resolution the prototype shipped (on for walking) cooed at every incidental
-    /// head scratch, which wore thin fast. Set `true` to opt in.
-    pub pet_detect: Option<bool>,
-    /// The petting classifier. Absent means the release's copy; the literal `"none"`
-    /// disables it outright.
-    pub pet_model: Option<PathBuf>,
-    /// Probability above which petting starts, and below which it ends (hysteresis).
-    pub pet_enter_threshold: f32,
-    pub pet_exit_threshold: f32,
 }
 
 impl Default for AudioParams {
@@ -824,24 +648,11 @@ impl Default for AudioParams {
             player: PathBuf::from("aplay"),
             bank: PathBuf::from("/var/lib/robot/sounds"),
             greet: true,
-            pet_detect: None,
-            pet_model: None,
-            pet_enter_threshold: 0.95,
-            pet_exit_threshold: 0.85,
         }
     }
 }
 
 impl AudioParams {
-    /// Whether the mic worker runs, resolved against the drive mode.
-    pub fn pet_detect_resolved(&self, _mode: Mode) -> bool {
-        // Off unless asked for, in either mode. It used to resolve per mode as the prototype's
-        // launcher did (on for walking, off for the roller) — and cooing at every incidental
-        // head scratch turned out to be more annoying than charming in daily use. The mode is
-        // still passed so flipping this back is a one-line change, not a signature change.
-        self.pet_detect.unwrap_or(false)
-    }
-
     /// Preserve named ALSA PCMs and use device 0 for existing hardware card settings.
     pub fn capture_device(&self) -> String {
         if let Some(device) = &self.capture_device {
@@ -854,34 +665,20 @@ impl AudioParams {
             self.device.clone()
         }
     }
-
-    /// The classifier path, or `None` when disabled with the `"none"` sentinel.
-    pub fn pet_model_resolved(&self) -> Option<PathBuf> {
-        match &self.pet_model {
-            Some(p) if is_none_sentinel(p) => None,
-            Some(p) => Some(p.clone()),
-            None => Some(PathBuf::from(RELEASE_DIR).join("models/pet_detect.onnx")),
-        }
-    }
 }
 
-/// Which drive configuration this robot runs. One robot, two personalities: legs, or the
-/// roller. They differ in policies *and* tuning, so the mode is one switch here rather than
-/// six paths an operator has to keep consistent — the prototype's launcher kept two whole
-/// command lines for the same reason. Switching is an edit plus `systemctl restart robotd`.
+/// Drive mode accepted in the startup configuration.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     #[default]
     Walk,
-    Roller,
 }
 
 impl Mode {
     pub fn as_str(self) -> &'static str {
         match self {
             Mode::Walk => "walk",
-            Mode::Roller => "roller",
         }
     }
 }
@@ -896,8 +693,7 @@ pub struct PolicyParams {
     /// install/rollback cycles at a bench — and it is distinct from a policy that was wanted
     /// and could not be loaded, which is unhealthy.
     pub enabled: bool,
-    /// `walk` (default) or `roller`. Changes which policies load *and* the tuning defaults
-    /// below — every unset field resolves per mode, so a roller robot needs one line.
+    /// Walking is the supported drive mode.
     pub mode: Mode,
     /// Policy paths. Absent means the mode's default inside the release directory, so a
     /// normal update ships them; point one elsewhere to try a build without cutting a
@@ -910,14 +706,13 @@ pub struct PolicyParams {
     /// Commanded sit↔stand (posture flag in the twist `vx` slot). Sit toggle, shutdown sit
     /// and the seated-boot rise all need it.
     pub sitstand: Option<PathBuf>,
-    /// Phase-scripted ground pick. In roller mode this slot holds the crouch.
+    /// Phase-scripted ground pick.
     pub ground_pick: Option<PathBuf>,
     pub kick_left: Option<PathBuf>,
     pub kick_right: Option<PathBuf>,
     /// Episodic forward roll. Ships by default in both modes, as the prototype now does.
     pub roulade: Option<PathBuf>,
-    /// Scales raw policy output into a joint offset. Absent resolves per mode: 0.9 walking
-    /// (the prototype's alpha default), 0.8 roller.
+    /// Scale raw policy output into a joint offset (default 0.9).
     pub action_scale: Option<f64>,
     pub standing_action_scale: f64,
     /// Standing runs softer, at this fraction of `gain`.
@@ -926,20 +721,18 @@ pub struct PolicyParams {
     pub gain: u16,
     /// First-order low-pass on the head joint targets, `1.0` = pass-through. Default 0.5
     /// in both modes — the value the alpha policies are *trained* with, so it must match
-    /// or transfer degrades. (The roller preset used to ship it off; the prototype rebased
-    /// its roller line on the alpha defaults, and this follows.)
+    /// or transfer degrades.
     pub head_lowpass: Option<f64>,
     /// Same, for the ten leg joints. Walking default 0.7.
     pub legs_lowpass: Option<f64>,
     /// One ground-pick cycle, seconds. The move ends at the set's `end_phase`.
     /// Absent resolves from the installed set's phase-encoded
-    /// entry for this mode, else 4.0 walking, 3.0 roller (the crouch).
+    /// entry, then 4.0 seconds.
     pub ground_pick_period: Option<f64>,
     /// Phase at which the loaded pickup hands back. An explicit value overrides the
     /// installed set, allowing a custom policy to complete its own return window.
     pub ground_pick_end_phase: Option<f64>,
-    /// Action scale while the ground pick runs. Absent: the set's entry, else 1.0 walking,
-    /// 0.8 roller.
+    /// Scale of the phase-scripted ground pick (default 1.0).
     pub ground_pick_action_scale: Option<f64>,
     /// Gain multiplier while the ground pick runs.
     pub ground_pick_gain_ratio: f64,
@@ -979,8 +772,7 @@ pub fn is_none_sentinel(path: &std::path::Path) -> bool {
 ///
 /// Deliberately *only* the zero-command family. `walk` and `stand` are the fallback pair chosen
 /// by command magnitude, `sitstand` is latched and driven internally by the shutdown sit and the
-/// seated-boot rise, and `ground_pick` writes a scripted phase rather than a constant. Those stay
-/// where they are until something needs them not to; see `docs/ideas/policy-moves.md`.
+/// seated-boot rise, and `ground_pick` writes a scripted phase rather than a constant.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillDef {
@@ -1141,9 +933,8 @@ pub struct SetPolicy {
     /// sit↔stand is trained on a 2 s slewed target, so the seat is a ~2 s glide; the shutdown sit
     /// waits twice that before cutting torque.
     pub ramp_s: Option<f64>,
-    /// Which drive mode this policy belongs to. Absent means walking. The roller crouch is the
-    /// ground pick of `"roller"` mode, and the two must not be confused with each other.
-    pub mode: Option<Mode>,
+    /// Drive configuration declared by the model publisher. Untagged models default to walk.
+    pub mode: Option<String>,
     /// The command block: how the daemon is meant to drive this network.
     pub command: Option<SetCommand>,
 }
@@ -1155,7 +946,7 @@ pub struct SetPolicy {
 /// - absent or `"constant"`: the skill family — a fixed twist for the window, `idle` on the way
 ///   back. Every kick, the roulade, and every community one-shot so far.
 /// - `"phase"`: `[cos 2πφ, sin 2πφ, 0]` with φ advancing from 0 over `period_s` seconds and the
-///   move handing back at `end_phase`. The ground pick, and the roller crouch.
+///   move handing back at `end_phase`. The walking ground pick.
 /// - `"posture_flag"`: one slot carries `sit` or `stand`. The sit↔stand.
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default)]
@@ -1228,11 +1019,9 @@ impl SetPolicy {
         self.encoding() == Some("posture_flag")
     }
 
-    /// The mode this policy belongs to; absent means walking.
-    pub fn mode(&self) -> Mode {
-        self.mode.unwrap_or_default()
+    fn supports_walk(&self) -> bool {
+        self.mode.as_deref().is_none_or(|mode| mode == "walk")
     }
-
     /// **An episodic policy on a constant command**: what becomes a skill on its own.
     ///
     /// A phase-encoded one does not — it is the ground pick, whose command the daemon generates,
@@ -1268,20 +1057,18 @@ impl SetPolicy {
 }
 
 impl SetManifest {
-    /// The ground pick of one mode, if the set declares it: the phase-encoded episodic entry
-    /// tagged with that mode (walking when untagged). The first one wins, and a set that lists
-    /// two for the same mode has made a mistake this cannot see.
-    pub fn ground_pick(&self, mode: Mode) -> Option<PhaseTiming> {
+    /// Timing from the first walking ground-pick entry in the installed set.
+    pub fn ground_pick(&self) -> Option<PhaseTiming> {
         self.policies
             .iter()
-            .filter(|p| p.mode() == mode)
+            .filter(|p| p.supports_walk())
             .find_map(|p| p.phase_timing())
     }
 
     /// The sit↔stand's timing, if the set declares it. The sitstand is mode-independent — both
     /// presets load the same network — so the first scripted posture-flag entry is it.
     pub fn sitstand(&self) -> Option<SitStandTiming> {
-        self.policies.iter().find_map(|p| p.sitstand_timing())
+        self.policies.iter().filter(|p| p.supports_walk()).find_map(|p| p.sitstand_timing())
     }
 
     /// The entries that are skills on their own: episodic, constant-command, and not named as
@@ -1302,7 +1089,7 @@ impl SetManifest {
     pub fn skills(&self) -> impl Iterator<Item = &SetPolicy> {
         self.policies
             .iter()
-            .filter(|p| p.is_zero_command_skill())
+            .filter(|p| p.supports_walk() && p.is_zero_command_skill())
             .filter(|p| !DAEMON_OWNED_SKILLS.contains(&p.skill_name().as_str()))
     }
 }
@@ -1492,7 +1279,7 @@ impl std::fmt::Display for Slot {
 /// `[policy]` with every absent field resolved against the mode's defaults.
 ///
 /// This is what the rest of `robotd` consumes — nothing downstream should ever have to ask
-/// "walk or roller?" to know the action scale.
+/// which defaults apply to the action scale.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedPolicy {
     pub enabled: bool,
@@ -1648,30 +1435,6 @@ impl PolicyParams {
             }
         };
 
-        let (walk_default, stand, sitstand, ground_pick) = match self.mode {
-            // The velstand gait (set v5) walks on a twist and stands still at zero command,
-            // so no standing network is loaded by default: with `stand` unset the walking
-            // policy runs at every velocity. `alpha_walking.onnx` + `alpha_stand.onnx` stay
-            // in the set for a board that loads them back by hand.
-            Mode::Walk => (
-                "velstand.onnx",
-                None,
-                Some("alpha_sitstand.onnx"),
-                Some("alpha_ground_pick.onnx"),
-            ),
-            // The prototype's roller preset, since rebased on the alpha defaults: roller
-            // policy, crouch on the ground-pick trigger, and everything else — sit/stand,
-            // kicks, the trained low-pass — as the walking mode has it. `stand` stays
-            // unloaded, deliberately: the prototype loads the standing network in roller
-            // mode and then skips every standing transition while `roller_mode` is set, so
-            // it never runs — not loading it is the same robot without the dead session.
-            Mode::Roller => (
-                "roller.onnx",
-                None,
-                Some("alpha_sitstand.onnx"),
-                Some("roller_crouch.onnx"),
-            ),
-        };
 
         // What each skill slot reports is what the skill of that name will run — derived from the
         // list rather than resolved beside it, so `robot.policies` cannot name a file the robot is
@@ -1685,7 +1448,7 @@ impl PolicyParams {
         };
 
         // The set's own timing for the two networks the daemon drives itself, for this mode.
-        let pick = manifest.and_then(|m| m.ground_pick(self.mode));
+        let pick = manifest.and_then(|m| m.ground_pick());
         let seat = manifest.and_then(|m| m.sitstand());
 
         ResolvedPolicy {
@@ -1693,20 +1456,17 @@ impl PolicyParams {
             mode: self.mode,
             // An explicit `walk = "none"` is a supported posture-only configuration. An
             // omitted value still resolves to the mode's walking default.
-            walk: path(&self.walk, Some(walk_default)),
-            velstand: (self.mode == Mode::Walk).then(|| path(&self.velstand, None)).flatten(),
-            velstand_available: self.mode == Mode::Walk
-                && !self.velstand.as_deref().is_some_and(is_none_sentinel),
-            stand: path(&self.stand, stand),
-            sitstand: path(&self.sitstand, sitstand),
-            ground_pick: path(&self.ground_pick, ground_pick),
+            walk: path(&self.walk, Some("velstand.onnx")),
+            velstand: path(&self.velstand, None),
+            velstand_available: !self.velstand.as_deref().is_some_and(is_none_sentinel),
+
+            stand: path(&self.stand, None),
+            sitstand: path(&self.sitstand, Some("alpha_sitstand.onnx")),
+            ground_pick: path(&self.ground_pick, Some("alpha_ground_pick.onnx")),
             kick_left: skill_file("kick_left"),
             kick_right: skill_file("kick_right"),
             roulade: skill_file("roulade"),
-            action_scale: self.action_scale.unwrap_or(match self.mode {
-                Mode::Walk => 0.9,
-                Mode::Roller => 0.8,
-            }),
+            action_scale: self.action_scale.unwrap_or(0.9),
             standing_action_scale: self.standing_action_scale,
             standing_gain_ratio: self.standing_gain_ratio,
             gain: self.gain,
@@ -1715,10 +1475,7 @@ impl PolicyParams {
             ground_pick_period: self
                 .ground_pick_period
                 .or(pick.map(|t| t.period_s))
-                .unwrap_or(match self.mode {
-                    Mode::Walk => 4.0,
-                    Mode::Roller => 3.0,
-                }),
+                .unwrap_or(4.0),
             ground_pick_end_phase: self
                 .ground_pick_end_phase
                 .or(pick.map(|t| t.end_phase))
@@ -1726,10 +1483,7 @@ impl PolicyParams {
             ground_pick_action_scale: self
                 .ground_pick_action_scale
                 .or(pick.and_then(|t| t.action_scale))
-                .unwrap_or(match self.mode {
-                    Mode::Walk => 1.0,
-                    Mode::Roller => 0.8,
-                }),
+                .unwrap_or(1.0),
             ground_pick_gain_ratio: self.ground_pick_gain_ratio,
             sitstand_rise_s: seat.map_or(DEFAULT_SITSTAND_RISE_S, |t| t.rise_s),
             sitstand_ramp_s: seat.map_or(DEFAULT_SITSTAND_RAMP_S, |t| t.ramp_s),
@@ -1752,10 +1506,6 @@ pub struct SafetyParams {
     pub deadman_ms: u64,
     /// The gain limp-fall yields at — low enough to give way rather than fight the floor.
     pub gain_limp: u16,
-    /// Sit down and power the machine off when the battery EMA reaches the empty floor
-    /// (6.6 V — `duck_control::model::BATTERY_EMPTY_V`). The EMA moves over ~10 s, so a
-    /// load sag cannot trip it.
-    pub battery_empty_shutdown: bool,
 
     /// Go limp *while falling*, to land soft instead of fighting the floor all the way
     /// down. **Off by default** since the velstand gait became the default walk (set v5):
@@ -1836,7 +1586,6 @@ impl Default for SafetyParams {
             fall_debounce_ms: 200,
             deadman_ms: 500,
             gain_limp: 50,
-            battery_empty_shutdown: true,
             limp_fall: false,
             limp_fall_tilt_z: -0.90,
             limp_fall_predict_z: -0.5,
@@ -1853,25 +1602,21 @@ impl Default for SafetyParams {
 
 /// Serial protocol used by the motor/IMU bus.
 ///
-/// `dynamixel` is the shipped XL330 path. `hx` selects the HX broadcast adapter; it requires
-/// HX firmware that implements sync read/write and an IMU exposing the shared 12-byte block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum BusProtocol {
-    Dynamixel,
     Hx,
 }
 
 impl Default for BusProtocol {
     fn default() -> Self {
-        Self::Dynamixel
+        Self::Hx
     }
 }
 
 impl BusProtocol {
     pub const fn as_str(self) -> &'static str {
         match self {
-            Self::Dynamixel => "dynamixel",
             Self::Hx => "hx",
         }
     }
@@ -1888,23 +1633,6 @@ pub struct Bus {
     /// Serial port the servos and the IMU board share. The Radxa Zero 3W wires them to
     /// `/dev/ttyS2`.
     pub port: String,
-    /// Read the bus with fast sync read (protocol 2.0 instruction 0x8A) rather than a plain
-    /// sync read: the sixteen devices append their blocks to one status packet instead of
-    /// each sending its own, which is fifteen packet headers and fifteen bus turnarounds off
-    /// every tick.
-    ///
-    /// On by default, because that is what this robot's hardware does and a setting nobody
-    /// has to find is worth more than a saving nobody gets. It is a setting rather than a
-    /// constant because the instruction is a property of *firmware* — XL330 v46 or newer, and
-    /// the `imu_to_dxl` board has to implement it too — so a board built before either is the
-    /// one case this code cannot talk its way out of. Turning it off is the whole remedy.
-    ///
-    /// The symptom of getting it wrong is unambiguous, which is why the default can be the
-    /// brave one: a device that does not implement 0x8A does not answer at all, so *every*
-    /// read times out rather than some of them returning something plausible. The loop reports
-    /// the bus drops, `update_gate` sees an unhealthy robot, and a release that turned this on
-    /// against firmware that cannot do it is rolled back on its own.
-    pub fast_sync_read: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1973,10 +1701,9 @@ pub struct UpdateGate {
 impl Default for Bus {
     fn default() -> Self {
         Self {
-            protocol: BusProtocol::Dynamixel,
+            protocol: BusProtocol::Hx,
             position_p_gain: 15,
             port: "/dev/ttyS2".into(),
-            fast_sync_read: true,
         }
     }
 }
@@ -2072,7 +1799,7 @@ impl Params {
     /// Native gains only for the HX fall sequence. Ordinary policy selection (including
     /// Stand's 0.8 ratio) must not lower the native running gain.
     pub fn fall_position_gains(&self) -> Result<Option<FallPositionGains>, &'static str> {
-        if self.bus.protocol != BusProtocol::Hx || !self.safety.limp_fall {
+        if !self.safety.limp_fall {
             return Ok(None);
         }
         if self.bus.position_p_gain == 0 || self.policy.gain == 0 {
@@ -2128,11 +1855,13 @@ impl Params {
                         source,
                     });
                 };
-                tracing::warn!(
-                    path = %path.display(),
-                    ignored = %ignored.join(", "),
-                    "this build has no such keys; they are ignored and their values do nothing"
-                );
+                if !ignored.is_empty() {
+                    tracing::warn!(
+                        path = %path.display(),
+                        ignored = %ignored.join(", "),
+                        "this build has no such keys; they are ignored and their values do nothing"
+                    );
+                }
                 // Pruned, and what is left still does not parse — a real error sharing a file
                 // with an inert one. This reports the real one, which costs the position: serde
                 // is now looking at a table rather than at the text. The alternative was worse.
@@ -2251,21 +1980,26 @@ pub struct FallPositionGains {
 fn without_unknown_keys(text: &str) -> Option<(Result<Params, toml::de::Error>, Vec<String>)> {
     let mut table: toml::Table = text.parse().ok()?;
     let mut ignored: Vec<String> = Vec::new();
+    if table.get("bus").and_then(toml::Value::as_table)
+        .is_some_and(|bus| bus.contains_key("fast_sync_read") && !bus.contains_key("protocol"))
+    {
+        let error = serde::de::Error::custom("set bus.protocol explicitly before migrating fast_sync_read");
+        return Some((Err(error), ignored));
+    }
 
     table.retain(|section, value| {
-        let Some(fields) = value.as_table_mut() else {
-            // A bare value at the top level — `hz = 50` written outside any section, which is
-            // the shape a hand-edit takes when someone forgets the header. No registry key can
-            // name it, and reporting it by its bare name is what tells them why.
-            ignored.push(section.to_string());
-            return false;
-        };
         if !registry::has_section(section) {
-            // Reported as the section rather than as each of its keys: `[chorale]` is one
-            // decision someone made, not four mistakes.
-            ignored.push(format!("[{section}]"));
+            ignored.push(if value.is_table() {
+                format!("[{section}]")
+            } else {
+                section.to_string()
+            });
             return false;
         }
+        let Some(fields) = value.as_table_mut() else {
+            // Keep known sections for typed deserialization, even if they have the wrong shape.
+            return true;
+        };
         fields.retain(|key, _| {
             if registry::entry_for(&format!("{section}.{key}")).is_some() {
                 true
@@ -2284,4 +2018,46 @@ fn without_unknown_keys(text: &str) -> Option<(Result<Params, toml::de::Error>, 
     }
     ignored.sort();
     Some((toml::Value::Table(table).try_into::<Params>(), ignored))
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_settings_cannot_mask_malformed_bus_or_policy_sections() {
+        let path = std::env::temp_dir().join(format!("robotd-invalid-section-{}.toml", std::process::id()));
+        for invalid in ["bus = 'dynamixel'", "[[bus]]\nprotocol = 'dynamixel'", "bus = []",
+                        "bus = ['hx']", "policy = 'roller'", "policy = []"] {
+            let text = format!("{invalid}\n[theremin]\nenabled = false\n");
+            std::fs::write(&path, &text).unwrap();
+            assert!(Params::load(&path, true).is_err(), "{invalid}");
+            assert!(edit::Model::from_text(&path, &text).is_err(), "{invalid}");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn current_boards_accept_legacy_feature_settings_and_reject_incompatible_hardware() {
+        let path = std::env::temp_dir().join(format!("robotd-migration-{}.toml", std::process::id()));
+        let legacy = "[duck_detector]\nenabled = false\n[detect]\nenabled = true\n[bus]\nprotocol = 'hx'\nfast_sync_read = true\n[theremin]\nenabled = true\n\
+                      [chorale]\naccept = true\n[audio]\npet_detect = true\npet_model = 'old.onnx'\n\
+                      pet_enter_threshold = 0.9\npet_exit_threshold = 0.8\ngreet = false\n";
+        std::fs::write(&path, legacy).unwrap();
+        let params = Params::load(&path, true).unwrap();
+        assert_eq!(params.bus.protocol, BusProtocol::Hx);
+        assert!(!params.audio.greet);
+        let rendered = edit::Model::from_text(&path, legacy).unwrap().rendered();
+        assert!(!rendered.contains("theremin") && !rendered.contains("chorale"));
+        assert!(!rendered.contains("[detect]") && !rendered.contains("duck_detector"));
+        assert!(!rendered.contains("pet_") && !rendered.contains("fast_sync_read"));
+        assert!(!toml::from_str::<Params>(&rendered).unwrap().audio.greet);
+        for invalid in ["[bus]\nprotocol = 'dynamixel'", "[bus]\nfast_sync_read = true",
+                        "[policy]\nmode = 'roller'"] {
+            std::fs::write(&path, format!("[chorale]\naccept = true\n{invalid}")).unwrap();
+            assert!(Params::load(&path, true).is_err(), "{invalid}");
+            assert!(edit::Model::from_text(&path, invalid).is_err(), "{invalid}");
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 }

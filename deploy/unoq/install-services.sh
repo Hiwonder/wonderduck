@@ -11,8 +11,10 @@ if [ "$(id -u)" -ne 0 ] || [ "$root" != /home/wonderduck/wonderduck ]; then
 fi
 
 test -x "$root/target/release/robotd"
-test -r "$board/robotd.toml"
-test -r "$board/robotd.models.json"
+if [ ! -r "$config/robotd.toml" ] && [ ! -r "$board/robotd.toml" ]; then
+    echo "Supply the calibrated UNO Q robotd.toml in $config or $board." >&2
+    exit 1
+fi
 if systemctl is-active --quiet robotd.service; then
     echo "robotd.service is active." >&2
     exit 1
@@ -24,12 +26,15 @@ if [ ! -d "$config" ]; then
 fi
 if [ ! -e "$config/robotd.toml" ]; then
     (
-        umask 027
+        staged=$(mktemp "$config/.robotd.toml.XXXXXX")
+        trap 'rm -f -- "$staged"' EXIT
         sed -e 's@^port = "/dev/wonderduck-bus"$@port = "/run/wonderduck-unoq/bus"@' \
             -e '/^\[audio\]/,/^\[/s@^device = "default"$@device = "plughw:ArduinoImolaHPH,1"\ncapture_device = "plughw:ArduinoImolaHPH,2"@' \
-            "$board/robotd.toml" > "$config/robotd.toml"
+            "$board/robotd.toml" > "$staged"
+        chgrp arduino "$staged"
+        chmod 0640 "$staged"
+        ln -- "$staged" "$config/robotd.toml"
     )
-    chgrp arduino "$config/robotd.toml"
 fi
 for source in "$board"/robotd.*.json "$board/device-version.json"; do
     [ -f "$source" ] || continue

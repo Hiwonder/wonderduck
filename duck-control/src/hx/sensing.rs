@@ -254,44 +254,6 @@ impl HxIo {
         Ok(())
     }
 
-    pub fn configure_fixed_accel_calibration(
-        &mut self,
-        calibration: &crate::accel_calibration::FixedAccelCalibration,
-    ) -> Result<()> {
-        self.reject_host_calibration()?;
-        self.configure_fixed_accel_calibration_at(calibration, self.imu_device_id())
-    }
-
-    pub(super) fn configure_fixed_accel_calibration_at(
-        &mut self, calibration: &crate::accel_calibration::FixedAccelCalibration, id: u8,
-    ) -> Result<()> {
-        if id != IMU_DXL_ID {
-            return Err(IoError::Bus("accelerometer calibration file is bound to ID200".into()));
-        }
-        let before = self.read_register_block(id, 16, 32)?;
-        let (flags, generation, bias, scale) = diagnostics::decode_accel_calibration(&before)?;
-        if flags == 1 && bias == calibration.bias_g && scale == calibration.scale {
-            return Ok(());
-        }
-        let next_generation = generation.checked_add(1)
-            .ok_or_else(|| IoError::Bus("MCU accelerometer RAM generation overflow".into()))?;
-        let mut params = vec![16];
-        params.extend_from_slice(&calibration.wire_configuration(generation));
-        let frames = self.exchange(packet(id, WRITE, &params)?, &[id], 32)?;
-        let Some(frame) = frames.first().filter(|_| frames.len() == 1) else {
-            return Err(IoError::Bus("MCU accelerometer calibration acknowledgement missing".into()));
-        };
-        let (flags, actual_generation, bias, scale) = diagnostics::decode_accel_calibration(&frame.data)?;
-        if flags != 1 || actual_generation != next_generation
-            || bias != calibration.bias_g || scale != calibration.scale
-            || self.read_register_block(id, 16, 32)? != frame.data
-        {
-            return Err(IoError::Bus("MCU RAM accelerometer calibration readback mismatch".into()));
-        }
-        tracing::info!(?bias, ?scale, "saved MCU RAM accelerometer calibration loaded");
-        Ok(())
-    }
-
     pub(super) fn wait_for_imu_ready_at(&mut self, id: u8) -> Result<()> {
         let deadline = Instant::now() + Duration::from_millis(500);
         loop {
@@ -329,51 +291,6 @@ impl HxIo {
                 return Err(IoError::Bus("MCU saved gyro calibration did not become ready".into()));
             }
             std::thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    pub fn configure_fixed_gyro_calibration(
-        &mut self,
-        calibration: &crate::gyro_calibration::FixedGyroCalibration,
-    ) -> Result<()> {
-        self.reject_host_calibration()?;
-        self.configure_fixed_gyro_calibration_at(calibration, self.imu_device_id())
-    }
-
-    fn configure_fixed_gyro_calibration_at(
-        &mut self, calibration: &crate::gyro_calibration::FixedGyroCalibration, id: u8,
-    ) -> Result<()> {
-        if id != IMU_DXL_ID {
-            return Err(IoError::Bus("fixed gyro calibration file is bound to ID200".into()));
-        }
-        let before = self.gyro_bias_state_for_load_at(id)?;
-        if !before.supported {
-            return Err(IoError::Bus("MCU hardware fusion does not accept external fixed gyro calibration".into()));
-        }
-        self.restore_gyro_gains(id, calibration.gyro_gains.as_ref())?;
-        let before = self.gyro_bias_state_for_load_at(id)?;
-        let desired = calibration.wire_configuration();
-        if !before.loaded || before.bias_rad_s != calibration.gyro_bias_rad_s {
-            let mut params = vec![122];
-            params.extend_from_slice(&desired);
-            let frames = self.exchange(packet(id, WRITE, &params)?, &[id], 16)?;
-            if frames.len() != 1 || frames[0].data != desired {
-                return Err(IoError::Bus("fixed gyro calibration acknowledgement mismatch".into()));
-            }
-        } else if before.ready {
-            return Ok(());
-        }
-        let deadline = Instant::now() + Duration::from_millis(500);
-        loop {
-            let state = self.gyro_bias_state_for_load_at(id)?;
-            if state.loaded && state.bias_rad_s == calibration.gyro_bias_rad_s && state.ready {
-                tracing::info!(bias = ?state.bias_rad_s, "saved fixed MCU gyro calibration loaded");
-                return Ok(());
-            }
-            if Instant::now() >= deadline {
-                return Err(IoError::Bus("fixed MCU gyro calibration readback or readiness timeout".into()));
-            }
-            std::thread::sleep(Duration::from_millis(5));
         }
     }
 

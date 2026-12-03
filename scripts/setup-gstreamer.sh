@@ -1,33 +1,9 @@
 #!/bin/sh
 # Install the GStreamer stack `mediad` needs, and report what this board can actually encode.
 #
-# Split from `setup-board.sh` for the reasons `migrate-network.sh` is split from it — lifetime
-# and risk are different:
-#
-#  1. **Different lifetime.** The overlay fix and the ONNX install in `setup-board.sh` are
-#     what makes a board a robot: without them there is no motor bus and no policy. GStreamer
-#     is what makes it a *camera*. That was a cost with no payer while nothing used it; `mediad`
-#     ships now, so the callers are provisioning (`provision.sh`, on by default) and the
-#     updater's pre-install hook, which runs this script out of the release on every apply —
-#     which is how a board provisioned before this existed gets the stack without anybody
-#     remembering a command.
-#  2. **Different question.** Everything in `setup-board.sh` either works or fails. Half of
-#     this script's value is the report at the end, which answers a question nothing else on
-#     the board answers: *can this kernel encode H.264 in hardware, and through which
-#     element*. That decides whether `mediad` streams video at a usable frame rate or cooks
-#     the CPU `robotd`'s control loop runs on, and it is worth being able to ask repeatably on
-#     any board rather than once, by hand, in a bring-up session nobody wrote down.
-#
-#   sudo sh /tmp/setup-gstreamer.sh
-#   sudo /usr/local/sbin/robot-setup-gstreamer          # later, to re-check
-#
-# Full paths, because this advice gets copy-pasted and /tmp does not survive a reboot. The
-# first run leaves a copy at the second path.
-#
-# **`hooks/preinstall` runs this too**, from `scripts/setup-gstreamer.sh` in the release, with a
-# ten-minute ceiling and no token in its environment — which is why the plugins repository is
-# public and why nothing here may prompt. An xtask test keeps the packaging lists in step with
-# the hook that runs it.
+# From a WonderDuck checkout on a Radxa Zero 3W running Debian 13 (Armbian):
+#   sudo sh scripts/setup-gstreamer.sh
+#   sudo /usr/local/sbin/robot-setup-gstreamer
 #
 #   --dev     also install the headers and pkg-config files needed to *build* against
 #             GStreamer — `gst-plugin-webrtc` on this board, or an aarch64 sysroot to
@@ -48,12 +24,7 @@ SELF=/usr/local/sbin/robot-setup-gstreamer
 # not compile them, and the headers are the larger half of the install.
 WANT_DEV=0
 
-# Where a hand-built out-of-tree plugin goes until `mediad` ships its own.
-#
-# `gst-plugins-rs` — which is what `webrtcsink`/`webrtcsrc` come from — is packaged in **no**
-# Debian suite: not trixie, not backports, not sid. So the plugin is either built here or
-# shipped inside the daemon release, and until `mediad` exists this is where a manual build
-# lands. GStreamer does not scan it by default, hence the GST_PLUGIN_PATH advice in the report.
+# Out-of-tree plugins are installed here. Include this directory in GST_PLUGIN_PATH.
 GST_EXTRA_PLUGIN_DIR=/usr/local/lib/gstreamer-1.0
 
 # The prebuilt plugins, and the release they come from.
@@ -64,14 +35,7 @@ GST_EXTRA_PLUGIN_DIR=/usr/local/lib/gstreamer-1.0
 #
 #   https://github.com/pollen-robotics/microduck-gst-plugins
 #
-# **A pinned version, never "latest".** Two provisioning runs a day apart that produce different
-# plugins, with nothing recording which, is an unreproducible media bug waiting to happen. This is
-# the same lesson `ONNX_VERSION` in `setup-board.sh` carries, and an xtask test asserts this
-# literal matches `[workspace.metadata.gst-plugins]` in Cargo.toml — this script is fetched
-# standalone with curl and cannot read the manifest itself.
-#
-# The repository is public on purpose: the download happens during provisioning and, later, from
-# the updater's preinstall hook, which runs with a cleared environment and no token.
+# Pin the plugin ABI used by the RK image.
 PLUGINS_REPO="${PLUGINS_REPO:-pollen-robotics/microduck-gst-plugins}"
 PLUGINS_VERSION="${PLUGINS_VERSION:-v3}"
 
@@ -119,7 +83,7 @@ UDEV_RULE_DIR="${UDEV_RULE_DIR:-/etc/udev/rules.d}"
 #   gstreamer1.0-libcamera / libcamera-*   libcamera's mainline rkisp1 pipeline handler does
 #                               not drive the *vendor* rkisp this board's camera needs, so it
 #                               enumerates nothing here. Installing it buys an element that
-#                               finds no camera (`microduck_runtime/radxa_setup/setup.md`).
+#                               finds no camera.
 #   gstreamer1.0-plugins-rs     does not exist in Debian. See GST_EXTRA_PLUGIN_DIR above.
 #
 # **This list is meant to shrink.** It was assembled from what the pipeline in
@@ -149,8 +113,8 @@ usage() {
     cat <<'EOF'
 Install the GStreamer stack mediad needs, and report what this board can encode.
 
-  sudo sh /tmp/setup-gstreamer.sh          runtime packages, then the report
-  sudo sh /tmp/setup-gstreamer.sh --dev    also the headers, to build against GStreamer
+  sudo sh scripts/setup-gstreamer.sh          runtime packages, then the report
+  sudo sh scripts/setup-gstreamer.sh --dev    also the headers, to build against GStreamer
   sudo /usr/local/sbin/robot-setup-gstreamer    re-run later, to re-check the report
 
 Idempotent, and needs no reboot. The first run leaves the copy at that third path.
@@ -530,8 +494,7 @@ install_plugins() {
 #
 # `/dev/mpp_service` arrives as 0600 root:root, and the failure that causes is silent: a non-root
 # `mpi_enc_test` against it writes an empty file and exits 0. Every daemon here rides into a
-# kernel resource on a supplementary group — `tofd` into `i2c`, `padd` into `input`, `btd` into
-# `bluetooth` — so the VPU gets the same treatment.
+# kernel resource through a supplementary group, such as i2c for tofd or input for padd.
 #
 # `video` rather than `robot`: `robot` gates the IPC sockets *we* define, and a kernel device node
 # is not ours to redefine. `video` is the distro convention for this device class, so a developer

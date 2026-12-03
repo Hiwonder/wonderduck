@@ -6,7 +6,7 @@ WonderDuck provides robot control software and [WonderDuck Studio](https://githu
 
 ## Update and deployment
 
-Both update methods require a device with the system image installed and configured. Before updating, open **Network → Wi-Fi network** in Studio and connect the robot to a trusted Wi-Fi network with internet access.
+Both update methods apply to RK3566 devices with a configured WonderDuck image. Before updating, open **Network → Wi-Fi network** in Studio and connect the robot to a trusted Wi-Fi network with internet access.
 
 ### Studio 0.2.0 and later
 
@@ -28,7 +28,7 @@ Installation updates the startup configuration and preserves device calibration,
 
 The Gitee `develop` branch uses the same cross-compilation steps on x86-64 Ubuntu and WSL 2. [Gitee build instructions](README_zh.md#在电脑上交叉编译).
 
-These steps are for an x86-64 Ubuntu computer and a robot with a configured WonderDuck image. On the computer, install Git, curl, rsync, pkg-config, Python 3 with `venv`, a C compiler and Node.js 20, then clone the repository.
+These steps are for an x86-64 Ubuntu computer and an RK3566 with a configured WonderDuck image. On the computer, install Git, curl, rsync, pkg-config, Python 3 with `venv`, a C compiler and Node.js 20, then clone the repository.
 
 ```bash
 git clone --branch main --recurse-submodules https://github.com/Hiwonder/wonderduck.git

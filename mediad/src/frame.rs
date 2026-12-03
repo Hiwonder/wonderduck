@@ -161,15 +161,7 @@ async fn handle(stream: UnixStream, frames: Frames, video: &Video) -> Result<()>
         if request.method == proto::method::HELLO {
             write_response(
                 &mut write,
-                proto::Response::ok(
-                    request.id,
-                    &proto::HelloResult {
-                        api_version: proto::API_VERSION,
-                        daemon_version: proto::semver::Version::parse(env!("CARGO_PKG_VERSION"))
-                            .ok(),
-                        revision: proto::build_info!().revision.map(str::to_owned),
-                    },
-                ),
+                proto::Response::ok(request.id, &crate::hello_result()),
             )
             .await?;
             continue;

@@ -15,23 +15,10 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// "No mode switch pending" in [`Intents::mode_switch`].
-///
-/// 255 rather than 0, because 0 is a real mode code and a sentinel that collides with a value is
-/// how a "switch to walking" request becomes a no-op.
-pub const MODE_NONE: u8 = u8::MAX;
-
 /// Encodings for [`Intents::power`]. An `AtomicU8` rather than two bools, so "init" and "relax"
 /// cannot both be pending — they are alternatives, and the last one asked for wins.
 const POWER_NONE: u8 = 0;
 
-/// Encodings for [`Intents::theremin`]. An edge rather than a level, and for a concrete
-/// reason: the loop puts the instrument down by itself when the robot starts walking, and a
-/// level slot still reading "up" would pick it straight back up with a background of
-/// somewhere the duck no longer is.
-const THEREMIN_NONE: u8 = 0;
-const THEREMIN_UP: u8 = 1;
-const THEREMIN_DOWN: u8 = 2;
 const POWER_INIT: u8 = 1;
 const POWER_RELAX: u8 = 2;
 const POWER_GAMEPAD_SELECT: u8 = 3;
@@ -317,20 +304,6 @@ pub struct Intents {
     /// It lives with the intents because this is where the loop reads what clients asked for, and
     /// because the loop is the only thing that may touch the bus — the IPC task cannot do it itself.
     power: AtomicU8,
-    /// A pending pick-up or put-down for the ToF theremin. See [`THEREMIN_NONE`].
-    theremin: AtomicU8,
-    /// The same, for the chorale.
-    chorale: AtomicU8,
-    /// The piece pinned by the pending chorale request, 0 for none. Written before the
-    /// request flag, read after — the flag's swap is the synchronisation point.
-    chorale_piece: AtomicU8,
-    /// Beacons `btd` has heard, waiting for the loop.
-    ///
-    /// A queue behind a mutex rather than an `ArcSwap` slot, unlike every other intent here, and
-    /// for a specific reason: the other intents are *levels*, where a value missed is a value
-    /// superseded. A beacon is an *event* carrying an arrival time, and a beat dropped by
-    /// last-writer-wins is a beat the phase lock never gets to average.
-    chorale_heard: std::sync::Mutex<Vec<duck_ipc_proto::ChoraleHeard>>,
     /// Pending skill requests, a bitmask taken (swapped to zero) once per tick. A mask
     /// rather than one slot so two different buttons in the same tick both arrive.
     skills: std::sync::atomic::AtomicU32,
@@ -341,25 +314,9 @@ pub struct Intents {
     /// Rest uses the shutdown posture sequence without powering off.
     rest: AtomicBool,
     rest_phase: AtomicU8,
-    /// A drive-mode switch was requested, and which mode to switch to.
-    ///
-    /// An `AtomicU8` holding [`MODE_NONE`] or a mode's code, for the same reason `shutdown` is a
-    /// flag: the IPC thread writes and the control loop takes, with nothing to lock. The last
-    /// request wins — two arriving in the same tick means somebody pressed twice, and the second
-    /// answer is the one they are waiting for.
-    mode_switch: AtomicU8,
-    /// A pending policy change, or `None` — which is nearly always.
-    ///
-    /// An `ArcSwapOption` rather than the `AtomicU8` `mode_switch` uses, because the request
-    /// carries a path and a mode code does not. Same last-writer-wins semantics for the same
-    /// reason: two loads in one tick means somebody changed their mind, and the second is the
-    /// answer they are waiting for.
-    ///
-    /// Unlike `mode_switch` this does name a domain type, [`crate::params::Slot`]. The mode code
-    /// exists because `Mode` lives in `main.rs` and this module should not reach into it; `Slot`
-    /// lives in the shared params crate that owns the config keys it names, and encoding one as
-    /// a number here would only move the parse somewhere with less to check it against.
-    policy_change: ArcSwapOption<PolicyChange>,
+    /// Admission holds this reservation until the loop finishes or discards the request.
+    policy_busy: Arc<AtomicBool>,
+    policy_change: ArcSwapOption<PolicyWork<PolicyChange>>,
     /// Pending one-shot sound tags, a bitmask taken once per tick like the skills.
     sounds: std::sync::atomic::AtomicU32,
     /// A one-shot clip is taken once, with the last request winning within a tick.
@@ -369,6 +326,19 @@ pub struct Intents {
     /// `robot.rebootMotors`, pending: the ids to reboot (empty = all). A mutex rather than an
     /// atomic because it carries a list; the loop takes it with `try_lock`, so it can never wait.
     reboot_motors: Mutex<Option<Vec<u8>>>,
+}
+
+/// The IPC gate serializes submission. The request keeps its reservation as it moves
+/// from the queue into the control loop, including while it waits for homing or a worker.
+pub struct PolicyWork<T> {
+    pub value: T,
+    busy: Arc<AtomicBool>,
+}
+
+impl<T> Drop for PolicyWork<T> {
+    fn drop(&mut self) {
+        self.busy.store(false, Ordering::Release);
+    }
 }
 
 /// A pending policy change, as [`Intents::request_policy_change`] took it.
@@ -535,17 +505,13 @@ impl Intents {
             accessory_motion: ArcSwapOption::empty(),
             enabled: AtomicBool::new(false),
             power: AtomicU8::new(POWER_NONE),
-            theremin: AtomicU8::new(THEREMIN_NONE),
-            chorale: AtomicU8::new(THEREMIN_NONE),
-            chorale_piece: AtomicU8::new(0),
-            chorale_heard: std::sync::Mutex::new(Vec::new()),
             skills: std::sync::atomic::AtomicU32::new(0),
             manual_skill: Mutex::new(None),
             shutdown: AtomicBool::new(false),
             confirmed_shutdown: AtomicBool::new(false),
             rest: AtomicBool::new(false),
             rest_phase: AtomicU8::new(REST_IDLE),
-            mode_switch: AtomicU8::new(MODE_NONE),
+            policy_busy: Arc::new(AtomicBool::new(false)),
             policy_change: ArcSwapOption::empty(),
             sounds: std::sync::atomic::AtomicU32::new(0),
             sound_clip: ArcSwapOption::empty(),
@@ -1266,38 +1232,21 @@ impl Intents {
         }
     }
 
-    /// Ask for a drive-mode switch, by the code the caller and the loop agree on.
-    ///
-    /// The code rather than [`Mode`] itself, so this module does not have to know what modes
-    /// exist — `main.rs` owns that mapping and the loop reads it back.
-    pub fn request_mode_switch(&self, code: u8) {
-        self.mode_switch.store(code, Ordering::Relaxed);
+    pub fn policy_work_pending(&self) -> bool {
+        self.policy_busy.load(Ordering::Acquire)
     }
 
-    /// Take a pending mode switch. Taken, so the sequence runs once per request.
-    pub fn take_mode_switch(&self) -> Option<u8> {
-        match self.mode_switch.swap(MODE_NONE, Ordering::Relaxed) {
-            MODE_NONE => None,
-            code => Some(code),
-        }
+    fn policy_work<T>(&self, value: T) -> Arc<PolicyWork<T>> {
+        self.policy_busy.store(true, Ordering::Release);
+        Arc::new(PolicyWork { value, busy: Arc::clone(&self.policy_busy) })
     }
 
-    /// Ask for a policy change: one slot to a file, one slot back to its default, or all of
-    /// them back to theirs.
-    ///
-    /// The caller has already validated the file — see `duck_control::policy::validate` — so
-    /// reaching here means the load is expected to succeed. It can still fail at the home pose
-    /// seconds later, which is why the loop keeps the controller it has until the new one is
-    /// built.
     pub fn request_policy_change(&self, change: PolicyChange) {
-        self.policy_change.store(Some(Arc::new(change)));
+        self.policy_change.store(Some(self.policy_work(change)));
     }
 
-    /// Take a pending policy change. Taken, so the sequence runs once per request.
-    pub fn take_policy_change(&self) -> Option<PolicyChange> {
-        self.policy_change
-            .swap(None)
-            .map(|change| PolicyChange::clone(&change))
+    pub fn take_policy_change(&self) -> Option<Arc<PolicyWork<PolicyChange>>> {
+        self.policy_change.swap(None)
     }
 
     /// Ask for the sit-then-power-off sequence.
@@ -1392,15 +1341,22 @@ impl Intents {
         self.power.load(Ordering::Relaxed) != POWER_NONE
     }
 
-    /// Ask the loop to cut power to the joints.
-    ///
-    /// Also clears `enabled`: a robot that has been asked to go limp is not one the policy should
-    /// Ask the loop to reboot these servos (empty = all). Clears `enabled` for the same reason
-    /// [`Self::request_relax`] does: the robot comes back up when someone asks, not mid-reboot.
+    /// Merge servo reboot requests waiting for the next tick. An empty list requests
+    /// every servo and therefore takes precedence over any subset.
     pub fn request_reboot_motors(&self, ids: Vec<u8>) {
         self.enabled.store(false, Ordering::Relaxed);
-        if let Ok(mut slot) = self.reboot_motors.lock() {
-            *slot = Some(ids);
+        let mut slot = self.reboot_motors.lock().expect("reboot queue mutex poisoned");
+        match slot.as_mut() {
+            None => *slot = Some(ids),
+            Some(pending) if ids.is_empty() => pending.clear(),
+            Some(pending) if !pending.is_empty() => {
+                for id in ids {
+                    if !pending.contains(&id) {
+                        pending.push(id);
+                    }
+                }
+            }
+            Some(_) => {}
         }
     }
 
@@ -1413,7 +1369,7 @@ impl Intents {
             .and_then(|mut slot| slot.take())
     }
 
-    /// keep driving, and leaving that flag set would have the next tick bring it straight back up.
+    /// Cut power and disable the policy so the next tick cannot immediately bring the robot back up.
     pub fn request_relax(&self) {
         self.enabled.store(false, Ordering::Relaxed);
         self.power.store(POWER_RELAX, Ordering::Relaxed);
@@ -1424,66 +1380,6 @@ impl Intents {
     /// Called once per tick by the loop. A later request replaces an unread earlier one, which is
     /// the right resolution: if someone asked to stand up and then to relax within 20 ms, the
     /// second is what they meant.
-    /// Ask for the chorale to start listening (`true`) or stop (`false`), optionally pinning
-    /// which piece this duck picks when it conducts.
-    pub fn request_chorale(&self, active: bool, piece: Option<u8>) {
-        // The pin first, so the loop that consumes the request on its next tick sees it. Piece
-        // ids start at 1, so zero is "no pin".
-        self.chorale_piece
-            .store(piece.unwrap_or(0), Ordering::Relaxed);
-        self.chorale.store(
-            if active { THEREMIN_UP } else { THEREMIN_DOWN },
-            Ordering::Relaxed,
-        );
-    }
-
-    /// The pending chorale request, cleared by the read.
-    pub fn take_chorale_request(&self) -> Option<(bool, Option<u8>)> {
-        let piece = match self.chorale_piece.load(Ordering::Relaxed) {
-            0 => None,
-            id => Some(id),
-        };
-        match self.chorale.swap(THEREMIN_NONE, Ordering::Relaxed) {
-            THEREMIN_UP => Some((true, piece)),
-            THEREMIN_DOWN => Some((false, None)),
-            _ => None,
-        }
-    }
-
-    /// A beacon `btd` heard. Queued rather than latched: two ducks' beacons in one tick are two
-    /// observations, and a beat lost to last-writer-wins is a beat the phase lock never sees.
-    pub fn heard_chorale(&self, heard: duck_ipc_proto::ChoraleHeard) {
-        let mut queue = self.chorale_heard.lock().expect("not poisoned");
-        // Bounded: the control loop drains this every tick, so a backlog means the loop is not
-        // running — in which case the newest beacons are the only ones worth having.
-        if queue.len() >= 64 {
-            queue.remove(0);
-        }
-        queue.push(heard);
-    }
-
-    /// Everything heard since the last tick.
-    pub fn take_chorale_heard(&self) -> Vec<duck_ipc_proto::ChoraleHeard> {
-        std::mem::take(&mut *self.chorale_heard.lock().expect("not poisoned"))
-    }
-
-    /// Ask for the theremin to be picked up (`true`) or put down (`false`).
-    pub fn request_theremin(&self, active: bool) {
-        self.theremin.store(
-            if active { THEREMIN_UP } else { THEREMIN_DOWN },
-            Ordering::Relaxed,
-        );
-    }
-
-    /// The pending theremin request, cleared by the read.
-    pub fn take_theremin_request(&self) -> Option<bool> {
-        match self.theremin.swap(THEREMIN_NONE, Ordering::Relaxed) {
-            THEREMIN_UP => Some(true),
-            THEREMIN_DOWN => Some(false),
-            _ => None,
-        }
-    }
-
     pub fn take_power_request(&self) -> Option<PowerRequest> {
         match self.power.swap(POWER_NONE, Ordering::Relaxed) {
             POWER_INIT => Some(PowerRequest::Init),

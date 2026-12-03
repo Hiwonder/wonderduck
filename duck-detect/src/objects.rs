@@ -28,7 +28,8 @@ pub fn decode(
     );
     ensure!(boxes.len() == 4 * CANDIDATES, "invalid box tensor");
     ensure!(
-        fit.scale.is_finite() && fit.scale > 0.0 && width > 0 && height > 0,
+        fit.scale.is_finite() && fit.scale > 0.0 && fit.pad_x.is_finite()
+            && fit.pad_y.is_finite() && width > 0 && height > 0,
         "invalid frame geometry"
     );
     // Scores are class-major: contiguous reads avoid a strided 80-class reduction
@@ -52,18 +53,19 @@ pub fn decode(
         if best_scores[index] < threshold {
             continue;
         }
-        let mut bounds = [0.0; 4];
+        let mut bounds: [f32; 4] = std::array::from_fn(|axis| boxes[axis * CANDIDATES + index]);
+        if bounds.iter().any(|value| !value.is_finite()) {
+            continue;
+        }
         for (axis, bound) in bounds.iter_mut().enumerate() {
-            let value = boxes[axis * CANDIDATES + index];
             let (pad, limit) = if axis % 2 == 0 {
                 (fit.pad_x, width)
             } else {
                 (fit.pad_y, height)
             };
-            *bound = ((value - pad) / fit.scale).clamp(0.0, limit as f32);
+            *bound = ((*bound - pad) / fit.scale).clamp(0.0, limit as f32);
         }
-        if bounds.iter().any(|v| !v.is_finite()) || bounds[2] <= bounds[0] || bounds[3] <= bounds[1]
-        {
+        if bounds[2] <= bounds[0] || bounds[3] <= bounds[1] {
             continue;
         }
         found.push(Object {
@@ -75,4 +77,29 @@ pub fn decode(
     found.sort_unstable_by(|a, b| b.score.total_cmp(&a.score));
     found.truncate(MAX_DETECTIONS);
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drops_invalid_predictions_and_clips_finite_boxes_to_the_frame() {
+        let fit = Letterbox { scale: 2.0, pad_x: 4.0, pad_y: 6.0 };
+        let mut scores = vec![0.0; CLASSES * CANDIDATES];
+        let mut boxes = vec![0.0; 4 * CANDIDATES];
+        for (index, bounds) in [
+            [0.0, 2.0, 220.0, 180.0],
+            [f32::NEG_INFINITY, 6.0, 40.0, 50.0],
+            [4.0, 6.0, f32::INFINITY, 50.0],
+            [4.0, f32::NAN, 40.0, 50.0],
+        ].into_iter().enumerate() {
+            scores[2 * CANDIDATES + index] = 0.9;
+            for (axis, value) in bounds.into_iter().enumerate() {
+                boxes[axis * CANDIDATES + index] = value;
+            }
+        }
+        let found = decode(&scores, &boxes, fit, 100, 80, 0.5).unwrap();
+        assert_eq!(found, [Object { class: 2, score: 0.9, bounds: [0.0, 0.0, 100.0, 80.0] }]);
+    }
 }
