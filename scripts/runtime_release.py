@@ -29,6 +29,7 @@ GITEE_BASE = 'https://gitee.com/hiwonder_official/wonderduck/releases/download'
 GITEE_MAIN_URL = 'https://gitee.com/hiwonder_official/wonderduck.git'
 PUBLIC_KEY = Path('deploy/system/runtime-release.pub')
 DEVICE_VERSION = Path('/etc/robot/device-version.json')
+DEVICE_COMPATIBLE = Path('/proc/device-tree/compatible')
 ROBOT_LOCK = Path('/run/robotd.sock.lock')
 SYSTEMD_ROOT = Path('/home/wonderduck/wonderduck')
 MOUNT_INFO = Path('/proc/self/mountinfo')
@@ -1126,6 +1127,13 @@ def install(args):
     root = args.repo.resolve()
     if os.uname().machine != 'aarch64':
         raise ValueError('运行包仅支持 ARM64 设备')
+    # Schema 1 packages contain the RK3566 services, camera launcher and RKNN runtime.
+    try:
+        compatible = DEVICE_COMPATIBLE.read_bytes()
+    except OSError as error:
+        raise ValueError('无法从设备树确认板型') from error
+    if b'rockchip,rk3566' not in compatible.split(b'\0'):
+        raise ValueError('运行包仅支持 RK3566 设备')
     if root != SYSTEMD_ROOT:
         raise ValueError('开机配置只支持安装目录：' + str(SYSTEMD_ROOT))
     ensure_robot_lock()

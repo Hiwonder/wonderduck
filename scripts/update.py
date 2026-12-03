@@ -8,6 +8,7 @@ from html.parser import HTMLParser
 import importlib.util
 import inspect
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,7 @@ import urllib.request
 
 
 ROOT = Path('/home/wonderduck/wonderduck')
+DEVICE_COMPATIBLE = Path('/proc/device-tree/compatible')
 STATUS_FILE = '.software-update-status.json'
 RECOVERY_FILE = '.software-update-recovery.json'
 RECOVERY_HELPER = '.software-update-recovery'
@@ -239,6 +241,8 @@ UPDATE_DIAGNOSTICS = {
     '提示音服务安装失败': 'Could not install the prompt sound service',
     '开发版格式为 0.1.0-dev.1.1': 'Use a development version such as 0.1.0-dev.1.1',
     '运行包仅支持 ARM64 设备': 'The runtime bundle requires an ARM64 device',
+    '运行包仅支持 RK3566 设备': 'The runtime bundle requires an RK3566 device',
+    '无法从设备树确认板型': 'Could not identify the board from the device tree',
     '开机配置只支持安装目录': 'Startup configuration requires this installation directory',
     '已清理上次中断的安装暂存文件': 'Removed temporary files from the previous interrupted installation',
     '源码版本与发布包不一致，请先检出发布标签并更新子模块': 'Check out the release tag and update its submodules to match the runtime bundle',
@@ -421,6 +425,18 @@ def load_installer(source=None):
     return runtime
 
 
+def require_release_board():
+    # The single-file bootstrap also runs on images whose installer predates board checks.
+    if os.uname().machine != 'aarch64':
+        raise ValueError('运行包仅支持 ARM64 设备')
+    try:
+        compatible = DEVICE_COMPATIBLE.read_bytes()
+    except OSError as error:
+        raise ValueError('无法从设备树确认板型') from error
+    if b'rockchip,rk3566' not in compatible.split(b'\0'):
+        raise ValueError('运行包仅支持 RK3566 设备')
+
+
 def fetch_signed_manifest(runtime, source, version, directory):
     tag = 'v' + version
     base = source[3] + '/' + tag + '/'
@@ -434,6 +450,7 @@ def fetch_signed_manifest(runtime, source, version, directory):
 
 
 def prepare_release(runtime, source, version, directory, report, text, expected_sha256=None):
+    require_release_board()
     tag = 'v' + version
     base = source[3] + '/' + tag + '/'
     release = directory / tag
@@ -486,7 +503,11 @@ def write_update_json(path, data, *, durable=False):
 
 
 def report_status(version, phase, **details):
-    write_update_json(ROOT / STATUS_FILE, dict(version=version, phase=phase, **details))
+    # Studio progress is advisory. Recovery journals and backups use separate durable writes.
+    try:
+        write_update_json(ROOT / STATUS_FILE, dict(version=version, phase=phase, **details))
+    except OSError as error:
+        logging.getLogger(__name__).warning('%s (%s): %s', ROOT / STATUS_FILE, phase, error)
 
 
 def error_text(error, text):
@@ -734,6 +755,12 @@ def discard_backup(record, text):
         print(error_text(error, text), file=sys.stderr)
 
 
+def discard_candidate_download(stage, version):
+    # Release disk space before restoring. Recovery records from local backups can use other labels.
+    if isinstance(version, str) and any(pattern.fullmatch(version) for pattern in VERSION_PATTERNS.values()):
+        shutil.rmtree(stage / ('v' + version), ignore_errors=True)
+
+
 def recover_at_start():
     journal = ROOT / RECOVERY_FILE
     if not journal.exists():
@@ -753,6 +780,7 @@ def recover_at_start():
         record = json.loads(journal.read_text(encoding='utf-8'))
         text = TEXT['en' if record.get('language') == 'en' else 'zh']
         stage, archive, checkpoint = recovery_checkpoint(runtime, record)
+        discard_candidate_download(stage, record['version'])
         details = dict(job_id=record['job_id'], failed_phase=record['phase'],
                        error=text['interrupted'])
         report_status(record['version'], 'rollback', **details)
@@ -1012,16 +1040,14 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
         clear_recovery(text)
         keep_checkpoint = backup is None
         discard_backup(previous_backup, text)
-        try:
-            report('done')
-        except OSError as error:
-            print(error_text(error, text), file=sys.stderr)
+        report('done')
         print(text['done'], flush=True)
         return 0
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         cause = error_text(error, text) or text['cancelled']
         result = {'failed_phase': phase, 'error': cause, 'rollback': 'unneeded'}
         if checkpoint and (changed_origin or service_touched):
+            discard_candidate_download(stage, version)
             try:
                 report('rollback', **result)
                 if service_touched:
@@ -1110,6 +1136,11 @@ def main():
             parser.error('Studio 端口无效')
         return install(None, None, text, args.channel, unattended=True, job_id=args.job_id,
                        studio_port=args.studio_port, socket_path=args.robot_socket, backup_id=args.rollback)
+    try:
+        require_release_board()
+    except ValueError as error:
+        print(error_text(error, text), file=sys.stderr)
+        return 1
     if args.check or args.version or args.preflight:
         if not args.source:
             parser.error('--source is required for non-interactive updates')

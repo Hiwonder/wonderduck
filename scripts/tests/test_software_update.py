@@ -1,3 +1,4 @@
+import errno
 import fcntl
 import hashlib
 import importlib.util
@@ -37,9 +38,24 @@ class SoftwareUpdateTests(unittest.TestCase):
                                        ensure_robot_lock=Mock(), check_processes=Mock(),
                                        exclusive_lock=lambda _: nullcontext(),
                                        pending=lambda _: [])
-        root_patch = patch.object(UPDATE, 'ROOT', self.root)
-        root_patch.start()
-        self.addCleanup(root_patch.stop)
+        self.compatible = self.root / 'compatible'
+        self.compatible.write_bytes(b'radxa,zero-3w\0rockchip,rk3566\0')
+        self.system = SimpleNamespace(machine='aarch64')
+        patches = ExitStack()
+        self.addCleanup(patches.close)
+        patches.enter_context(patch.object(UPDATE, 'ROOT', self.root))
+        patches.enter_context(patch.object(UPDATE, 'DEVICE_COMPATIBLE', self.compatible))
+        patches.enter_context(patch.object(UPDATE.os, 'uname', return_value=self.system))
+
+    def progress_disk_full(self):
+        replace = UPDATE.os.replace
+
+        def replace_file(source, target):
+            if target == self.root / UPDATE.STATUS_FILE:
+                raise OSError(errno.ENOSPC, 'No space left on device', str(target))
+            return replace(source, target)
+
+        return patch.object(UPDATE.os, 'replace', side_effect=replace_file)
 
     def boot(self):
         return UPDATE.recover_at_start()
@@ -172,6 +188,61 @@ class SoftwareUpdateTests(unittest.TestCase):
         self.assertTrue((self.stage / 'previous.tar').is_file())
         status = json.loads((self.root / UPDATE.STATUS_FILE).read_text())
         self.assertEqual(status['rollback'], 'failed')
+
+    def test_boot_recovery_preserves_the_real_error_and_retries_when_progress_is_full(self):
+        candidate = self.stage / 'v0.1.6'
+        candidate.mkdir()
+        (candidate / 'aarch64.tar.gz').write_bytes(b'candidate')
+        UPDATE.record_recovery(self.stage, '0.1.6', self.checkpoint, 'update', phase='applying')
+        with self.progress_disk_full(), self.assertLogs(UPDATE.__name__, 'WARNING'), \
+                patch.object(UPDATE, 'load_installer', return_value=self.runtime), \
+                patch.object(UPDATE, 'checkpoint_paths', return_value=[self.binary]), \
+                patch.object(UPDATE, 'restore_checkpoint', side_effect=[OSError('restore failed'), None]) as restore:
+            with self.assertRaisesRegex(OSError, 'restore failed'):
+                self.boot()
+            self.assertTrue((self.root / UPDATE.RECOVERY_FILE).is_file())
+            self.assertTrue((self.stage / 'previous.tar').is_file())
+            self.assertFalse(candidate.exists())
+            self.boot()
+        self.assertEqual(restore.call_count, 2)
+        self.assertFalse((self.root / UPDATE.RECOVERY_FILE).exists())
+        self.assertFalse(self.stage.exists())
+
+    def test_online_update_rolls_back_when_progress_is_full(self):
+        backup_id = self.software_backup()
+        version = '0.1.7'
+
+        def prepare(runtime, source, version, stage, report, text, digest):
+            candidate = stage / ('v' + version)
+            candidate.mkdir()
+            (candidate / 'aarch64.tar.gz').write_bytes(b'candidate')
+            return {'source_revision': '3' * 40, 'studio_revision': '4' * 40}
+
+        def restore(runtime, archive, checkpoint, restore_runtime):
+            self.assertTrue(restore_runtime)
+            self.assertEqual(archive.read_bytes(), b'current software')
+            self.assertFalse((archive.parent / ('v' + version)).exists())
+
+        with ExitStack() as stack:
+            self.mock_install(stack)
+            stack.enter_context(self.progress_disk_full())
+            stack.enter_context(self.assertLogs(UPDATE.__name__, 'WARNING'))
+            stack.enter_context(patch.object(UPDATE, 'prepare_release', side_effect=prepare))
+            stack.enter_context(patch.object(UPDATE, 'previous_version', return_value='0.1.6'))
+            stack.enter_context(patch.object(UPDATE, 'git_setting', side_effect=['3' * 40, '4' * 40]))
+            restored = stack.enter_context(patch.object(UPDATE, 'restore_checkpoint', side_effect=restore))
+            ready = stack.enter_context(patch.object(UPDATE, 'wait_robot_ready',
+                                                       side_effect=[ValueError('unhealthy'), None]))
+            with redirect_stderr(io.StringIO()) as terminal:
+                result = UPDATE.install_release(self.runtime, UPDATE.SOURCES['1'], version,
+                                                UPDATE.TEXT['en'], 'main', True)
+        self.assertEqual(result, 1)
+        restored.assert_called_once()
+        self.assertEqual(ready.call_count, 2)
+        self.assertIn('unhealthy', terminal.getvalue())
+        self.assertIn(UPDATE.TEXT['en']['restored'], terminal.getvalue())
+        self.assertEqual(UPDATE.read_backup()['stage'], backup_id)
+        self.assertFalse((self.root / UPDATE.RECOVERY_FILE).exists())
 
     def test_live_install_only_allows_start_after_runtime_is_ready(self):
         with (self.root / UPDATE.UPDATE_LOCK).open('w') as lock:
@@ -315,6 +386,55 @@ class SoftwareUpdateTests(unittest.TestCase):
                 UPDATE.prepare_release(self.runtime, UPDATE.SOURCES['2'], '0.1.5', self.stage,
                                        report, UPDATE.TEXT['zh'], expected_sha256='a' * 64)
         report.assert_not_called()
+
+    def test_all_release_entries_reject_an_unsupported_board_before_work(self):
+        (self.root / '.git').mkdir()
+        runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))
+        args = SimpleNamespace(version='0.1.6', repo=self.root)
+        boards = ((b'arduino,imola\0qcom,qrb2210\0', 'aarch64', 'RK3566'),
+                  (b'rockchip,rk3566-other\0', 'aarch64', 'RK3566'),
+                  (b'rockchip,rk3566\0', 'armv7l', 'ARM64'), (None, 'aarch64', '设备树'))
+        for identity, machine, message in boards:
+            with self.subTest(identity=identity, machine=machine):
+                self.system.machine = machine
+                if identity is None:
+                    self.compatible.unlink()
+                else:
+                    self.compatible.write_bytes(identity)
+                with patch.object(UPDATE, 'read_url') as request, patch.object(UPDATE, 'command') as command, \
+                        patch.object(UPDATE, 'install') as install, patch('builtins.input', side_effect=AssertionError):
+                    for options in ([], ['--check'], ['--preflight'], ['--version', args.version]):
+                        with patch.object(sys, 'argv', ['update.py', '--source', 'gitee', *options]), \
+                                redirect_stderr(io.StringIO()) as terminal:
+                            self.assertEqual(UPDATE.main(), 1)
+                        self.assertIn(message, terminal.getvalue())
+                    with self.assertRaisesRegex(ValueError, message):
+                        UPDATE.prepare_release(self.runtime, UPDATE.SOURCES['2'], args.version,
+                                               self.stage, Mock(), UPDATE.TEXT['zh'])
+                    request.assert_not_called()
+                    command.assert_not_called()
+                    install.assert_not_called()
+                with patch.object(runtime, 'DEVICE_COMPATIBLE', self.compatible), \
+                        patch.object(runtime, 'ensure_robot_lock') as lock:
+                    with self.assertRaisesRegex(ValueError, message):
+                        runtime.install(args)
+                    lock.assert_not_called()
+        self.assertFalse((self.stage / ('v' + args.version)).exists())
+
+    def test_direct_installer_accepts_rk3566_and_checks_the_install_directory(self):
+        runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))
+        with patch.object(runtime, 'DEVICE_COMPATIBLE', self.compatible), self.assertRaisesRegex(ValueError, '安装目录'):
+            runtime.install(SimpleNamespace(version='0.1.6', repo=self.root))
+
+    def test_local_backup_recovery_remains_available_without_a_device_tree(self):
+        self.compatible.unlink()
+        (self.root / '.git').mkdir()
+        with patch.object(sys, 'argv', ['update.py', '--recover-at-start']):
+            self.assertEqual(UPDATE.main(), 0)
+        with patch.object(sys, 'argv', ['update.py', '--rollback', self.stage.name]), \
+                patch.object(UPDATE, 'install', return_value=0) as install:
+            self.assertEqual(UPDATE.main(), 0)
+        self.assertEqual(install.call_args.kwargs['backup_id'], self.stage.name)
 
 
 if __name__ == '__main__':
