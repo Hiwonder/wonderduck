@@ -10,7 +10,24 @@ hz = 50
 [policy]
 enabled = true
 mode = "walk"
+action_scale = 1.0
+ground_pick_period = 4.5
 # Model paths and joint calibration are specific to the robot.
+
+[safety]
+limp_fall = true
+
+[audio]
+player = "/home/wonderduck/wonderduck/scripts/audio-output.py"
+
+[idle]
+enabled = false
+
+[pad]
+# B and X turn right and left. Y triggers ground_pick in padd.
+a = "sit_toggle"
+lb = "kick_left"
+rb = "kick_right"
 
 [media]
 # RK3566 with the IMX219 binning driver in deploy/rk3566/imx219-binning.patch.
