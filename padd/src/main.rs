@@ -26,6 +26,7 @@
 //! Left stick      forward / back / strafe
 //! Right stick     turn left / right
 //! In head drive   left stick walks and turns, right stick adjusts HX pitch and yaw
+//! Select          initialize to HOME, then toggle the policy on later releases
 //! Start           short press initializes and enables the policy, and centers the head on HX
 //! Start, 3 s      request rest
 //! Select + Start  toggle between drive and drive + head control
@@ -33,14 +34,6 @@
 //!
 //! Smoothing lives in `robotd` (`[control] cmd_alpha` / `head_alpha`), not here: this
 //! process sends raw targets, so every client gets the same feel.
-//!
-//! ## Roller mode
-//!
-//! At startup this asks `robot.mode`. On a roller robot the stick mapping becomes the
-//! prototype's roller preset — asymmetric forward/brake (0.6 / 0.5), no strafe, ±0.3 rad/s
-//! heading — and Y triggers the crouch that lives in the ground-pick slot. The other
-//! skills ride along on wheels, as the rebased roller line has them. Switching between walk and
-//! roller is `robot.setMode`; it is no longer on the pad.
 //!
 //! ## On the robot, this runs itself
 //!
@@ -64,7 +57,7 @@
 //! reading anything but centre is never held back — whether or not the pad is still talking, and
 //! every surface downstream then shows a robot with a live driver. The event
 //! stream one layer below has the evidence, so it is passed out unaltered rather than summarised.
-//! `robotctl monitor` draws it; `docs/robot/pair-a-gamepad.md` says how to read it.
+//! `robotctl monitor` displays the raw input stream.
 //!
 
 use std::os::unix::net::UnixStream;
@@ -75,7 +68,6 @@ use clap::{Parser, ValueEnum};
 use duck_ipc_proto as proto;
 use duck_control::manual_head::HeadStick;
 use gilrs::{Axis, Button, Gilrs, MappingSource};
-use robotd_params::BusProtocol;
 
 mod connection;
 mod control;
@@ -90,7 +82,7 @@ mod ps3_trigger;
 use control::StartAction;
 
 use precision_drive::{
-    PrecisionDrive, poll_precision_status, precision_axes, precision_request, reset_precision,
+    PrecisionDrive, poll_precision_status, precision_request, reset_precision,
     sample_precision,
 };
 
@@ -140,12 +132,6 @@ mod tap {
         pub fn watch(&self, _pad: &gilrs::Gamepad<'_>) {}
 
         pub fn idle(&self) {}
-
-        pub fn imu_control(&self, _on: bool) {}
-
-        pub fn attitude(&self) -> Option<[f32; 4]> {
-            None
-        }
     }
 }
 
@@ -192,7 +178,7 @@ struct Args {
     #[arg(long, default_value_t = 0.4)]
     max_linear: f64,
 
-    /// Full-deflection lateral speed, m/s (default: --max-linear).
+    /// Full-deflection lateral speed, m/s (default: 0.3, capped by --max-linear).
     #[arg(long, value_parser = parse_speed_limit)]
     max_lateral: Option<f64>,
 
@@ -203,10 +189,6 @@ struct Args {
     /// Full-deflection turn rate, rad/s.
     #[arg(long, default_value_t = 1.0)]
     max_angular: f64,
-
-    /// Head travel from center at full deflection, before the joint limits, radians.
-    #[arg(long, default_value_t = 2.5, value_parser = parse_speed_limit)]
-    max_head: f64,
 
     /// Where to serve the raw input tap: the pad's own event stream, for `robotctl monitor`.
     ///
@@ -223,13 +205,6 @@ struct Args {
 /// again is a wakeup every 20 ms, forever, for nothing. Half a second is imperceptible when someone
 /// switches a pad on and is not a background load.
 const IDLE_POLL: Duration = Duration::from_millis(500);
-
-/// The prototype's roller-mode stick shaping: push and brake are asymmetric, there is no
-/// strafe, and heading is capped at 0.3 rad/s regardless of the walking limits — the
-/// roller launch line's `--max-angular-vel 0.3`, unchanged across both of its eras.
-const ROLLER_PUSH: f64 = 0.6;
-const ROLLER_BRAKE: f64 = 0.5;
-const ROLLER_YAW: f64 = 0.3;
 
 /// How often to look for a rewritten config. See the loop.
 const BINDINGS_POLL: Duration = Duration::from_secs(1);
@@ -296,7 +271,7 @@ fn walking_limits(
         0.0
     };
     let lateral = if args.max_linear > 0.0 {
-        args.max_lateral.unwrap_or(args.max_linear).max(0.0) * walk_speed / args.max_linear
+        args.max_lateral.unwrap_or(args.max_linear.min(0.3)).max(0.0) * walk_speed / args.max_linear
     } else {
         args.max_lateral.unwrap_or(0.0).max(0.0)
     };
@@ -321,8 +296,6 @@ fn read_bindings(
 ) -> (
     robotd_params::PadParams,
     robotd_params::PadDriveParams,
-    robotd_params::PadImuHeadControlParams,
-    BusProtocol,
 ) {
     match robotd_params::Params::load(path, false) {
         Ok(params) => {
@@ -334,7 +307,7 @@ fn read_bindings(
                 vyaw = ?(drive.vyaw_min, drive.vyaw_max),
                 "button bindings"
             );
-            (pad, drive, params.pad_imu_head_control, params.bus.protocol)
+            (pad, drive)
         }
         Err(e) => {
             tracing::warn!(
@@ -345,22 +318,8 @@ fn read_bindings(
             (
                 robotd_params::PadParams::default(),
                 robotd_params::PadDriveParams::default(),
-                robotd_params::PadImuHeadControlParams::default(),
-                BusProtocol::default(),
             )
         }
-    }
-}
-
-/// Map the controller's attitude relative to its neutral pose to head joint angles.
-fn head_from_pad(relative: [f32; 4], gain: f64, max_head: f64) -> proto::HeadParams {
-    let [pitch, roll, yaw] = pad_imu::euler_deg(relative);
-    let angle = |degrees: f32| (f64::from(degrees).to_radians() * gain).clamp(-max_head, max_head);
-    proto::HeadParams {
-        head_pitch: angle(pitch),
-        head_yaw: angle(yaw),
-        head_roll: -angle(roll),
-        ..proto::HeadParams::default()
     }
 }
 
@@ -403,7 +362,7 @@ fn is_active_button(button: Button) -> bool {
         button,
         Button::South | Button::East | Button::West | Button::North
             | Button::LeftTrigger | Button::RightTrigger | Button::LeftTrigger2
-            | Button::Start | Button::DPadUp | Button::DPadDown
+            | Button::Start | Button::Select | Button::DPadUp | Button::DPadDown
             | Button::DPadLeft | Button::DPadRight
     )
 }
@@ -423,6 +382,7 @@ fn pad_neutral(pad: &gilrs::Gamepad<'_>, deadzone: f64, head_drive: bool, r2: u8
         Button::RightTrigger,
         Button::LeftTrigger2,
         Button::Start,
+        Button::Select,
         Button::DPadUp,
         Button::DPadDown,
         Button::DPadLeft,
@@ -617,30 +577,18 @@ fn run_session(
     }
     let mut gate = control::Gate::default();
 
-    // Which robot is this? A roller duck wants the roller stick shaping. Asked at startup and then
-    // again with the config check below, so a `robot.setMode` from anywhere — the pad no longer
-    // switches modes itself — changes the stick shaping within a second.
-    let mut roller = match ask_roller(&mut stream, &mut next_id) {
-        Ok(roller) => roller.unwrap_or(false),
-        Err(e) => {
-            tracing::error!(error = %e, "mode request failed");
-            return std::process::ExitCode::FAILURE;
-        }
-    };
     tracing::warn!(
         socket = %args.socket.display(),
         hz = args.hz,
-        roller,
         "driving — sticks and D-pad move, X/B turn, Y ground pick, A sit, LB/RB kicks, \
-         L2 mouth; Start initializes and enables, hold Start for 3 s to rest, Select + Start toggles head control"
+         L2 mouth, Select homes or toggles the policy, Start initializes and enables, hold Start for 3 s to rest, Select + Start toggles head control"
     );
 
     let period = Duration::from_secs_f64(1.0 / args.hz as f64);
     // The button bindings, read once like every other daemon reads its config. A file that will
     // not parse is not a reason to leave somebody without a pad: the default mapping is the
     // fallback, and the reason is logged.
-    let (mut bindings, mut drive, mut imu_head, bus_protocol) = read_bindings(&args.config);
-    let accessory_trigger = bus_protocol == BusProtocol::Hx;
+    let (mut bindings, mut drive) = read_bindings(&args.config);
     // When the file was last written, so a change is picked up without a restart.
     let mut bindings_at = config_mtime(&args.config);
     let mut bindings_checked = Instant::now();
@@ -653,7 +601,6 @@ fn run_session(
     let mut head_drive = false;
     let mut head_stick = HeadStick::default();
     let mut head_feedback = None;
-    let mut imu_reference = None;
     let mut center_sticks = false;
     let mut rest_rearm_required = false;
     let mut pick_mouth = PickMouth::default();
@@ -663,8 +610,7 @@ fn run_session(
     let mut continuous = Continuous::default();
     let mut idle_since = None;
     let mut release_checked = None;
-    let mut previous_imu_pose: Option<[f64; 2]> = None;
-    let mut frame: Vec<proto::Call> = Vec::with_capacity(if accessory_trigger { 3 } else { 2 });
+    let mut frame: Vec<proto::Call> = Vec::with_capacity(3);
     #[cfg(target_os = "linux")]
     let mut ps3_r2 = None;
     #[cfg(target_os = "linux")]
@@ -707,25 +653,8 @@ fn run_session(
             let now = config_mtime(&args.config);
             if now != bindings_at {
                 bindings_at = now;
-                (bindings, drive, imu_head, _) = read_bindings(&args.config);
+                (bindings, drive) = read_bindings(&args.config);
                 tracing::warn!("button bindings reloaded");
-            }
-            match ask_roller(&mut stream, &mut next_id) {
-                Ok(Some(now)) if now != roller => {
-                    if let Err(error) =
-                        reset_precision(&mut precision, &mut stream, &mut next_id, gate.owns())
-                    {
-                        tracing::error!(%error, "precision cancellation failed");
-                        return std::process::ExitCode::FAILURE;
-                    }
-                    roller = now;
-                    tracing::warn!(roller, "drive mode changed — stick shaping follows");
-                }
-                Ok(_) => {}
-                Err(e) => {
-                    tracing::error!(error = %e, "mode request failed");
-                    return std::process::ExitCode::FAILURE;
-                }
             }
         }
 
@@ -827,7 +756,6 @@ fn run_session(
             start = control::StartControls::default();
             head_feedback = None;
             head_stick = HeadStick::default();
-            imu_reference = None;
             buttons_were_driving = false;
             rest_rearm_required = false;
             if let Some(tap) = tap.as_ref() {
@@ -835,14 +763,13 @@ fn run_session(
             }
             gate.lost();
             idle_since = None;
-            previous_imu_pose = None;
             #[cfg(target_os = "linux")]
             ps3_idle.poll(gilrs, tick, args.deadzone, None, idle_timeout);
             std::thread::sleep(IDLE_POLL);
             continue;
         };
         #[cfg(target_os = "linux")]
-        if accessory_trigger && active_pad_id != pad_id {
+        if active_pad_id != pad_id {
             ps3_r2 = ps3_trigger::Ps3Trigger::open(&pad);
         }
         active_pad_id = pad_id;
@@ -857,15 +784,14 @@ fn run_session(
             pad.is_pressed(Button::Select),
             tick,
         );
-        let r2 = if accessory_trigger {
+        button_activity |= start_action == Some(StartAction::Select);
+        let r2 = {
             let mapped = pad.button_data(Button::RightTrigger2).map(|data| data.value()).unwrap_or(0.0);
             #[cfg(target_os = "linux")]
             let pressure = ps3_r2.as_mut().map_or(mapped, |device| device.pressure(tick).unwrap_or(0.0));
             #[cfg(not(target_os = "linux"))]
             let pressure = mapped;
             if pressure > 0.02 { (pressure.min(1.0) * 100.0).round() as u8 } else { 0 }
-        } else {
-            0
         };
         if start_action == Some(StartAction::Rest) {
             gate.expire(Instant::now());
@@ -909,7 +835,6 @@ fn run_session(
                 precision.reset();
                 precision.awaiting_completion = false;
             }
-            imu_reference = None;
             buttons_were_driving = false;
             if let Err(error) = maintain_control(&mut stream, &mut next_id, &mut gate) {
                 tracing::error!(%error, "control refresh during rest failed");
@@ -917,7 +842,6 @@ fn run_session(
             }
             if let Some(tap) = tap.as_ref() {
                 tap.watch(&pad);
-                tap.imu_control(false);
             }
             driving = true;
             if let Some(remaining) = period
@@ -930,30 +854,9 @@ fn run_session(
         }
         rest_rearm_required = false;
 
-        // Track the IMU even without ownership so a fresh controller tilt can
-        // request control. Compare to the last significant pose to filter drift.
-        let attitude = tap.and_then(|tap| {
-            tap.watch(&pad);
-            let imu_enabled = head_drive && bus_protocol != BusProtocol::Hx && imu_head.enabled;
-            tap.imu_control(imu_enabled);
-            if imu_enabled { tap.attitude() } else { None }
-        });
-        if attitude.is_none() {
-            imu_reference = None;
-        }
-        let imu_head_pose = attitude.map(|attitude| {
-            let reference = *imu_reference.get_or_insert(attitude);
-            head_from_pad(pad_imu::relative(reference, attitude), imu_head.gain, args.max_head)
-        });
-        let imu_angles = imu_head_pose.map(|head| [head.head_pitch, head.head_yaw]);
-        let imu_moving = imu_angles.zip(previous_imu_pose).is_some_and(|(next, previous)| {
-            next.into_iter().zip(previous).any(|(next, previous)| (next - previous).abs() >= 0.025)
-        });
-        if imu_moving || previous_imu_pose.is_none() || imu_angles.is_none() {
-            previous_imu_pose = imu_angles;
-        }
+        if let Some(tap) = tap { tap.watch(&pad); }
         let neutral = pad_neutral(&pad, args.deadzone, head_drive, r2);
-        let activity = button_activity || imu_moving || !neutral;
+        let activity = button_activity || !neutral;
         #[cfg(target_os = "linux")]
         ps3_idle.poll(gilrs, tick, args.deadzone, activity.then_some(pad.id()), idle_timeout);
         if activity {
@@ -1028,15 +931,24 @@ fn run_session(
             head_drive = !head_drive;
             head_feedback = None;
             head_stick = HeadStick::default();
-            imu_reference = None;
             center_sticks = true;
             tracing::info!(head_drive, "Select and Start — gamepad mode switched");
         }
 
-        // A mode change discards the IMU pose calculated in the previous mode.
-        let imu_head_pose = imu_head_pose.filter(|_| !mode_changed);
-
         let mut center_head = mode_changed && !head_drive;
+        if start_action == Some(StartAction::Select) {
+            match request(&mut stream, &mut next_id, &proto::Call::RobotGamepadSelect) {
+                Ok(response) => {
+                    if intent_accepted(response) {
+                        center_sticks = true;
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(%error, "Select request failed");
+                    return std::process::ExitCode::FAILURE;
+                }
+            }
+        }
         if start_action == Some(StartAction::Initialize) {
             match explicit_low_voltage_rearm(&mut stream, &mut next_id, &mut gate) {
                 Ok(true) => {}, Ok(false) => continue,
@@ -1063,7 +975,7 @@ fn run_session(
                 }
             }
         }
-        if center_head && bus_protocol == BusProtocol::Hx {
+        if center_head {
             match control::call(&mut stream, &mut next_id, proto::HumanControlAction::CenterHead) {
                 Ok(result) if result.accepted => {
                     head_stick = HeadStick::default();
@@ -1126,8 +1038,8 @@ fn run_session(
         if axes == [0.0; 4] {
             center_sticks = false;
         }
-        let [left_y, left_x, right_x, right_y] = if center_sticks { [0.0; 4] } else { axes };
-        let (strafe, turn) = if head_drive && imu_head_pose.is_none() {
+        let [left_y, left_x, right_x, _] = if center_sticks { [0.0; 4] } else { axes };
+        let (strafe, turn) = if head_drive {
             (0.0, left_x)
         } else {
             (left_x, right_x)
@@ -1142,7 +1054,6 @@ fn run_session(
 
         let walk_drive = walking_limits(&drive, &args, args.max_linear.max(0.0), args.max_angular.max(0.0));
         let limits = DriveLimits {
-            roller,
             drive: &walk_drive,
         };
         let digital = DigitalDrive {
@@ -1166,7 +1077,6 @@ fn run_session(
         frame.push(proto::Call::RobotMove(digital.apply(
             limits.walk(left_y, strafe, turn),
             &walk_drive,
-            roller,
         )));
         frame.push(proto::Call::RobotMouth(proto::MouthParams {
             open: mouth,
@@ -1174,103 +1084,66 @@ fn run_session(
         }));
         frame.extend(press_sound.map(proto::Call::RobotSound));
 
-        if head_drive && bus_protocol == BusProtocol::Hx {
+        if head_drive {
             let feedback = head_feedback.get_or_insert_with(|| {
                 head_feedback::HeadFeedback::start(args.socket.clone())
             });
-            if let Some(position) = feedback.position(now) {
-                let axes = if center_sticks {
-                    [0.0; 2]
-                } else {
-                    let [_, _, x, y] = raw_axes;
-                    head_stick_axes(f64::from(x), f64::from(y), args.deadzone)
-                };
-                head_stick.update(axes, Some(position), now);
-                if let Some(raw_position) = head_stick.raw_position() {
-                    frame.push(proto::Call::RobotHead(proto::HeadParams {
-                        raw_position: Some(raw_position),
-                        ..Default::default()
-                    }));
-                }
+            let axes = if center_sticks {
+                [0.0; 2]
             } else {
-                head_stick = HeadStick::default();
+                let [_, _, x, y] = raw_axes;
+                head_stick_axes(f64::from(x), f64::from(y), args.deadzone)
+            };
+            head_stick.update(axes, feedback.position(now), now);
+            if let Some(raw_position) = head_stick.raw_position() {
+                frame.push(proto::Call::RobotHead(proto::HeadParams {
+                    raw_position: Some(raw_position),
+                    ..Default::default()
+                }));
             }
-        } else if head_drive {
-            let head = imu_head_pose.unwrap_or(proto::HeadParams {
-                head_pitch: -right_y * args.max_head,
-                head_yaw: -right_x * args.max_head,
-                ..proto::HeadParams::default()
-            });
-            frame.push(proto::Call::RobotHead(head));
-        } else if mode_changed && bus_protocol != BusProtocol::Hx {
-            frame.push(proto::Call::RobotHead(proto::HeadParams::default()));
         }
-        if accessory_trigger {
-            frame.push(proto::Call::RobotAccessoryTrigger(proto::AccessoryTriggerParams { pressure: r2 }));
-        }
+        frame.push(proto::Call::RobotAccessoryTrigger(proto::AccessoryTriggerParams { pressure: r2 }));
 
         let mut precision_start = None;
         let mut force_frame = mode_changed;
         // Fixed-speed buttons are held commands, not precision gestures. Cancel any outstanding
         // gesture on entry and bypass the gesture scheduler while a movement button is held.
-        if precision.is_some() && !buttons_driving {
-            let (mapping, axes) = precision_axes(
-                roller,
-                left_y,
-                strafe,
-                turn,
-            );
-            let mapping_changed = precision.as_ref().is_some_and(|precision| {
-                precision
-                    .mapping
-                    .is_some_and(|previous| previous != mapping)
-            });
-            if mapping_changed
-                && let Err(error) = reset_precision(&mut precision, &mut stream, &mut next_id, true)
-            {
-                tracing::error!(%error, "precision cancellation on mapping change failed");
-                return std::process::ExitCode::FAILURE;
-            }
-            let precision = precision.as_mut().expect("precision is enabled");
-            precision.mapping = Some(mapping);
-            if let Some(axes) = axes {
-                if precision.awaiting_completion && axes.iter().any(|axis| *axis != 0.0) {
-                    if let Err(error) = maintain_control(&mut stream, &mut next_id, &mut gate) {
-                        tracing::error!(%error, "control maintenance before precision status failed");
-                        return std::process::ExitCode::FAILURE;
-                    }
-                    if !gate.driving() {
-                        precision.reset();
-                        precision.awaiting_completion = false;
-                        continue;
-                    }
+        if let Some(precision) = precision.as_mut().filter(|_| !buttons_driving) {
+            let axes = [left_y, -strafe, -turn];
+            if precision.awaiting_completion && axes.iter().any(|axis| *axis != 0.0) {
+                if let Err(error) = maintain_control(&mut stream, &mut next_id, &mut gate) {
+                    tracing::error!(%error, "control maintenance before precision status failed");
+                    return std::process::ExitCode::FAILURE;
                 }
-                let movement = match &frame[0] {
-                    proto::Call::RobotMove(movement) => *movement,
-                    _ => unreachable!("every control frame starts with movement"),
-                };
-                let now = precision.epoch.elapsed();
-                let out = match sample_precision(
-                    precision,
-                    &mut stream,
-                    now,
-                    axes,
-                    movement,
-                ) {
-                    Ok(out) => out,
-                    Err(error) => {
-                        tracing::error!(%error, "precision interruption failed");
-                        return std::process::ExitCode::FAILURE;
-                    }
-                };
-                precision_start = out.request;
-                frame[0] = proto::Call::RobotMove(out.movement);
-                force_frame |= precision.awaiting_completion
-                    || out.replayed
-                    || precision_start.is_some();
-            } else {
-                force_frame |= precision.awaiting_completion;
+                if !gate.driving() {
+                    precision.reset();
+                    precision.awaiting_completion = false;
+                    continue;
+                }
             }
+            let movement = match &frame[0] {
+                proto::Call::RobotMove(movement) => *movement,
+                _ => unreachable!("every control frame starts with movement"),
+            };
+            let now = precision.epoch.elapsed();
+            let out = match sample_precision(
+                precision,
+                &mut stream,
+                now,
+                axes,
+                movement,
+            ) {
+                Ok(out) => out,
+                Err(error) => {
+                    tracing::error!(%error, "precision interruption failed");
+                    return std::process::ExitCode::FAILURE;
+                }
+            };
+            precision_start = out.request;
+            frame[0] = proto::Call::RobotMove(out.movement);
+            force_frame |= precision.awaiting_completion
+                || out.replayed
+                || precision_start.is_some();
         }
 
         let sent = if force_frame {
@@ -1369,7 +1242,6 @@ impl DigitalDrive {
         &self,
         mut movement: proto::MoveParams,
         limits: &robotd_params::PadDriveParams,
-        roller: bool,
     ) -> proto::MoveParams {
         let direction = |positive: bool, negative: bool, speed: f64| {
             (i8::from(positive) - i8::from(negative)) as f64 * speed
@@ -1379,19 +1251,12 @@ impl DigitalDrive {
                 .clamp(limits.vx_min, limits.vx_max);
         }
         if self.left || self.right {
-            movement.vy = if roller {
-                0.0
-            } else {
-                direction(self.left, self.right, BUTTON_LINEAR_MPS)
-                    .clamp(limits.vy_min, limits.vy_max)
-            };
+            movement.vy = direction(self.left, self.right, BUTTON_LINEAR_MPS)
+                .clamp(limits.vy_min, limits.vy_max);
         }
         if self.turn_left || self.turn_right {
             movement.vyaw = direction(self.turn_left, self.turn_right, BUTTON_TURN_RAD_S)
                 .clamp(limits.vyaw_min, limits.vyaw_max);
-            if roller {
-                movement.vyaw = movement.vyaw.clamp(-ROLLER_YAW, ROLLER_YAW);
-            }
         }
         movement
     }
@@ -1400,7 +1265,6 @@ impl DigitalDrive {
 /// How full stick deflection maps to velocity.
 #[derive(Debug, Clone, Copy)]
 struct DriveLimits<'a> {
-    roller: bool,
     /// `[pad_drive]`: each direction of each axis onto its own signed bound.
     drive: &'a robotd_params::PadDriveParams,
 }
@@ -1409,20 +1273,6 @@ impl DriveLimits<'_> {
     /// A velocity from three stick axes: forward/back, strafe and turn. Which physical axis is
     /// which depends on the mode; the shaping does not.
     fn walk(&self, forward: f64, strafe: f64, turn: f64) -> proto::MoveParams {
-        if self.roller {
-            // The prototype's roller shaping: push harder than you can brake, no strafe,
-            // heading capped independently of the walking limits.
-            return proto::MoveParams {
-                vx: forward
-                    * if forward >= 0.0 {
-                        ROLLER_PUSH
-                    } else {
-                        ROLLER_BRAKE
-                    },
-                vy: 0.0,
-                vyaw: -turn * ROLLER_YAW,
-            };
-        }
         let scale = robotd_params::PadDriveParams::scale;
         let d = self.drive;
         proto::MoveParams {
@@ -1433,14 +1283,6 @@ impl DriveLimits<'_> {
             vyaw: scale(-turn, d.vyaw_min, d.vyaw_max),
         }
     }
-}
-
-/// Whether this robot is on wheels, by asking it. `None` for an answer that did not say.
-fn ask_roller(stream: &mut UnixStream, next_id: &mut u64) -> std::io::Result<Option<bool>> {
-    let answer = request(stream, next_id, &proto::Call::RobotMode)?;
-    Ok(answer
-        .and_then(|answer| answer.result_as::<proto::ModeResult>().ok())
-        .map(|mode| mode.mode == "roller"))
 }
 
 /// Send a continuous intent: no `id`, no reply, nothing to wait for.

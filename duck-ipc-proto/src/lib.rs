@@ -1,540 +1,41 @@
-//! IPC contracts between the robot's services and their clients.
-//!
-//! Two namespaces over one wire format:
-//!
-//!  - `update.*` — `updaterd`'s API, spoken by `robotctl` and later `btd`.
-//!  - `robot.*`  — `robotd`'s API. Small on purpose: it is what `updaterd` needs in order
-//!    to decide whether an update is safe and whether it worked.
-//!
-//! **Wire format: JSON-RPC 2.0, one object per line (NDJSON), over a unix socket.**
-//! Framing is a single newline. Progress is pushed as a JSON-RPC notification, a message
-//! with no `id`, so a client that reconnects mid-update resubscribes and keeps receiving
-//! them.
-//!
-//! ```text
-//! → {"jsonrpc":"2.0","id":1,"method":"update.apply","params":{...}}
-//! ← {"jsonrpc":"2.0","method":"update.progress","params":{...}}   (no id)
-//! ← {"jsonrpc":"2.0","method":"update.progress","params":{...}}
-//! ← {"jsonrpc":"2.0","id":1,"result":{...}}
-//! ```
-//!
-//! A method and its parameters are always paired through [`Call`]: build a request with
-//! [`Request::call`], read one back with [`Request::as_call`]. There is no way to send a
-//! method with another method's parameters.
-//!
-//! Why JSON-RPC, why a unix socket, and what was measured against both:
-//!
-//!
-//! Dependencies stay at serde, serde_json and semver. Every service speaks these types,
-//! including the ones on the recovery path, so nothing here may pull in http, tar, crypto
-//! or an async runtime.
+//! Newline-delimited JSON-RPC shared by WonderDuck services and local clients.
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const JSONRPC_VERSION: &str = "2.0";
+/// Version 63 retires the upstream update, BLE provisioning, and demonstration methods.
+pub const API_VERSION: u32 = 63;
 
-/// Protocol version, exchanged via [`Call::Hello`].
-///
-/// Bumped on any incompatible change. A peer speaking a different version is refused
-/// rather than misparsed — a stale `robotctl` in someone's shell is normal.
-///
-/// v2 added `HelloResult::revision`. v3 added the `net.*` and `system.*` namespaces. v4 added
-/// `system.authenticate`, which a BLE client must now pass before anything else is served — a v3
-/// client would otherwise have every call refused with no idea why. v5 added the `pad.*`
-/// namespace, which is additive — a v4 client loses nothing by not knowing it — and bumps anyway,
-/// because the version's job is to say "these two peers were not built together". v6 added
-/// `robot.init` and `robot.relax`, so powering the joints stops being a subcommand that fights the
-/// daemon for the motor bus. During prototyping the wire shape simply changes and this bumps; no
-/// accommodation is made for peers that predate a field, because there are none in the field yet.
-///
-/// # The rule, since a bump has consequences and nothing else states them
-///
-/// **A bump promises nothing in either direction.** It is not "additive unless stated": v5 was
-/// additive and v4 was not, and the constant does not distinguish them. Every binary on a board is
-/// expected to come from one release, and the install path is what delivers that.
-///
-/// **No daemon refuses a call because this number differs.** `updaterd` used to refuse `hello` on
-/// an exact `!=`. The premise was sound — a bump promises nothing — and the conclusion did not
-/// follow from it: what actually breaks a mismatched peer is a *route it cannot reach* or a
-/// *parameter shape that moved*, and each of those refuses itself, by name, on the one call that
-/// cannot be served. A gate on the handshake fired on all of them instead, including the calls that
-/// were perfectly serveable and including `update apply`, which is how a skew ends. The difference
-/// is now *reported* — in `updaterd`'s journal, and in [`HelloResult::api_version`] for a client to
-/// compare against its own — and refused nowhere. See `updater/src/ipc.rs`.
-///
-/// **What refuses instead, and it is narrower on purpose.** A method this release does not have is
-/// [`code::METHOD_NOT_FOUND`] naming the method ([`Request::as_call`]). A member of `params` this
-/// release does not know is [`code::INVALID_PARAMS`] naming the member, because every params type
-/// denies unknown fields — which is the strictness the handshake was reaching for, moved to where it
-/// can tell a changed call from an unchanged one. Both were wanted regardless of the gate: v7 added
-/// `ApplyOptions::from_dir`, and an older `updaterd` that merely *ignored* it would have installed
-/// from its configured source while the operator believed they were sideloading a directory. Silence
-/// was the danger there, not disagreement. It reaches only forward — a daemon built before this
-/// cannot refuse what it was already ignoring — which is one more reason the bump is still worth
-/// making.
-///
-/// **What a bump therefore costs.** Two peers from different releases are still not interchangeable:
-/// a method whose shape moved will fail. It fails on that method now rather than on the handshake,
-/// and for the few seconds after an update it costs nothing at all — `robotctl` is a symlink into
-/// `current`, so it follows the new release immediately, while `updaterd` is mid-restart of itself.
-/// A client that is *persistently* older is a copy taken from somewhere other than
-/// `/usr/local/bin/robotctl`.
-/// # v7 — `ApplyOptions::from_dir`
-///
-/// First ships in 0.5.0, which is therefore the version a board has to be on before
-/// `robotctl update apply --from` can put anything there.
-///
-/// **It bumps even though `from_dir` is an optional field an older daemon would happily parse.**
-/// That is the reason to bump rather than a reason not to: serde ignores what it does not know, so a
-/// v6 `updaterd` would accept `update.apply --from /some/dir` and quietly install from its
-/// *configured* source instead — a mirror of the release the operator meant to sideload, or nothing
-/// at all.
-///
-/// Refusing the call outright is what the handshake used to be for, and it is now the params
-/// decoder's job: an unknown member of `params` is an [`code::INVALID_PARAMS`] naming the member. A
-/// v6 daemon predates that and still ignores the field, which is exactly why the bump stays — it is
-/// the honest label for two peers that do not share a release.
-/// # v8 — `pad.input`
-///
-/// A namespace addition of the kind v5 was, and it bumps for the same stated reason: the constant
-/// says "these two peers were not built together", not "nothing you knew has changed".
-///
-/// **What it costs here is smaller than usual, and worth being precise about.** The new method is
-/// served by `padd` on a socket of its own, so no existing client loses anything by not knowing it,
-/// and a `robotctl` that asks an older `padd` for it finds no socket at all rather than a refusal.
-/// The bump lands on nothing that refuses: it records that two peers differ, and the rule that every
-/// binary on a board comes from one release is kept by the install path rather than by a handshake.
-///
-/// # v9 — the skill intents
-///
-/// `robot.do` (ground pick, kicks, sit↔stand, roulade), `robot.pose` (standing body pose),
-/// `robot.mouth`, `robot.shutdown` (sit, then power off) and `robot.mode` (walk vs roller),
-/// ported from `microduck_runtime`; `robot.enable` gains `toggle`, the pad's Start
-/// evaluated robot-side. Additive, and bumps anyway, per the rule above.
-///
-/// # v10 — `robot.sound`
-///
-/// The robot's voice: play a voice-bank tag (chirp, greet, coo, ...), with `wheee` as a
-/// held ride the client keeps alive per tick. Additive, same rule.
-///
-/// # v11 — `tof.stream`
-///
-/// The head ToF sensor's 8×8 depth frames, served by `tofd` on its own socket. A new
-/// namespace, like `pad.*` was: nothing existing changes shape, and a client built before
-/// this simply never asks.
-///
-/// # v12 — `robot.look`
-///
-/// Gaze as a point instead of joint angles: `robot.head`'s doc always promised both forms,
-/// and this is the second one — the daemon runs the IK and answers with the joints it chose.
-///
-/// # v14 — `robot.chorale`, `chorale.*`
-///
-/// Several ducks singing one piece in four parts, synchronised over BLE advertisements with no
-/// shared clock. `robot.chorale` is the switch; the `chorale.*` namespace is how `btd` — which owns
-/// the radio — and `robotd` — which owns the behaviour and the voice — divide the work. Additive:
-/// a client that never asks is unaffected, and `chorale.*` is between daemons rather than for
-/// clients at all.
-///
-/// # v13 — `robot.theremin`
-///
-/// The head ToF becomes an instrument: a hand's distance is the pitch, and the mouth opens
-/// with it. Additive, same rule as every method before it — plus an optional `theremin`
-/// block in `robot.state`, absent while the instrument is down, so a client from v12 sees
-/// exactly the frame it saw before.
-///
-/// # v15 — `robot.setMode`
-///
-/// Walk and roller stop being a startup constant: the mode can be switched while the robot runs,
-/// which is what the gamepad's held D-pad up does. Additive as a method — but `robot.mode`'s
-/// answer, and the policy names in the `robot.subscribe` acknowledgement, can now *change* during
-/// a session. A client that read either once and cached it forever was already making an
-/// assumption this method breaks; nothing about a frame's shape changes.
-///
-/// # v16 — `update.show`
-///
-/// The per-run update transcript: what `updaterd` actually did, phase by phase, with the
-/// manifest it verified, the hook output it collected and the units it restarted. Additive
-/// as a method — a client that never asks is unaffected — and `update.log`'s entries gain a
-/// `run` number pointing at one, which an older client ignores as an unknown member because
-/// results are not `deny_unknown_fields`. An older `updaterd` answers `update.show` with
-/// [`code::METHOD_NOT_FOUND`] naming it, which is the designed skew behaviour rather than a
-/// handshake refusal.
-///
-/// # v23 — `account.*`
-///
-/// A robot can belong to a Hugging Face account, which is the thing that has to be true before it
-/// can be reached from outside its own LAN: the robot's relay proves to a rendezvous service that
-/// it belongs to an account, the service shows a client only its own robots, and those two
-/// together are the authorisation a bridged session arrives with. Nothing about the *robot's* own
-/// gate changes — there still is not one —
-///
-/// Additive as methods, and `updaterd` serves them for the reasons `policy.*` is there: it is the
-/// daemon with a network stack, and the credential it stores is also what would reach a private
-/// Hub repo. An older `updaterd` answers [`code::METHOD_NOT_FOUND`] naming the method, which is
-/// the designed skew behaviour rather than a handshake refusal.
-///
-/// **`account.login` answers with a code rather than with a token**, and that shape is not an
-/// implementation detail: the flow is RFC 8628, so somebody has to read a short code and approve
-/// it in a browser, and the client that showed them the code may well be gone by the time they
-/// do — a phone that opens a browser backgrounds itself, and iOS then tears the GATT link down.
-/// So `login` returns immediately, `updaterd` owns the waiting, and `status` is what a client
-/// comes back to. A login that reported success by holding the connection open would work on a
-/// laptop and fail on the device it is for.
-///
-/// # v22 — `robot.skills`, `robot.setSkill`, `robot.removeSkill`
-///
-/// The last thing in the policy path a terminal on the robot could reach and nothing else could.
-/// `[[policy.skill]]` is a repeating table, so `robotctl policy add` wrote it directly — there
-/// was no method to route, and a remote client could fetch a policy and fill a *slot* with it but
-/// never make it answer to `robot.do` by name.
-///
-/// `robotd` writes the file and reloads itself, so one call is the whole operation. The
-/// alternative was a client writing and then remembering `robot.reloadPolicies`, and one that
-/// forgot would leave a robot whose config and behaviour disagree until the next restart.
-///
-/// [`SkillParams`] is the same shape read and written, and every optional field means "the
-/// default for this" — so a client may list, change one field and send it back. An entry that
-/// already exists supplies whatever the call leaves out.
-///
-/// [`SkillsResult`] also carries `built_in`: the names `robot.do` answers to that are not table
-/// entries, because the daemon drives them itself. A client listing what a robot can do needs
-/// both, and `policies.skills` alone omitted two of the five the pad ships bound to — the same
-/// trap `do_names` exists to close on the robot side.
-///
-/// # v21 — `pad.bindings`, `pad.bind`
-///
-/// Which button runs which skill stops being a thing only somebody at a keyboard on the robot can
-/// change. `robotctl pad bind` edited the config file directly, so unlike every other command it
-/// had no wire surface at all and routing could not help.
-///
-/// **Two methods in `pad.*` that `configd` does not serve.** The rest of that namespace is about
-/// the radio and is `configd`'s; a binding is about what a button does to the robot, and checking
-/// a name needs the skill list, which only `robotd` has. Routing is per method throughout, so
-/// this costs nothing — `policy.*` and `robot.loadPolicy` already split one concept across two
-/// daemons the same way. An older `updaterd` or `configd` reached by mistake answers
-/// [`code::METHOD_NOT_FOUND`] naming it.
-///
-/// Additive as methods. `pad.bind` is the first call on either radio transport that **writes the
-/// config file**, and it has to be: `padd` re-reads `[pad]` every second, so a binding held in
-/// memory would be reverted before the caller let go of the phone. That also means it needs no
-/// reload and no restart.
-///
-/// # v20 — `robot.policies` carries the skills
-///
-/// One field, and it is what makes any of this usable from something that is not `robotctl`:
-/// which one-shot skills a robot has is config now, so a client cannot assume a list and cannot
-/// offer a "bow" button without being told there is a bow. The names were already published in
-/// `robot.subscribe`'s acknowledgement, but that is a 50 Hz stream and the question is asked
-/// once — the wrong shape for a phone, and BLE deliberately does not route it.
-///
-/// Additive: a client that ignores the field is unaffected, and an older `robotd` omits it,
-/// which deserialises to empty rather than failing because results are not
-/// `deny_unknown_fields`. A client reading an empty list should treat it as "this robot did not
-/// say" rather than "this robot has no skills" — the same distinction `unavailable` draws for
-/// the gait.
-///
-/// # v19 — `policy.*` and `robot.reloadPolicies`
-///
-/// The official policy set stops needing a daemon release to change. `policy.check` asks the Hub
-/// what revisions exist against the one installed, `policy.install` fetches one, and
-/// `robot.reloadPolicies` is how the thing that swapped the set tells `robotd` to re-read it —
-/// necessary because installing a set swaps a symlink *underneath* unchanged paths, so
-/// `robot.loadPolicy` would correctly conclude there was nothing to do.
-///
-/// Additive as methods. `policy.*` is the first namespace `updaterd` serves that is not
-/// `update.*`, and it is there rather than in `robotd` because it needs a network stack, and not
-/// in `robotctl` because that must not link one.
-///
-/// # v18 — `robot.policies`, `robot.loadPolicy`
-///
-/// Which `.onnx` fills a slot stops being a restart-only decision: a policy can be swapped into
-/// one slot while the robot runs, and dropped again, without editing a file by hand. Additive as
-/// methods, and the state they expose was previously unavailable at all rather than available in
-/// another shape, so nothing an older client reads changes meaning — the policy names in the
-/// `robot.subscribe` acknowledgement could already change mid-session as of v15.
-///
-/// **`robot.loadPolicy` persists.** A slot is `[policy] <slot>` in `robotd.toml` and nothing
-/// else, so the daemon writes the key before it queues the swap and a gait chosen over the wire
-/// is the gait the robot boots into. Worth stating on the wire rather than only in the daemon,
-/// because it is the difference between a call a client offers as "try this" and one it offers
-/// as "use this" — and the undo is the same method with no path, not a restart.
-///
-/// An older `robotd` answers either with [`code::METHOD_NOT_FOUND`] naming the method, which is
-/// the designed skew behaviour and not a handshake refusal. See
-///
-///
-/// # v17 — a unit state that can say "crash loop"
-///
-/// [`UnitState`] gains `Restarting` and `Failed`, which `system.services` can now answer with.
-/// Not additive in the way a new method is: an older client deserialising a `Vec<ServiceUnit>`
-/// rejects a member it has no variant for, and `robotctl` reads that reply with `.ok()` — so an
-/// older `robotctl` against this `configd` prints no `units` block at all rather than a wrong one.
-/// Both come out of the same release and an apply restarts both, so the skew lasts as long as the
-/// update does; a board left mid-update sees a missing block, not a lie.
-///
-/// # v24 — a clock every stream shares, and what a map needs from the robot
-///
-/// Three additive fields and one read, for a mapper that pairs a camera frame with the joint
-/// angles and depth cells of the same instant:
-///
-/// - [`RobotState::t_ns`] and [`TofFrame::t_ns`] are the same `CLOCK_MONOTONIC`, nanoseconds,
-///   so a sample from `robotd` and a frame from `tofd` can be put on one axis without guessing
-///   the offset between two daemons' start times. `t` and `at_us` stay as they were.
-/// - [`RobotState::imu`] is the trunk IMU as the loop sees it: gyro and orientation, not only
-///   the projected gravity [`SafetyState`] already carried. [`RobotState::frames`] is the
-///   camera and ToF sensor pose in the trunk frame, from the same head FK `robot.look` uses —
-///   published so no client has to carry a copy of the kinematics.
-/// - `robot.model` ([`ModelResult`]) answers the static geometry those poses are stated in.
-///
-/// `mediad`'s `media.video` answer gains `mono_ns` and `real_ns`, the two clocks read at the
-/// same instant, so a peer can put RTP timestamps (whose RTCP sender reports are wall-clock)
-/// onto the same monotonic axis. Additive everywhere: an older client ignores fields it does
-/// not know, and an older daemon leaves them at their defaults (zero, or absent).
-///
-/// # v25 — the whole skeleton's pose, for a viewer
-///
-/// [`RobotState::skeleton`] carries every body's pose in the trunk frame this tick, and
-/// [`ModelResult::skeleton`] the matching static tree (each link's name and parent). Together they
-/// let a viewer draw the robot moving for real — the full kinematics, of which
-/// [`RobotState::frames`] (camera, ToF, head IMU) is a few leaves — without carrying a copy of the
-/// kinematics, the same reason `frames` and `tof_beams` come from the robot. Both from the same FK
-/// `robot.look` uses. Additive: the `Vec`s are empty from a daemon predating it.
-///
-/// # v26 — `system.logs`
-///
-/// The tail of one daemon's journal, over the wire. Until now the answer to "what did it say
-/// before it stopped" was `journalctl` over ssh, which needs a network the robot may not have and
-/// an address a phone has no way to reach — so the one question support asks first was the one
-/// question the wire could not answer.
-///
-/// Additive as a method, and narrow on purpose: a unit from a fixed list, a line count, and which
-/// boot. Not a `journalctl` command line — see [`LogsParams`] for why that boundary is where it is.
-///
-/// An older `configd` answers [`code::METHOD_NOT_FOUND`] naming the method, which is the designed
-/// skew and not a handshake refusal: a new `duckctl` against a robot on an older release reports
-/// that the robot is too old rather than failing obscurely.
-///
-/// # v28 — `detector.*`
-///
-/// The duck detector leaves the release the way the policies did at v19: `mediad` reads it from
-/// `/opt/robot/detector/current`, the release's postinstall hook seeds that from a pinned Hub
-/// revision, and `detector.check` / `detector.install` are how a board asks what exists and
-/// moves to it — `policy.check` / `policy.install` with a different root, answered by the same
-/// daemon for the same reason (it has the network stack). An install restarts `mediad`, which is
-/// where the model is loaded, and says whether that took.
-///
-/// Additive as methods; the parameters and answers are the policy set's own types.
-///
-/// # v27 — the pad's IMU, on the pad tap
-///
-/// Three more [`PadReport`] variants: a pad's inertial unit as a second evdev node beside the one
-/// that drives, its samples, and its going away. The "Pro Controller" Switch clones ship a
-/// six-axis IMU and the kernel's `hid-nintendo` exposes it as a separate accelerometer device
-/// under the same HID parent; an Xbox pad has none and a subscriber never sees the variants.
-///
-/// A new variant on a tagged enum is what a robotctl built before it cannot decode, which is the
-/// one reason this is a bump rather than a note: the tap is still `padd`'s own socket, and every
-/// other client is untouched.
-/// # v30 — `homed`, so a client can wait instead of guessing
-///
-/// One `Option<bool>` on [`PoliciesResult`]. `robot.do` refuses a skill while the robot is on its
-/// way to its home pose, and that refusal is a second old and resolves by itself — but from the
-/// wire it is `accepted: false` and a sentence, indistinguishable from "press Start on the pad",
-/// which stays true until somebody acts. A client that installs a policy triggers a reload,
-/// the reload sends the robot home, and the `robot.do` that follows is refused by the client's own
-/// previous call. Without this the only ways out are matching on the reason string or retrying
-/// blindly through refusals that will never clear.
-///
-/// `None` is "this robot does not say", which is what an older `robotd` sends and what a client
-/// must fall back from rather than read as `false`.
-/// # v31 — `sitting`, because "stand up" is two calls
-///
-/// One more `Option<bool>` on [`PoliciesResult`], beside `homed` and for the same reason: a client
-/// choosing what to send needs the robot's answer rather than its own guess. A duck on its feet
-/// stands with `robot.init`; a duck in its seat is held there by the `sit_toggle` latch, and
-/// `init` argues with that rather than winning. Without it a client either guesses — sitting a
-/// standing duck down every other press — or asks somebody to reach for the pad, which is what the
-/// playground did.
-/// # v32 — a status that can say "degraded"
-///
-/// Two fields on [`ComponentStatus`], beside `healthy`, which was a boolean answering a
-/// three-way question. `updaterd` asks `robotd` for a verdict and gets one of five; the health
-/// gate sorts them into *commit* (healthy, degraded) and *revert* (unhealthy, unreachable,
-/// unreadable). Status collapsed
-/// all four non-healthy verdicts into `healthy: false`, so a bench board with no servo power —
-/// a release the gate had just committed, running correctly — was indistinguishable on the wire
-/// from a robot whose control loop was dead.
-///
-/// That cost real time: it is how a rolled-back release was read as having been rolled back over
-/// its policy set. §4.1 asks of this route that "the app must be able to see 'daemon unhealthy,
-/// version X, last update failed'", and the app could not.
-///
-/// Both default, so an older `updaterd` reads exactly as it did before: `degraded` false is the
-/// strict verdict, and `reason` absent is "it did not say".
-/// # v33 — what the heat is costing, beside the temperature
-///
-/// One `Option<CpuThrottle>` on [`HealthResult`], beside `cpu_temp_c`. A board reported as
-/// "96 °C" reads as a warm robot; the same board is in fact pinned to 408 MHz of 1800 by the
-/// thermal governor, which is the sentence that explains a duck walking badly. Without it the
-/// clock ceiling is only reachable by sshing to the robot and reading `sysfs` — which is not
-/// something the one command a human already runs should send them away to do.
-///
-/// `None` is "this robot does not say": an older `robotd`, or a board with no `cpufreq` sysfs.
-/// # v34 — what a policy is, on the line that lists it
-///
-/// `description` and `preview` on [`PolicySearchHit`]. A search answered with `org/name`, an
-/// origin and a like count, which is enough to install something and not enough to choose it:
-/// every hit is somebody's `microduck-<something>`, and the name was the whole of what a person
-/// had to go on. The description was already in the manifest, already read on the fetch path and
-/// already shown by the policy playground — a list of policies is where it is wanted, and a
-/// search that makes someone install a policy to find out what it does is why it is here now.
-///
-/// Both are absent from an older `updaterd` and neither needs a fallback: a client with no
-/// description shows the id, which is what it showed before.
-///
-/// # v35 — when the update source last answered
-///
-/// One `Option<i64>` on [`ComponentStatus`]. `update.status` says when each component's update
-/// source last answered with a manifest that verified, so a robot that has stopped reaching its
-/// source stops looking up to date: a failed check left the installed release and no error, which
-/// is what a robot with nothing to install looks like.
-///
-/// Absent is "it has not answered since this robot started recording", which is what an older
-/// `updaterd` sends and what a client must not read as a fresh check.
-///
-/// # v36 — measured joint velocity and load, on the state stream
-///
-/// [`RobotState::velocities`] and [`RobotState::currents_ma`]: the two blocks the control loop has
-/// read beside position on every tick and never published. Neither is recoverable from outside
-/// the daemon — differencing `joints` across a decimated subscription is not a velocity, and
-/// present current is the only measure of external force this robot has. Additive, on the rule
-/// `odom` set: absent from a daemon predating it, and absent stays distinguishable from zero.
-///
-/// Absent is also what a backend with nothing to measure sends — `--fake` has no servos — and
-/// what a robot with `[control] publish_velocity_and_load` off sends. A client that reads absent
-/// as "not told" rather than as zero handles all three without having to know which.
-///
-/// # v37 — how the last check of the update source went
-///
-/// [`ComponentStatus::last_check_attempt`]: when the last check ran, and the error if it got no
-/// answer. v35 made "never answered" visible, and it was two states: checks that keep failing, and
-/// an `updaterd` that has not run its first check yet — every board for the minute after it
-/// starts, including the one right after the update that brought v35 in. Both warned. The attempt
-/// tells them apart, and its error is what the warning was pointing at the journal for.
-/// # v38 — single-zone distance and session-scoped walking assistance
-///
-/// `robot.obstacleStatus` reports the current reading and assistance state;
-/// `robot.setObstacle` updates the robot-wide setting until robotd restarts.
-/// # v39 — connection-bound human control leases
-///
-/// `robot.humanControl` arbitrates web and gamepad ownership.
-/// # v40 — precision movement requests
-///
-/// `robot.precisionMove` starts, cancels or reports a movement along one axis.
-/// A receiver must implement this method; an older receiver reports it as unknown.
-/// # v41 — independent visual head tracking
-///
-/// `robot.headTracking` controls head pitch and yaw from image coordinates.
-/// # v42 — named audio clips
-///
-/// `robot.soundClip` plays or holds a WAV in the robot's audio clip directory.
-/// # v43 — independent head tracking deadzones
-///
-/// `robot.headTracking` requires pitch and yaw deadzones in image proportions.
-/// # v44 — coordinated head and body visual tracking
-///
-/// `robot.coordinatedTracking` carries one camera sample for both controllers.
-/// # v45 — coordinated tracking stops from measured head positions
-///
-/// `robot.coordinatedTracking` no longer accepts a reference area or body deadzones.
-///
-/// # v46 — coordinated tracking uses head targets for body movement
-///
-/// `robot.coordinatedTracking` no longer accepts body PID gains.
-///
-/// # v47 — coordinated tracking requires body movement gains
-///
-/// `robot.coordinatedTracking` requires forward, lateral, and yaw body gains.
-///
-/// # v48 — configurable coordinated tracking destination
-///
-/// `robot.coordinatedTracking` requires the final point in upright 320x180 pixels and an
-/// optional arrival skill name (empty means none).
-///
-/// # v49 — coordinated tracking arrival parameters
-///
-/// `robot.coordinatedTracking` requires the final pixel tolerances and arrival delay.
-///
-/// # v50 — coordinated tracking phase controls
-///
-/// `robot.coordinatedTracking` carries separate alignment gains and phase speed limits.
-///
-/// # v51 — coordinated tracking phase status
-///
-/// `robot.state` reports the current coordinated tracking phase.
-///
-/// # v53 — timed mouth positions around coordinated arrival actions
-///
-/// # v54 — connection-bound motor bus maintenance and measured servo status
-/// # v55 — transactional online model management
-/// # v56 — opt-in independently sampled device observations, including one-time servo configuration
-/// # v57 — pixel-area stop condition for continuous coordinated following
-/// # v58 — explicit initial head position and ToF distance for continuous following
-/// # v59 — rest completion and runtime policy state
-/// # v60 — configurable ToF and pixel-area deadzones for continuous following
-/// # v61 — person-follow head return during workspace handoff
-/// # v62 — page-bound motion restrictions and journalled status reads
-pub const API_VERSION: u32 = 62;
+#[cfg(test)]
+mod withdrawal_tests {
+    use super::*;
+
+    #[test]
+    fn retired_operations_are_rejected_before_dispatch() {
+        for method in ["robot.setMode", "robot.chorale", "robot.theremin", "update.apply",
+                       "account.login", "net.connect", "policy.search"] {
+            let request: Request = serde_json::from_value(serde_json::json!({
+                "jsonrpc": "2.0", "id": 1, "method": method, "params": {}
+            })).unwrap();
+            assert_eq!(request.as_call().unwrap_err().code, code::METHOD_NOT_FOUND, "{method}");
+        }
+        let request = Request::call(Id::Number(1), &Call::RobotMode);
+        assert_eq!(request.as_call().unwrap(), Call::RobotMode);
+    }
+}
 
 /// Directory containing user-selected WAV clips on the robot.
 pub const SOUND_CLIPS_DIR: &str = "/var/lib/robot/audio-clips";
 
-/// The observation width every policy this robot family runs is built against.
-///
-/// Here rather than only in `duck_control` because it is a **contract with whoever publishes a
-/// policy**, not an implementation detail: it is what a repo's manifest declares, what
-/// `updaterd` refuses a mismatched policy on before downloading it, and what `robotd` refuses it
-/// on at load. `duck_control::obs` is still where the observation is built, and a test there
-/// asserts the two agree.
 pub const POLICY_OBS_LEN: usize = 61;
 
 /// The action count, on the same footing as [`POLICY_OBS_LEN`]: fifteen servos, fourteen of them
 /// driven by a policy.
 pub const POLICY_ACTION_LEN: usize = 14;
 
-/// The robot this daemon drives, as a policy manifest spells it. Refusing a policy published for
-/// something else is cheaper than discovering it in the way the robot moves.
-pub const ROBOT_MODEL: &str = "wonderduck";
-
-/// The longest an update may legitimately go quiet, in seconds — the pre-install hook's ceiling.
-///
-/// **Here rather than in `updater`, because it is a contract with every client.** The phase
-/// notification for a hook arrives *before* the hook runs, so a client watching an apply sees
-/// nothing at all while the hook works — and that hook installs what a release needs and the board
-/// may not have: ONNX Runtime, and around 100 MB of apt for `mediad`'s GStreamer stack on a board
-/// that has never had it. A client whose idle budget is shorter than this reports a working update
-/// as a robot that stopped answering, which is exactly what `duckctl` did the first time this
-/// ceiling moved.
-///
-/// `updaterd` enforces it and every client sizes its own budget above it. Both read this constant,
-/// so the two cannot disagree.
-pub const UPDATE_MAX_SILENCE_SECONDS: u64 = 600;
-
-pub const DEFAULT_SOCKET: &str = "/run/updaterd.sock";
-
-/// Where each service listens by default.
-///
-/// These are defaults matching the shipped units, not a contract the daemons are bound by —
-/// every one takes a `--socket` override, and `updaterd` reads `robot_socket` from its config.
-/// They live here because more than one client needs them: `robotctl` and `btd` both connect
-/// to all three, and a path duplicated per client is a path that drifts per client.
 pub mod socket {
-    /// `updaterd`. Same value as [`super::DEFAULT_SOCKET`], which predates this module.
-    pub const UPDATER: &str = super::DEFAULT_SOCKET;
     pub const ROBOT: &str = "/run/robotd.sock";
-    pub const CONFIG: &str = "/run/configd.sock";
     /// `padd`'s raw input tap — [`super::method::PAD_INPUT`], and nothing else.
     ///
     /// Under `/run/padd/` because that is `padd`'s `RuntimeDirectory=`, which is the only place a
@@ -553,14 +54,6 @@ pub mod socket {
     pub const MEDIA: &str = "/run/mediad/media.sock";
 }
 
-/// Where each daemon publishes what it is running: `/run/<service>/identity.json`.
-///
-/// One directory per service rather than one shared directory, because that is what
-/// `RuntimeDirectory=<service>` in a unit file gives — and it has to be that, for two reasons no
-/// tidier layout survives. `btd` and `padd` run under `ProtectSystem=strict`, so the filesystem is
-/// read-only to them *except* what systemd grants, and `RuntimeDirectory` is the grant. And systemd
-/// deletes the directory when the unit stops, so a stopped daemon cannot leave a stale identity
-/// behind claiming to be running.
 pub fn identity_path(service: &str) -> std::path::PathBuf {
     runtime_root().join(service).join("identity.json")
 }
@@ -614,57 +107,20 @@ pub mod method {
     /// or the WebRTC control datachannel. Local clients dial `socket::MEDIA` explicitly.
     pub const MEDIA_FRAME: &str = "media.frame";
 
-    pub const CHECK: &str = "update.check";
-    pub const APPLY: &str = "update.apply";
-    pub const ROLLBACK: &str = "update.rollback";
-    pub const RESET_TO_GOLDEN: &str = "update.resetToGolden";
-    pub const SELECT: &str = "update.select";
-    pub const PIN: &str = "update.pin";
-    pub const STATUS: &str = "update.status";
-    pub const LIST_INSTALLED: &str = "update.listInstalled";
-    pub const LOG: &str = "update.log";
-    pub const SHOW: &str = "update.show";
-    pub const SUBSCRIBE: &str = "update.subscribe";
-
-    /// Server → client notification. Never carries an `id`.
-    pub const PROGRESS: &str = "update.progress";
-
-    // ── robotd's side ────────────────────────────────────────────────────────
-    //
-    // `updaterd` calls these. Every one must be answerable while the robot is in a bad
-    // state — that is the whole point of asking.
-
     /// May the control loop be restarted right now?
     pub const ROBOT_SAFE_TO_RESTART: &str = "robot.safeToRestart";
     /// Did the robot come up correctly? The post-update health gate.
     pub const ROBOT_HEALTH: &str = "robot.health";
     /// Which model API version does this build implement?
     pub const ROBOT_MODEL_API: &str = "robot.modelApi";
-    /// Is a telepresence session live?
-    pub const ROBOT_SESSION_ACTIVE: &str = "robot.remoteSessionActive";
     /// Register a human control source and manage its connection-bound lease.
     pub const ROBOT_HUMAN_CONTROL: &str = "robot.humanControl";
     /// Transfer the motor bus to a connection-bound maintenance session.
     pub const ROBOT_MAINTENANCE: &str = "robot.maintenance";
 
-    // ── intents ──────────────────────────────────────────────────────────────
-    //
-    // What a client asks the robot to *do*, as opposed to what `updaterd` asks it about.
-    // Clients send intents, never joint commands: `robotd` stays authoritative on what is
-    // executable.
-    //
-    // Two kinds, and JSON-RPC's two message families map onto them exactly:
-    //
-    //   * **Continuous** — `move`, `head`. Sent as *notifications* (no `id`, no reply),
-    //     20–50 Hz, last-writer-wins, expiring. No response traffic at rate, and when they
-    //     later travel over WebRTC they belong on the unreliable channel, because a
-    //     retransmitted 80 ms-old stick position is worse than useless. The message family
-    //     already says which channel it wants.
-    //   * **Discrete** — `stop`, `enable`. Sent as *requests*, answered, because the caller
-    //     needs to know whether it was accepted and why not.
-
     /// Velocity twist. Continuous; send as a notification.
     pub const ROBOT_MOVE: &str = "robot.move";
+    pub const ROBOT_MANUAL_SPEED: &str = "robot.manualSpeed";
     /// Start or cancel a precision movement. Discrete; send as a request.
     pub const ROBOT_PRECISION_MOVE: &str = "robot.precisionMove";
     /// Current single-zone distance and obstacle-assistance state.
@@ -707,6 +163,9 @@ pub mod method {
     /// Unlike [`ROBOT_ENABLE`], this does not start the policy.
     pub const ROBOT_INIT: &str = "robot.init";
 
+    /// Gamepad Select. Initialize to HOME, enable the policy once ready, or disable it.
+    pub const ROBOT_GAMEPAD_SELECT: &str = "robot.gamepadSelect";
+
     /// Cut power to the joints. **The robot will collapse** if nothing is holding it.
     ///
     /// Named `relax` rather than `limp` because `gain_limp` already means something else — the soft
@@ -747,6 +206,8 @@ pub mod method {
     pub const ROBOT_MOUTH: &str = "robot.mouth";
     /// Analog gamepad R2 pressure for the UNO Q accessory servos.
     pub const ROBOT_ACCESSORY_TRIGGER: &str = "robot.accessoryTrigger";
+    /// Select a fixed wing flap mode under a browser control lease.
+    pub const ROBOT_WING_FLAP: &str = "robot.wingFlap";
     /// Play one of the robot's voice-bank sounds — chirp, greet, coo... `wheee` is the
     /// held ride: `hold: true` starts it and must keep arriving (a notification per tick,
     /// like the mouth) or the ride ends; `hold: false` releases it deliberately. The two
@@ -760,48 +221,10 @@ pub mod method {
     pub const ROBOT_SOUND: &str = "robot.sound";
     /// Play a named WAV once or keep it looping while its hold is refreshed.
     pub const ROBOT_SOUND_CLIP: &str = "robot.soundClip";
-    /// Pick the ToF theremin up, or put it down: the head's depth sensor becomes an
-    /// instrument, and the distance of a hand in front of the beak is the pitch — and the
-    /// mouth opening, which rises with it, so the note is visible as well as audible.
-    ///
-    /// Discrete; send as a request, and idempotent both ways. The answer says whether the
-    /// robot took the instrument — it has a voice, and depth frames are arriving. From then
-    /// on the nearest return inside the playable band is the hand: an explicit mode with
-    /// nothing clever inside it, because the clever version could not be relied on to mean
-    /// the same thing twice on real frames.
-    ///
-    /// [`ROBOT_STATE`]'s `theremin` block carries the live pitch, the mouth, and a line of
-    /// what the sensor said about the frame — which is the field diagnostic for this whole
-    /// feature.
-    pub const ROBOT_THEREMIN: &str = "robot.theremin";
-    /// Start or stop looking for other ducks to sing with. Discrete; the answer is
-    /// [`super::ChoraleResult`].
-    ///
-    /// What it starts is *listening*, not singing: the robot begins broadcasting a beacon saying
-    /// it is willing, and watching for others. Two willing ducks in radio range then start a piece
-    /// between themselves with nobody in charge — the lower id conducts — and a third joins what it
-    /// finds already under way.
-    ///
-    /// Refused outright by a robot whose config has not opted in (`[chorale] accept`), which is
-    /// false by default: a chorale moves the mouth and the head, and a robot that began animating
-    /// because another robot walked into the room would be doing unrequested motion.
-    pub const ROBOT_CHORALE: &str = "robot.chorale";
     /// Sit down gracefully, then power the machine off. The prototype's Select long-press.
     pub const ROBOT_SHUTDOWN: &str = "robot.shutdown";
-    /// Which drive mode this `robotd` is in: `walk` or `roller`.
-    ///
-    /// `[policy] mode` is where it starts; [`ROBOT_SET_MODE`] moves it while the robot runs, so
-    /// this is a question with a changing answer rather than a startup constant. Exists so `padd`
-    /// can shape its stick mapping to the mode without owning config it has no business reading.
-    pub const ROBOT_MODE: &str = "robot.mode";
 
-    /// Switch drive mode: `walk` or `roller`.
-    ///
-    /// Held on the gamepad's D-pad up, as the prototype held it — putting wheels on a duck is a
-    /// thing you do in the room with it, not from a laptop. The robot returns to its home pose,
-    /// loads the other mode's policies, and drives again; the config is untouched, so a reboot
-    /// comes back in the configured mode.
-    pub const ROBOT_SET_MODE: &str = "robot.setMode";
+    pub const ROBOT_MODE: &str = "robot.mode";
 
     /// What each policy slot is running, and where that file came from.
     ///
@@ -809,15 +232,12 @@ pub mod method {
     /// is in them — and, when a load failed, what is in them instead of what was asked for.
     pub const ROBOT_POLICIES: &str = "robot.policies";
 
-    /// The static geometry [`RobotState::frames`] and [`TofFrame`] are stated in — see
-    /// [`ModelResult`]. A read; asked once per session.
+    /// Static coordinate frames and robot geometry for mappers.
     pub const ROBOT_MODEL: &str = "robot.model";
 
     /// Put a different `.onnx` in one slot, or drop an override and go back to the default.
     ///
-    /// Answered like [`ROBOT_SET_MODE`] and for the same reason: the swap happens at the home
-    /// pose, seconds later, so the reply says the request was accepted and
-    /// [`ROBOT_POLICIES`] says what came of it.
+    /// The reply confirms admission. Query [`ROBOT_POLICIES`] for the effective slot.
     pub const ROBOT_LOAD_POLICY: &str = "robot.loadPolicy";
     pub const ROBOT_MANAGED_MODELS: &str = "robot.managedModels";
     pub const ROBOT_APPLY_MODEL: &str = "robot.applyModel";
@@ -830,52 +250,6 @@ pub mod method {
     /// string and a load would correctly conclude there is nothing to do. This is how the thing
     /// that swapped the symlink says otherwise.
     pub const ROBOT_RELOAD_POLICIES: &str = "robot.reloadPolicies";
-
-    // ── policy.* ─────────────────────────────────────────────────────────────
-    //
-    // Served by `updaterd`, not `robotd`, and the split is the same one everywhere else here:
-    // `robotd` says what it is *running*, `updaterd` is the thing with a network stack and is
-    // therefore what asks the Hub what exists. `robotctl` must not link an HTTP client — it is on
-    // the recovery path and its dependency list is deliberately short — so the fetch cannot live
-    // in the CLI either.
-
-    /// Is there a newer policy set than the one installed?
-    pub const POLICY_CHECK: &str = "policy.check";
-    /// Install a policy set from the Hub and make it live.
-    pub const POLICY_INSTALL: &str = "policy.install";
-    /// Fetch one policy from any Hub repo into this robot's library.
-    pub const POLICY_FETCH: &str = "policy.fetch";
-    /// Search the Hub for policies.
-    pub const POLICY_SEARCH: &str = "policy.search";
-
-    // ── detector.* ───────────────────────────────────────────────────────────
-    //
-    // The duck detector's set, served by `updaterd` for `policy.*`'s reason. The answers are
-    // `policy.*`'s types: a set is a set, whatever is in it.
-
-    /// Is there a newer duck detector than the one installed?
-    pub const DETECTOR_CHECK: &str = "detector.check";
-    /// Install a duck detector from the Hub, and restart `mediad` onto it.
-    pub const DETECTOR_INSTALL: &str = "detector.install";
-
-    // ── account.* ────────────────────────────────────────────────────────────
-    //
-    // Which Hugging Face account this robot belongs to. Served by `updaterd` for `policy.*`'s
-    // reasons exactly — it is the daemon with a network stack, and `robotctl` must not link one —
-    // and because the credential it stores is also what reaches a *private* Hub repo, which is
-    // already this daemon's job.
-    //
-    // The account is what makes a robot reachable from outside the LAN: the relay proves the robot
-    // belongs to an account, the rendezvous service shows a client only its own robots, and the
-    // pair of those is the authorisation a bridged session arrives with.
-    //
-
-    /// Begin an OAuth device-code login. Answers immediately with a code to show somebody.
-    pub const ACCOUNT_LOGIN: &str = "account.login";
-    /// Which account this robot belongs to, and whether a login is in flight.
-    pub const ACCOUNT_STATUS: &str = "account.status";
-    /// Forget the account. The robot stops being reachable from outside the LAN.
-    pub const ACCOUNT_LOGOUT: &str = "account.logout";
 
     /// Turn the connection into a stream of [`ROBOT_STATE`] notifications.
     pub const ROBOT_SUBSCRIBE: &str = "robot.subscribe";
@@ -891,75 +265,13 @@ pub mod method {
     /// Independently sampled servo and IMU observations, available when requested on
     /// [`ROBOT_SUBSCRIBE`]. Never carries an `id`.
     pub const ROBOT_DEVICES: &str = "robot.devices";
-    // ── configd's side ───────────────────────────────────────────────────────
-    //
-    // Wifi and the robot's identity. Served by `configd` rather than `robotd` because config
-    // must be reachable when the robot is dead — provisioning wifi is exactly what a client
-    // needs when things are broken.
-    //
-    // NetworkManager owns the credentials; these methods drive it. We never store a PSK.
 
-    /// What is the wifi doing — SSID, signal, addresses.
-    pub const NET_STATUS: &str = "net.status";
-    /// Which networks can this robot see?
-    pub const NET_SCAN: &str = "net.scan";
-    /// Join a network, storing it for next time.
-    pub const NET_CONNECT: &str = "net.connect";
-    /// Forget a stored network.
-    pub const NET_FORGET: &str = "net.forget";
-
-    /// Name, serial, uptime.
-    pub const SYSTEM_INFO: &str = "system.info";
-    /// What systemd says about each daemon, and which release each is running from.
-    pub const SYSTEM_SERVICES: &str = "system.services";
-    /// The tail of one unit's journal, for a client with no shell on the robot.
-    pub const SYSTEM_LOGS: &str = "system.logs";
-    /// Rename the robot. This is the name a phone sees.
-    pub const SYSTEM_SET_NAME: &str = "system.setName";
-    /// Reboot, cleanly, through systemd.
-    pub const SYSTEM_REBOOT: &str = "system.reboot";
-    /// The Bluetooth pairing PIN. Never reachable over Bluetooth itself.
-    pub const SYSTEM_PAIRING_PIN: &str = "system.pairingPin";
-    /// Set the Bluetooth pairing PIN.
-    pub const SYSTEM_SET_PAIRING_PIN: &str = "system.setPairingPin";
-    /// Prove knowledge of the pairing PIN. Answered by the transport, not by a service.
-    pub const SYSTEM_AUTHENTICATE: &str = "system.authenticate";
-
-    // ── pad.* ────────────────────────────────────────────────────────────────
-    //
-    // A gamepad, as a *thing paired to the robot* rather than as a control transport. `padd`
-    // reads the pad and sends intents; this namespace only decides which pad the board knows
-    // about, which is a Bluetooth question and therefore `configd`'s (it is the service that
-    // already owns the radio's configuration side, and the one running as root).
-    //
-    // Pairing is deliberately not `padd`'s own job: `padd` is an *unprivileged intent client*,
-    // and the whole point of it having no privileged access is that it exercises the same API the
-    // phone app will. Letting it configure BlueZ would have undone that.
-
-    /// Which pads this robot knows, and whether `padd` is driving from one.
-    pub const PAD_STATUS: &str = "pad.status";
-    /// Pair the gamepad that is in pairing mode now.
-    pub const PAD_PAIR: &str = "pad.pair";
-    /// Forget a pad, so it stops reconnecting.
-    pub const PAD_FORGET: &str = "pad.forget";
     pub const PAD_BINDINGS: &str = "pad.bindings";
     pub const PAD_BIND: &str = "pad.bind";
     pub const ROBOT_SKILLS: &str = "robot.skills";
     pub const ROBOT_SET_SKILL: &str = "robot.setSkill";
     pub const ROBOT_REMOVE_SKILL: &str = "robot.removeSkill";
 
-    /// Subscribe to the raw input stream of the pad `padd` is driving from.
-    ///
-    /// **The one method in this namespace `padd` answers itself**, on [`super::socket::PAD`]
-    /// rather than `configd`'s socket. That is not a lapse in the split above: the three calls
-    /// before it are Bluetooth *configuration*, and this is the input device — which only the
-    /// process already reading it can name, since it is the node gilrs picked.
-    ///
-    /// It exists for one question the rest of the system cannot answer. `padd` polls the last
-    /// known stick value and keeps sending it at 50 Hz, so a radio that stops delivering reports
-    /// still produces fresh intents: `robotd` sees a live driver, the deadman never fires, and the
-    /// robot walks on a stale command. Nothing in `robot.state` can show that. The raw event
-    /// stream can, because a report that never arrived leaves a measurable hole in the cadence.
     pub const PAD_INPUT: &str = "pad.input";
 
     /// One report from the pad, pushed after [`PAD_INPUT`].
@@ -978,20 +290,6 @@ pub mod method {
     /// arrive as [`TOF_FRAME`] notifications until the connection closes.
     pub const TOF_STREAM: &str = "tof.stream";
 
-    /// `btd` → `robotd`: subscribe to what to put on the air. Answered, then `robotd` streams
-    /// [`CHORALE_BEACON`] notifications for as long as the connection lasts.
-    ///
-    /// The radio is `btd`'s and the behaviour is `robotd`'s, so neither can do this alone. This is
-    /// the direction that needs a subscription rather than a call: `robotd` decides *when* the
-    /// beacon changes, and it changes on the beat.
-    pub const CHORALE_SUBSCRIBE: &str = "chorale.subscribe";
-    /// `robotd` → `btd`: advertise this, or stop. A notification on a [`CHORALE_SUBSCRIBE`]
-    /// stream; the params are [`super::ChoraleAdvertise`].
-    pub const CHORALE_BEACON: &str = "chorale.beacon";
-    /// `btd` → `robotd`: another duck's beacon was heard. A notification — the params are
-    /// [`super::ChoraleHeard`].
-    pub const CHORALE_HEARD: &str = "chorale.heard";
-
     /// One 8×8 depth frame, pushed after [`TOF_STREAM`].
     pub const TOF_FRAME: &str = "tof.frame";
 
@@ -1006,7 +304,7 @@ pub mod method {
 /// JSON-RPC error codes.
 ///
 /// -32768..-32000 is spec-reserved; application errors use a private range. The
-/// distinctions let a client act: retry on [`BUSY`], report "correctly refused" rather
+/// distinctions let a client act: retry on [`code::BUSY`], report "correctly refused" rather
 /// than "something broke".
 pub mod code {
     // Spec-reserved.
@@ -1018,34 +316,16 @@ pub mod code {
 
     // Application-specific.
     pub const BUSY: i32 = 1;
-    pub const UNKNOWN_COMPONENT: i32 = 2;
-    /// Retired: nothing emits this any more. A version *difference* is logged and served, and
-    /// what refuses is the route that is genuinely missing — see [`super::API_VERSION`].
-    ///
-    /// The constant stays, and the number is not reused, because a board running an `updaterd`
-    /// from 0.5.1 or earlier still answers `hello` with it and `robotctl` still maps it to an
-    /// exit status. Deleting it would make that board's refusal read as a generic failure.
+
     pub const PROTOCOL_MISMATCH: i32 = 3;
-    pub const PREFLIGHT_FAILED: i32 = 4;
-    pub const NETWORK: i32 = 5;
-    pub const VERIFICATION_FAILED: i32 = 6;
     pub const INCOMPATIBLE: i32 = 7;
-    pub const HOOK_FAILED: i32 = 8;
-    pub const HEALTH_CHECK_FAILED: i32 = 9;
-    /// Update failed *and* rollback failed. Distinct so support sees the most serious
-    /// outcome immediately.
-    pub const ROLLBACK_FAILED: i32 = 10;
-    /// The component exists but that version is not installed — as opposed to
-    /// [`UNKNOWN_COMPONENT`], "no such robot part".
-    pub const NOT_INSTALLED: i32 = 11;
-    /// A newer version is installed and the request would move backwards.
-    pub const WOULD_DOWNGRADE: i32 = 12;
-    /// Verified, but larger than the configured archive limits allow.
-    pub const ARCHIVE_TOO_LARGE: i32 = 13;
     /// The caller may connect but may not perform this operation — "ask an
     /// administrator", not "something broke".
     pub const PERMISSION_DENIED: i32 = 14;
 }
+
+/// Reason in the `data` of a `media.frame` capture timeout error.
+pub const MEDIA_FRAME_TIMEOUT: &str = "media_frame_timeout";
 
 /// Request identifier. `None` on a [`Request`] makes it a notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1067,31 +347,18 @@ pub enum Call {
     Hello(HelloParams),
 
     // ── update.* ─────────────────────────────────────────────────────────────
-    Check(ComponentParams),
-    Apply(ApplyParams),
-    Rollback(ComponentParams),
-    ResetToGolden(ComponentParams),
-    Select(SelectParams),
-    Pin(PinParams),
-    Status,
-    ListInstalled(ComponentParams),
-    Log(LogParams),
-    /// One run's full transcript. `update.log` says which runs exist; this says what one did.
-    Show(ShowParams),
-    /// Turns the connection into a stream of [`method::PROGRESS`] notifications.
-    Subscribe,
 
     // ── robot.* ──────────────────────────────────────────────────────────────
     RobotSafeToRestart,
     RobotHealth,
     RobotModelApi,
-    RobotRemoteSessionActive,
     RobotHumanControl(HumanControlParams),
     RobotMaintenance(MaintenanceParams),
 
     // ── intents ──────────────────────────────────────────────────────────────
     /// Continuous. Send as a notification.
     RobotMove(MoveParams),
+    RobotManualSpeed(ManualSpeedParams),
     /// Start or cancel a precision movement. Discrete; send as a request.
     RobotPrecisionMove(PrecisionMoveParams),
     RobotObstacleStatus,
@@ -1111,6 +378,7 @@ pub enum Call {
     RobotEnable(EnableParams),
     /// Power the joints at the current pose, optionally ramp to HOME, or hold the seat.
     RobotInit,
+    RobotGamepadSelect,
     /// Cut power to the joints. The robot collapses if nothing holds it.
     RobotRelax,
     /// Revoke control and wait for the torque-off result.
@@ -1126,28 +394,15 @@ pub enum Call {
     /// Mouth opening. Continuous. Send as a notification.
     RobotMouth(MouthParams),
     RobotAccessoryTrigger(AccessoryTriggerParams),
+    RobotWingFlap(WingFlapParams),
     /// Play a voice-bank sound.
     RobotSound(SoundParams),
     /// Play a named user clip once or while held.
     RobotSoundClip(SoundClipParams),
-    /// Pick the ToF theremin up or put it down. Discrete; the answer is [`ThereminResult`].
-    RobotTheremin(ThereminParams),
-    /// Start or stop looking for other ducks to sing with. Discrete; the answer is
-    /// [`ChoraleResult`].
-    RobotChorale(ChoraleParams),
-    /// `btd` subscribing to what it should advertise. Answered, then a stream of
-    /// [`method::CHORALE_BEACON`] notifications.
-    ChoraleSubscribe,
-    /// `robotd` telling `btd` what to advertise. A notification.
-    ChoraleBeaconSet(ChoraleAdvertise),
-    /// `btd` telling `robotd` what it heard. A notification.
-    ChoraleHeard(ChoraleHeard),
     /// Sit down, then power the machine off.
     RobotShutdown,
-    /// Which drive mode this robotd runs: walk or roller.
+
     RobotMode,
-    /// Switch drive mode; see [`method::ROBOT_SET_MODE`].
-    RobotSetMode(SetModeParams),
     /// What each policy slot runs; see [`method::ROBOT_POLICIES`].
     RobotPolicies,
     /// Static robot geometry for a mapper; see [`method::ROBOT_MODEL`].
@@ -1160,69 +415,18 @@ pub enum Call {
     /// Re-read every slot from disk; see [`method::ROBOT_RELOAD_POLICIES`].
     RobotReloadPolicies,
 
-    // ── policy.* ─────────────────────────────────────────────────────────────
-    /// What is installed and what the Hub offers; see [`method::POLICY_CHECK`].
-    PolicyCheck,
-    /// Install a set and make it live; see [`method::POLICY_INSTALL`].
-    PolicyInstall(PolicyInstallParams),
-    /// Fetch one policy into the library; see [`method::POLICY_FETCH`].
-    PolicyFetch(PolicyFetchParams),
-    /// Search the Hub; see [`method::POLICY_SEARCH`].
-    PolicySearch(PolicySearchParams),
 
-    // ── detector.* ───────────────────────────────────────────────────────────
-    /// What detector is installed and what the Hub offers; see [`method::DETECTOR_CHECK`].
-    DetectorCheck,
-    /// Install a detector and restart `mediad` onto it; see [`method::DETECTOR_INSTALL`].
-    DetectorInstall(PolicyInstallParams),
 
-    // ── account.* ────────────────────────────────────────────────────────────
-    /// Start a device-code login; see [`method::ACCOUNT_LOGIN`].
-    AccountLogin(AccountLoginParams),
-    /// Who this robot belongs to; see [`method::ACCOUNT_STATUS`].
-    AccountStatus,
-    /// Forget the account; see [`method::ACCOUNT_LOGOUT`].
-    AccountLogout,
     RobotSubscribe(SubscribeParams),
-    // ── net.* ────────────────────────────────────────────────────────────────
-    NetStatus,
-    NetScan,
-    NetConnect(NetConnectParams),
-    NetForget(NetForgetParams),
 
-    // ── system.* ─────────────────────────────────────────────────────────────
-    SystemInfo,
-    SystemServices,
-    /// The tail of one unit's journal; see [`method::SYSTEM_LOGS`].
-    SystemLogs(LogsParams),
-    SystemSetName(SetNameParams),
-    SystemReboot,
-    /// Read the pairing PIN.
-    ///
-    /// Exists so `btd` can answer a BLE passkey request without owning config. It must never be
-    /// routed to BLE — a PIN an unpaired peer can read authorises nothing — and `btd`'s routing
-    /// table has a test saying so.
-    SystemPairingPin,
-    SystemSetPairingPin(SetPairingPinParams),
-    /// Prove knowledge of the robot's pairing PIN.
-    ///
-    /// Answered by the **transport** rather than by any service, which makes it unlike every
-    /// other call here. BLE cannot express a fixed, printed-on-the-robot passkey — the spec has
-    /// the *displaying* side generate a random one, and a headless robot can display nothing — so
-    /// the PIN check moved from the link layer to this one, where we define the rules. See
-    ///
-    SystemAuthenticate(AuthenticateParams),
 
     // ── pad.* ────────────────────────────────────────────────────────────────
-    PadStatus,
-    PadPair(PadPairParams),
-    PadForget(PadForgetParams),
     PadBindings,
     PadBind(PadBindParams),
     RobotSkills,
     RobotSetSkill(SkillParams),
     RobotRemoveSkill(SkillNameParams),
-    /// Subscribe to the raw pad input stream. Answered by `padd`, not `configd`.
+
     PadInput,
     /// Subscribe to the ToF depth stream. Answered by `tofd`.
     TofStream,
@@ -1230,51 +434,22 @@ pub enum Call {
     HeadImuStream,
 }
 
-/// The service that owns the answer to a call.
-///
-/// One socket per service, connected directly — there is no broker. A
-/// transport adapter holds connections to the services whose calls it carries, and to no others:
-/// `btd` holds three, and `padd` being absent from them is deliberate rather than incidental —
-/// `padd` is the unprivileged client whose whole value is having no special access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Service {
-    /// `updaterd`, at [`DEFAULT_SOCKET`].
-    Updater,
     /// `robotd` — the control loop.
     Robot,
-    /// `configd` — wifi, identity, the pairing PIN, gamepad bonding.
-    Config,
     /// `padd` — the raw gamepad input stream.
     Pad,
     /// `tofd` — the depth stream.
     Tof,
 }
 
-/// How long answering a call holds a connection, and therefore which connection carries it.
-///
-/// **Every service here serves one connection one request at a time.** So a single connection per
-/// service would put every call on one queue behind the slowest thing on it, and two orderings a
-/// client reaches for first are broken by that:
-///
-/// - `update.apply` then `update.status` — the status line waits in a socket `updaterd` will not
-///   read for minutes, so the client times out having heard nothing while the robot is fine.
-/// - `update.subscribe` then `update.apply` — worse. The subscription owns its connection until
-///   the peer goes away and never reads another request, so the apply is written into a socket
-///   nobody reads: it never runs, never replies and never errors. An update the owner asked for
-///   that the robot silently did not perform.
-///
-/// Grouping by *how long a call holds a connection* and giving each group its own is what fixes
-/// both. It is at most four sockets per service per session, which costs nothing and is bounded
-/// without bookkeeping — the alternative, a connection per call, needs the adapter to know when a
-/// call ended, which needs it to parse replies. It deliberately never does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Lane {
     /// Answers as fast as the daemon can look something up.
     Prompt,
     /// Seconds: a read that goes to the network or sweeps a radio.
     Slow,
-    /// As long as it takes, and it changes the robot: an update, joining a network, bonding a pad.
-    Operation,
     /// Never answers. The service writes notifications until the peer goes away.
     Stream,
 }
@@ -1284,24 +459,13 @@ impl Call {
     pub fn method(&self) -> &'static str {
         match self {
             Call::Hello(_) => method::HELLO,
-            Call::Check(_) => method::CHECK,
-            Call::Apply(_) => method::APPLY,
-            Call::Rollback(_) => method::ROLLBACK,
-            Call::ResetToGolden(_) => method::RESET_TO_GOLDEN,
-            Call::Select(_) => method::SELECT,
-            Call::Pin(_) => method::PIN,
-            Call::Status => method::STATUS,
-            Call::ListInstalled(_) => method::LIST_INSTALLED,
-            Call::Log(_) => method::LOG,
-            Call::Show(_) => method::SHOW,
-            Call::Subscribe => method::SUBSCRIBE,
             Call::RobotSafeToRestart => method::ROBOT_SAFE_TO_RESTART,
             Call::RobotHealth => method::ROBOT_HEALTH,
             Call::RobotModelApi => method::ROBOT_MODEL_API,
-            Call::RobotRemoteSessionActive => method::ROBOT_SESSION_ACTIVE,
             Call::RobotHumanControl(_) => method::ROBOT_HUMAN_CONTROL,
             Call::RobotMaintenance(_) => method::ROBOT_MAINTENANCE,
             Call::RobotMove(_) => method::ROBOT_MOVE,
+            Call::RobotManualSpeed(_) => method::ROBOT_MANUAL_SPEED,
             Call::RobotPrecisionMove(_) => method::ROBOT_PRECISION_MOVE,
             Call::RobotObstacleStatus => method::ROBOT_OBSTACLE_STATUS,
             Call::RobotSetObstacle(_) => method::ROBOT_SET_OBSTACLE,
@@ -1317,6 +481,7 @@ impl Call {
             Call::RobotStop => method::ROBOT_STOP,
             Call::RobotEnable(_) => method::ROBOT_ENABLE,
             Call::RobotInit => method::ROBOT_INIT,
+            Call::RobotGamepadSelect => method::ROBOT_GAMEPAD_SELECT,
             Call::RobotRelax => method::ROBOT_RELAX,
             Call::RobotEmergencyRelax => method::ROBOT_EMERGENCY_RELAX,
             Call::RobotRebootMotors(_) => method::ROBOT_REBOOT_MOTORS,
@@ -1325,16 +490,11 @@ impl Call {
             Call::RobotPose(_) => method::ROBOT_POSE,
             Call::RobotMouth(_) => method::ROBOT_MOUTH,
             Call::RobotAccessoryTrigger(_) => method::ROBOT_ACCESSORY_TRIGGER,
+            Call::RobotWingFlap(_) => method::ROBOT_WING_FLAP,
             Call::RobotSound(_) => method::ROBOT_SOUND,
             Call::RobotSoundClip(_) => method::ROBOT_SOUND_CLIP,
-            Call::RobotTheremin(_) => method::ROBOT_THEREMIN,
-            Call::RobotChorale(_) => method::ROBOT_CHORALE,
-            Call::ChoraleSubscribe => method::CHORALE_SUBSCRIBE,
-            Call::ChoraleBeaconSet(_) => method::CHORALE_BEACON,
-            Call::ChoraleHeard(_) => method::CHORALE_HEARD,
             Call::RobotShutdown => method::ROBOT_SHUTDOWN,
             Call::RobotMode => method::ROBOT_MODE,
-            Call::RobotSetMode(_) => method::ROBOT_SET_MODE,
             Call::RobotPolicies => method::ROBOT_POLICIES,
             Call::RobotModel => method::ROBOT_MODEL,
             Call::RobotLoadPolicy(_) => method::ROBOT_LOAD_POLICY,
@@ -1342,31 +502,7 @@ impl Call {
             Call::RobotApplyModel(_) => method::ROBOT_APPLY_MODEL,
             Call::RobotModelUpdateStatus(_) => method::ROBOT_MODEL_UPDATE_STATUS,
             Call::RobotReloadPolicies => method::ROBOT_RELOAD_POLICIES,
-            Call::PolicyCheck => method::POLICY_CHECK,
-            Call::PolicyInstall(_) => method::POLICY_INSTALL,
-            Call::PolicyFetch(_) => method::POLICY_FETCH,
-            Call::PolicySearch(_) => method::POLICY_SEARCH,
-            Call::DetectorCheck => method::DETECTOR_CHECK,
-            Call::DetectorInstall(_) => method::DETECTOR_INSTALL,
-            Call::AccountLogin(_) => method::ACCOUNT_LOGIN,
-            Call::AccountStatus => method::ACCOUNT_STATUS,
-            Call::AccountLogout => method::ACCOUNT_LOGOUT,
             Call::RobotSubscribe(_) => method::ROBOT_SUBSCRIBE,
-            Call::NetStatus => method::NET_STATUS,
-            Call::NetScan => method::NET_SCAN,
-            Call::NetConnect(_) => method::NET_CONNECT,
-            Call::NetForget(_) => method::NET_FORGET,
-            Call::SystemInfo => method::SYSTEM_INFO,
-            Call::SystemServices => method::SYSTEM_SERVICES,
-            Call::SystemLogs(_) => method::SYSTEM_LOGS,
-            Call::SystemSetName(_) => method::SYSTEM_SET_NAME,
-            Call::SystemReboot => method::SYSTEM_REBOOT,
-            Call::SystemPairingPin => method::SYSTEM_PAIRING_PIN,
-            Call::SystemSetPairingPin(_) => method::SYSTEM_SET_PAIRING_PIN,
-            Call::SystemAuthenticate(_) => method::SYSTEM_AUTHENTICATE,
-            Call::PadStatus => method::PAD_STATUS,
-            Call::PadPair(_) => method::PAD_PAIR,
-            Call::PadForget(_) => method::PAD_FORGET,
             Call::PadBindings => method::PAD_BINDINGS,
             Call::PadBind(_) => method::PAD_BIND,
             Call::RobotSkills => method::ROBOT_SKILLS,
@@ -1378,124 +514,15 @@ impl Call {
         }
     }
 
-    /// Does this change the robot's software?
-    ///
-    /// `updaterd` authorises exactly these against the caller's uid/gid; read-only calls
-    /// are ungated, so support can inspect a robot it is not allowed to change.
-    pub fn is_mutating(&self) -> bool {
-        matches!(
-            self,
-            Call::Apply(_)
-                | Call::Rollback(_)
-                | Call::ResetToGolden(_)
-                | Call::Select(_)
-                | Call::Pin(_)
-                // Changing the robot's *configuration* is mutating too. Joining a network is
-                // not a read, and a reboot is the most disruptive thing a client can ask for.
-                | Call::NetConnect(_)
-                | Call::NetForget(_)
-                | Call::SystemSetName(_)
-                | Call::SystemReboot
-                | Call::SystemSetPairingPin(_)
-                // Powering the machine off is at least as disruptive as rebooting it.
-                | Call::RobotShutdown
-                // Bonding a pad to this robot changes what may drive it, which is the most
-                // consequential thing in this namespace — a paired pad can enable the policy.
-                // `pad.status` is a read and stays ungated.
-                | Call::PadPair(_)
-                | Call::PadForget(_)
-                // Replacing the policy set changes what drives fifteen servos, which is at least
-                // as consequential as bonding a pad. `policy.check` is a read and stays ungated,
-                // like `pad.status` and every other question about what a robot is.
-                | Call::PolicyInstall(_)
-                // Putting a stranger's network on the board is at least as consequential as
-                // replacing the official set. `policy.search` and `policy.fetch`'s read-only
-                // cousins stay ungated — asking what exists changes nothing.
-                | Call::PolicyFetch(_)
-                | Call::RobotApplyModel(_)
-                // Replacing the detector writes to the eMMC and restarts `mediad`, which drops
-                // every video session. `detector.check` is a read and stays ungated.
-                | Call::DetectorInstall(_)
-                // Signing the robot in binds it to a Hugging Face account, and signing it out
-                // takes it away again. That is the most consequential pair here by one measure
-                // nothing else in this list shares: it decides who can reach the robot *from
-                // outside the building*, and it outlives every session and every reboot.
-                // `account.status` is a read and stays ungated — a support engineer should be
-                // able to ask which account a robot thinks it belongs to.
-                | Call::AccountLogin(_)
-                | Call::AccountLogout
-        )
-    }
-
-    /// The service that owns the answer to this call, and how long answering it holds a
-    /// connection. `None` for a call no service answers.
-    ///
-    /// **This is a property of the call, not of a transport.** Who owns `net.connect` does not
-    /// change depending on whether a phone asked over Bluetooth or a browser asked over a
-    /// datachannel, and neither does the fact that `configd` will sit on the connection for the
-    /// better part of a minute while it waits for NetworkManager. Whether a given transport may
-    /// *make* the call is the separate question, and it stays with the transport — see
-    /// `btd::route` for the implementation.
-    ///
-    /// It lives here, beside [`Call::mutates`], because it is the same kind of fact: something
-    /// every adapter needs and none should decide for itself.
-    pub fn destination(&self) -> Option<(Service, Lane)> {
+    pub fn destination(&self) -> (Service, Lane) {
         use Lane::*;
         use Service::*;
-        Some(match self {
-            // The version handshake. `updaterd` answers it because it is the service on the
-            // recovery path — the one that must reply when the rest of the robot does not.
-            Call::Hello(_) => (Updater, Prompt),
+        match self {
+            Call::Hello(_) => (Robot, Prompt),
 
-            // ── updaterd ────────────────────────────────────────────────────
-            //
-            // `Apply`, `Rollback` and `ResetToGolden` all move `current`, and `updaterd`
-            // single-flights mutations behind a file lock and answers `BUSY` for a second one —
-            // so sharing one lane is the behaviour to have rather than a compromise.
-            Call::Apply(_) | Call::Rollback(_) | Call::Select(_) | Call::ResetToGolden(_) => {
-                (Updater, Operation)
-            }
-            // Reaches the network to ask a mirror what exists, so seconds. Deliberately off
-            // `Operation`: "is there an update?" asked during one has an immediate answer
-            // (`BUSY`), and queueing it behind the update would turn that into a spinner that
-            // resolves minutes later.
-            Call::Check(_) => (Updater, Slow),
-            // `update.status` falls back to a cached snapshot rather than waiting for the engine,
-            // so it answers during an apply — which is wasted if the request is queued behind one.
-            Call::Status => (Updater, Prompt),
-            Call::Pin(_) | Call::Log(_) | Call::ListInstalled(_) => (Updater, Prompt),
-            // Reads a file, like `log`. Bounded by the per-run caps `updater::transcript`
-            // enforces at write time, so the answer cannot grow without limit however long
-            // a hook talked for.
-            Call::Show(_) => (Updater, Prompt),
-            // `check` is one HTTP round trip. `install` downloads a policy set and then asks
-            // `robotd` to reload, which is the same order of magnitude as a small update — long,
-            // but bounded and not a stream.
-            Call::PolicyCheck | Call::PolicyInstall(_) => (Updater, Prompt),
-            // The same two, for the detector: one round trip, or a fourteen-megabyte download
-            // and a `mediad` restart.
-            Call::DetectorCheck | Call::DetectorInstall(_) => (Updater, Prompt),
-            // `fetch` downloads one file and `search` is a single query; both are bounded and
-            // neither streams.
-            Call::PolicyFetch(_) | Call::PolicySearch(_) => (Updater, Prompt),
-            // `login` is one HTTP round trip to Hugging Face and answers with the code to
-            // show somebody; the *waiting* happens in a task `updaterd` owns, not on this
-            // connection, so it is `Slow` for the round trip rather than `Stream` for the login.
-            // That is the whole reason `login` returns a code instead of a token: a client that
-            // backgrounds itself while its user reads the code — which is what a phone does when
-            // it opens a browser — must be able to come back and ask `status`.
-            Call::AccountLogin(_) => (Updater, Slow),
-            // Both read or write local state only. `status` is asked on a poll while a login is
-            // in flight, so it must not queue behind anything.
-            Call::AccountStatus | Call::AccountLogout => (Updater, Prompt),
-            // Owns its connection until the peer goes away and never reads another request.
-            Call::Subscribe => (Updater, Stream),
-
-            // ── robotd ──────────────────────────────────────────────────────
             Call::RobotSafeToRestart
             | Call::RobotHealth
             | Call::RobotModelApi
-            | Call::RobotRemoteSessionActive
             | Call::RobotHumanControl(_)
             | Call::RobotMaintenance(_)
             | Call::RobotPolicies
@@ -1503,10 +530,11 @@ impl Call {
             | Call::RobotModelUpdateStatus(_)
             | Call::RobotModel
             | Call::RobotMode
+            | Call::RobotManualSpeed(_)
             | Call::RobotObstacleStatus
-            | Call::RobotLowVoltageStatus | Call::RobotLowVoltageRearm => (Robot, Prompt),
-            // Intents and one-shot skills. All fast: they store a value the control loop reads on
-            // its next tick, and none of them waits for the robot to finish anything.
+            | Call::RobotLowVoltageStatus
+            | Call::RobotLowVoltageRearm => (Robot, Prompt),
+
             Call::RobotMove(_)
             | Call::RobotPrecisionMove(_)
             | Call::RobotSetObstacle(_)
@@ -1520,6 +548,7 @@ impl Call {
             | Call::RobotStop
             | Call::RobotEnable(_)
             | Call::RobotInit
+            | Call::RobotGamepadSelect
             | Call::RobotRelax
             | Call::RobotEmergencyRelax
             | Call::RobotRebootMotors(_)
@@ -1528,88 +557,22 @@ impl Call {
             | Call::RobotPose(_)
             | Call::RobotMouth(_)
             | Call::RobotAccessoryTrigger(_)
+            | Call::RobotWingFlap(_)
             | Call::RobotSound(_)
             | Call::RobotSoundClip(_)
-            | Call::RobotTheremin(_)
-            | Call::RobotChorale(_)
-            | Call::RobotSetMode(_)
             | Call::RobotLoadPolicy(_)
             | Call::RobotApplyModel(_)
             | Call::RobotReloadPolicies
             | Call::RobotShutdown => (Robot, Prompt),
             Call::RobotSubscribe(_) => (Robot, Stream),
-            // `btd` asking what to put on the air. The answering connection carries the beacon
-            // stream down and `chorale.heard` notifications up.
-            Call::ChoraleSubscribe => (Robot, Stream),
 
-            // ── configd ─────────────────────────────────────────────────────
-            Call::NetStatus
-            | Call::NetForget(_)
-            | Call::SystemInfo
-            | Call::SystemServices
-            | Call::SystemLogs(_)
-            | Call::SystemSetName(_)
-            | Call::SystemReboot
-            | Call::SystemPairingPin
-            | Call::SystemSetPairingPin(_)
-            | Call::PadStatus
-            | Call::PadForget(_) => (Config, Prompt),
-
-            // **The one place `pad.*` splits across two daemons.** Pairing is about the radio,
-            // which `configd` owns. A binding is about what a button does to the robot, and
-            // answering it needs two things only `robotd` has: the list of skills this robot
-            // actually has, so a name can be refused rather than becoming a dead button, and the
-            // config path it is already parsing. Its true sibling is `robot.loadPolicy`, not
-            // `pad.pair`.
-            //
-            // Routing is per method throughout this table — `policy.*` goes to `updaterd` while
-            // `robot.loadPolicy` goes to `robotd`, for the same concept — so this costs nothing
-            // mechanically. It is only worth a comment because the name suggests otherwise.
             Call::PadBindings | Call::PadBind(_) => (Robot, Prompt),
 
-            // The skill table. `robotd` writes it and reloads itself afterwards, so one call is
-            // enough — and it is the daemon that has to accept the result either way.
             Call::RobotSkills | Call::RobotSetSkill(_) | Call::RobotRemoveSkill(_) => (Robot, Slow),
-            // Re-sweeps the radio rather than returning the last scan.
-            Call::NetScan => (Config, Slow),
-            // `configd` polls NetworkManager for up to 45 seconds before calling a join failed,
-            // and `pad.pair` waits on a gamepad for its whole timeout. Both hold the connection
-            // for that long, which is what `Operation` is for — and why `net.status` must not be
-            // queued behind them.
-            Call::NetConnect(_) | Call::PadPair(_) => (Config, Operation),
 
-            // ── padd and tofd ───────────────────────────────────────────────
-            //
-            // Both are streams, and both are named here even though the only transport that
-            // exists today reaches neither: what a call *is* does not depend on who may ask it.
             Call::PadInput => (Pad, Stream),
             Call::TofStream => (Tof, Stream),
             Call::HeadImuStream => (Tof, Stream),
-
-            // ── answered by no service ──────────────────────────────────────
-            //
-            // The PIN check belongs to the transport, which is the whole point of it: BLE cannot
-            // express a fixed passkey printed on a robot, so the check moved up a layer to where
-            // we define the rules. A transport that does not
-            // gate anything simply never sees this call.
-            Call::SystemAuthenticate(_) => return None,
-            // These two never dial a service: they travel inside the connection that
-            // `chorale.subscribe` opened — the beacon stream down, what the radio heard up.
-            Call::ChoraleBeaconSet(_) | Call::ChoraleHeard(_) => return None,
-        })
-    }
-
-    /// The component this call is about, where it names one.
-    pub fn component(&self) -> Option<&ComponentId> {
-        match self {
-            Call::Check(p)
-            | Call::Rollback(p)
-            | Call::ResetToGolden(p)
-            | Call::ListInstalled(p) => Some(&p.component),
-            Call::Apply(p) => Some(&p.component),
-            Call::Select(p) => Some(&p.component),
-            Call::Pin(p) => Some(&p.component),
-            _ => None,
         }
     }
 
@@ -1622,16 +585,8 @@ impl Call {
         }
         match self {
             Call::Hello(p) => encode(p),
-            Call::Check(p)
-            | Call::Rollback(p)
-            | Call::ResetToGolden(p)
-            | Call::ListInstalled(p) => encode(p),
-            Call::Apply(p) => encode(p),
-            Call::Select(p) => encode(p),
-            Call::Pin(p) => encode(p),
-            Call::Log(p) => encode(p),
-            Call::Show(p) => encode(p),
             Call::RobotMove(p) => encode(p),
+            Call::RobotManualSpeed(p) => encode(p),
             Call::RobotPrecisionMove(p) => encode(p),
             Call::RobotHumanControl(p) => encode(p),
             Call::RobotMaintenance(p) => encode(p),
@@ -1649,44 +604,25 @@ impl Call {
             Call::RobotPose(p) => encode(p),
             Call::RobotMouth(p) => encode(p),
             Call::RobotAccessoryTrigger(p) => encode(p),
-            Call::RobotSetMode(p) => encode(p),
+            Call::RobotWingFlap(p) => encode(p),
             Call::RobotLoadPolicy(p) => encode(p),
             Call::RobotApplyModel(p) => encode(p),
             Call::RobotModelUpdateStatus(p) => encode(p),
-            Call::PolicyInstall(p) => encode(p),
-            Call::DetectorInstall(p) => encode(p),
-            Call::PolicyFetch(p) => encode(p),
-            Call::PolicySearch(p) => encode(p),
-            Call::AccountLogin(p) => encode(p),
             Call::RobotSound(p) => encode(p),
             Call::RobotSoundClip(p) => encode(p),
-            Call::RobotTheremin(p) => encode(p),
-            Call::RobotChorale(p) => encode(p),
-            Call::ChoraleBeaconSet(p) => encode(p),
-            Call::ChoraleHeard(p) => encode(p),
             Call::RobotSubscribe(p) => encode(p),
-            Call::NetConnect(p) => encode(p),
-            Call::NetForget(p) => encode(p),
-            Call::SystemLogs(p) => encode(p),
-            Call::SystemSetName(p) => encode(p),
-            Call::SystemSetPairingPin(p) => encode(p),
-            Call::SystemAuthenticate(p) => encode(p),
-            Call::PadPair(p) => encode(p),
-            Call::PadForget(p) => encode(p),
             Call::PadBind(p) => encode(p),
             Call::RobotSetSkill(p) => encode(p),
             Call::RobotRemoveSkill(p) => encode(p),
-            Call::Status
-            | Call::Subscribe
-            | Call::RobotSafeToRestart
+            Call::RobotSafeToRestart
             | Call::RobotHealth
             | Call::RobotModelApi
-            | Call::RobotRemoteSessionActive
             | Call::RobotStop
             | Call::RobotObstacleStatus
             | Call::RobotLowVoltageStatus
             | Call::RobotLowVoltageRearm
             | Call::RobotInit
+            | Call::RobotGamepadSelect
             | Call::RobotRelax
             | Call::RobotEmergencyRelax
             | Call::RobotRest
@@ -1695,24 +631,12 @@ impl Call {
             | Call::RobotManagedModels
             | Call::RobotModel
             | Call::RobotReloadPolicies
-            | Call::PolicyCheck
-            | Call::DetectorCheck
-            | Call::AccountStatus
-            | Call::AccountLogout
             | Call::RobotMode => Value::Object(serde_json::Map::new()),
-            Call::NetStatus
-            | Call::NetScan
-            | Call::SystemInfo
-            | Call::SystemServices
-            | Call::SystemReboot
-            | Call::SystemPairingPin
-            | Call::PadStatus
-            | Call::PadBindings
+            Call::PadBindings
             | Call::RobotSkills
             | Call::PadInput
             | Call::TofStream
-            | Call::HeadImuStream
-            | Call::ChoraleSubscribe => Value::Object(serde_json::Map::new()),
+            | Call::HeadImuStream => Value::Object(serde_json::Map::new()),
         }
     }
 
@@ -1729,24 +653,13 @@ impl Call {
 
         Ok(match method_name {
             method::HELLO => Call::Hello(decode(params)?),
-            method::CHECK => Call::Check(decode(params)?),
-            method::APPLY => Call::Apply(decode(params)?),
-            method::ROLLBACK => Call::Rollback(decode(params)?),
-            method::RESET_TO_GOLDEN => Call::ResetToGolden(decode(params)?),
-            method::SELECT => Call::Select(decode(params)?),
-            method::PIN => Call::Pin(decode(params)?),
-            method::STATUS => Call::Status,
-            method::LIST_INSTALLED => Call::ListInstalled(decode(params)?),
-            method::LOG => Call::Log(decode(params)?),
-            method::SHOW => Call::Show(decode(params)?),
-            method::SUBSCRIBE => Call::Subscribe,
             method::ROBOT_SAFE_TO_RESTART => Call::RobotSafeToRestart,
             method::ROBOT_HEALTH => Call::RobotHealth,
             method::ROBOT_MODEL_API => Call::RobotModelApi,
-            method::ROBOT_SESSION_ACTIVE => Call::RobotRemoteSessionActive,
             method::ROBOT_HUMAN_CONTROL => Call::RobotHumanControl(decode(params)?),
             method::ROBOT_MAINTENANCE => Call::RobotMaintenance(decode(params)?),
             method::ROBOT_MOVE => Call::RobotMove(decode(params)?),
+            method::ROBOT_MANUAL_SPEED => Call::RobotManualSpeed(decode(params)?),
             method::ROBOT_PRECISION_MOVE => Call::RobotPrecisionMove(decode(params)?),
             method::ROBOT_OBSTACLE_STATUS => Call::RobotObstacleStatus,
             method::ROBOT_SET_OBSTACLE => Call::RobotSetObstacle(decode(params)?),
@@ -1762,6 +675,7 @@ impl Call {
             method::ROBOT_STOP => Call::RobotStop,
             method::ROBOT_ENABLE => Call::RobotEnable(decode(params)?),
             method::ROBOT_INIT => Call::RobotInit,
+            method::ROBOT_GAMEPAD_SELECT => Call::RobotGamepadSelect,
             method::ROBOT_RELAX => Call::RobotRelax,
             method::ROBOT_EMERGENCY_RELAX => Call::RobotEmergencyRelax,
             method::ROBOT_REBOOT_MOTORS => Call::RobotRebootMotors(decode(params)?),
@@ -1770,16 +684,11 @@ impl Call {
             method::ROBOT_POSE => Call::RobotPose(decode(params)?),
             method::ROBOT_MOUTH => Call::RobotMouth(decode(params)?),
             method::ROBOT_ACCESSORY_TRIGGER => Call::RobotAccessoryTrigger(decode(params)?),
+            method::ROBOT_WING_FLAP => Call::RobotWingFlap(decode(params)?),
             method::ROBOT_SOUND => Call::RobotSound(decode(params)?),
             method::ROBOT_SOUND_CLIP => Call::RobotSoundClip(decode(params)?),
-            method::ROBOT_THEREMIN => Call::RobotTheremin(decode(params)?),
-            method::ROBOT_CHORALE => Call::RobotChorale(decode(params)?),
-            method::CHORALE_SUBSCRIBE => Call::ChoraleSubscribe,
-            method::CHORALE_BEACON => Call::ChoraleBeaconSet(decode(params)?),
-            method::CHORALE_HEARD => Call::ChoraleHeard(decode(params)?),
             method::ROBOT_SHUTDOWN => Call::RobotShutdown,
             method::ROBOT_MODE => Call::RobotMode,
-            method::ROBOT_SET_MODE => Call::RobotSetMode(decode(params)?),
             method::ROBOT_POLICIES => Call::RobotPolicies,
             method::ROBOT_MODEL => Call::RobotModel,
             method::ROBOT_LOAD_POLICY => Call::RobotLoadPolicy(decode(params)?),
@@ -1787,39 +696,12 @@ impl Call {
             method::ROBOT_APPLY_MODEL => Call::RobotApplyModel(decode(params)?),
             method::ROBOT_MODEL_UPDATE_STATUS => Call::RobotModelUpdateStatus(decode(params)?),
             method::ROBOT_RELOAD_POLICIES => Call::RobotReloadPolicies,
-            method::POLICY_CHECK => Call::PolicyCheck,
-            method::POLICY_INSTALL => Call::PolicyInstall(decode(params)?),
-            method::POLICY_FETCH => Call::PolicyFetch(decode(params)?),
-            method::POLICY_SEARCH => Call::PolicySearch(decode(params)?),
-            method::DETECTOR_CHECK => Call::DetectorCheck,
-            method::DETECTOR_INSTALL => Call::DetectorInstall(decode(params)?),
-            method::ACCOUNT_LOGIN => Call::AccountLogin(decode(params)?),
-            method::ACCOUNT_STATUS => Call::AccountStatus,
-            method::ACCOUNT_LOGOUT => Call::AccountLogout,
             method::ROBOT_SUBSCRIBE => Call::RobotSubscribe(decode(params)?),
-            method::NET_STATUS => Call::NetStatus,
-            method::NET_SCAN => Call::NetScan,
-            method::NET_CONNECT => Call::NetConnect(decode(params)?),
-            method::NET_FORGET => Call::NetForget(decode(params)?),
-            method::SYSTEM_INFO => Call::SystemInfo,
-            method::SYSTEM_SERVICES => Call::SystemServices,
-            method::SYSTEM_LOGS => Call::SystemLogs(decode(params)?),
-            method::SYSTEM_SET_NAME => Call::SystemSetName(decode(params)?),
-            method::SYSTEM_REBOOT => Call::SystemReboot,
-            method::SYSTEM_PAIRING_PIN => Call::SystemPairingPin,
-            method::SYSTEM_SET_PAIRING_PIN => Call::SystemSetPairingPin(decode(params)?),
-            method::SYSTEM_AUTHENTICATE => Call::SystemAuthenticate(decode(params)?),
-            method::PAD_STATUS => Call::PadStatus,
             // The only method here whose parameters are *all* optional, so an absent `params`
             // member has to mean "defaults" rather than a parse error: `{"method":"pad.pair"}` is
             // the everyday call, and a hand-written client will send exactly that. Every other
             // method either needs its parameters or takes none at all, which is why this is one
             // line here rather than a change to `decode`.
-            method::PAD_PAIR => {
-                let empty = Value::Object(serde_json::Map::new());
-                Call::PadPair(decode(params.or(Some(&empty)))?)
-            }
-            method::PAD_FORGET => Call::PadForget(decode(params)?),
             method::PAD_BINDINGS => Call::PadBindings,
             method::PAD_BIND => Call::PadBind(decode(params)?),
             method::ROBOT_SKILLS => Call::RobotSkills,
@@ -1838,16 +720,11 @@ impl Call {
     }
 }
 
-
-
 // ── envelopes ────────────────────────────────────────────────────────────────
 
 /// A request or a notification, as it appears on the wire.
 ///
-/// `method` and `params` stay raw here so a server can tell an unknown method from
-/// parameters it could not parse. Build one with [`Self::call`] or
-/// [`Self::notify_progress`] and read it back with [`Self::as_call`] or
-/// [`Self::as_progress`]: those are the typed paths.
+/// Wire request. Use [`Self::call`] and [`Self::as_call`] for typed operations.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
     pub jsonrpc: String,
@@ -1973,16 +850,6 @@ impl Request {
         serde_json::from_value(self.params.clone()?).ok()
     }
 
-    /// A progress notification: no `id`, so no response is expected.
-    pub fn notify_progress(progress: &Progress) -> Self {
-        Self {
-            jsonrpc: JSONRPC_VERSION.to_owned(),
-            id: None,
-            method: method::PROGRESS.to_owned(),
-            params: Some(serde_json::to_value(progress).unwrap_or(Value::Null)),
-        }
-    }
-
     pub fn is_notification(&self) -> bool {
         self.id.is_none()
     }
@@ -1992,17 +859,6 @@ impl Request {
         Call::parse(&self.method, self.params.as_ref())
     }
 
-    /// The payload of a [`method::PROGRESS`] notification.
-    pub fn as_progress(&self) -> Result<Progress, Error> {
-        if self.method != method::PROGRESS {
-            return Err(Error::new(
-                code::METHOD_NOT_FOUND,
-                format!("{:?} is not a progress notification", self.method),
-            ));
-        }
-        serde_json::from_value(self.params.clone().unwrap_or(Value::Null))
-            .map_err(|e| Error::new(code::INVALID_PARAMS, e.to_string()))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -2075,36 +931,6 @@ impl std::fmt::Display for Error {
 impl std::error::Error for Error {}
 
 // ── params ───────────────────────────────────────────────────────────────────
-
-/// Name of a component as declared in `updater.toml` (`daemon`, `model`).
-///
-/// A string, not an enum: the engine is config-driven so one binary serves different
-/// robots.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct ComponentId(pub String);
-
-impl ComponentId {
-    pub fn new(s: impl Into<String>) -> Self {
-        Self(s.into())
-    }
-
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Display for ComponentId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl From<&str> for ComponentId {
-    fn from(s: &str) -> Self {
-        Self(s.to_owned())
-    }
-}
 
 /// Every params type below denies unknown fields, and this is the one place that is worth saying
 /// why rather than repeating it fourteen times.
@@ -2220,12 +1046,6 @@ pub struct MaintenanceResult {
     pub status_imu_length: Option<u8>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ComponentParams {
-    pub component: ComponentId,
-}
-
 // ── intent parameters ────────────────────────────────────────────────────────
 //
 // **Units and frame, stated once so no consumer has to rediscover them.** Everything is
@@ -2248,6 +1068,31 @@ pub struct MoveParams {
     pub vy: f64,
     /// Yaw rate, rad/s, positive turns left.
     pub vyaw: f64,
+}
+
+/// The shared speed ceilings for operator-driven motion, in m/s and rad/s.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManualSpeed {
+    pub linear: f64,
+    pub turn: f64,
+}
+
+/// With no limits supplied, read the current ceilings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ManualSpeedParams {
+    pub limits: Option<ManualSpeed>,
+    pub debug: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ManualSpeedResult {
+    pub limits: Option<ManualSpeed>,
+    pub linear_max: f64,
+    pub lateral_max: f64,
+    pub turn_max: f64,
+    pub debug: bool,
 }
 
 /// Axis for a precision movement in the robot's trunk frame.
@@ -2730,6 +1575,7 @@ pub struct LookResult {
 }
 
 pub mod mouth_gesture;
+pub mod mouth_audio;
 
 /// A voice-bank tag — what kind of sound, not which file: the robot picks a random
 /// variant per play, which is what keeps the duck from sounding like a stuck recording.
@@ -2801,76 +1647,6 @@ impl SoundClipParams {
             && self.name != ".."
             && !self.name.chars().any(|c| matches!(c, '/' | '\\' | '\0'))
     }
-}
-
-/// See [`method::ROBOT_THEREMIN`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ThereminParams {
-    /// True picks the instrument up, false puts it down. Idempotent both ways: a client
-    /// that cannot remember whether it already asked may simply ask again.
-    pub active: bool,
-}
-
-/// Answer to [`Call::RobotTheremin`].
-///
-/// Refused only for what the robot can know at the door: no voice, no depth frames, the
-/// feature switched off. Once accepted it plays immediately — there is no arming step — and
-/// [`RobotState::theremin`] carries what it is doing, including what the sensor is saying
-/// about each frame.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ThereminResult {
-    pub accepted: bool,
-    /// Why not, when `accepted` is false.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-impl Default for ThereminResult {
-    fn default() -> Self {
-        Self {
-            accepted: true,
-            reason: None,
-        }
-    }
-}
-
-/// What the theremin is doing, in [`RobotState`].
-///
-/// Absent from the frame entirely while the instrument is down, which is the ordinary state
-/// of a duck — so a client that never asks for a theremin never pays for one in its state
-/// stream, and one built before this simply does not see the field.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ThereminState {
-    /// Distance to the hand being played, metres. `None` when nothing is in the playable
-    /// band — which is silence, not an error.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hand_range_m: Option<f64>,
-    /// The note being sounded, hertz. `None` when silent.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note_hz: Option<f64>,
-    /// How far open the mouth is being driven, 0..1 — the same number the pitch came from.
-    pub mouth: f64,
-    /// How many zones the hand covers. Zero while silent. The number that says whether a
-    /// dropout was the hand leaving or the sensor blinking.
-    pub zones: u32,
-    /// This note is the held memory of a frame just gone, bridging a sensor dropout, rather
-    /// than something measured now. Reported so a readout can show that rather than implying
-    /// it still sees a hand.
-    #[serde(default, skip_serializing_if = "not")]
-    pub held: bool,
-    /// What the sensor said about this frame, as a line: how many zones carry a status the
-    /// robot believes, then the count per status code with a `*` on the believed ones — e.g.
-    /// `12 usable · 255:40 4*:12 5*:8 1:4`.
-    ///
-    /// Diagnostic, and the one worth carrying on the wire: a theremin that stops working past
-    /// 30 cm and a frame where status 4 covers half the grid are the same fact, but only the
-    /// second says what to change. The first version of this feature accepted only ST's two
-    /// "valid" codes and died at exactly that distance, invisibly, for want of this line.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sensor: Option<String>,
 }
 
 /// The one-shot skills, plus the sit↔stand toggle. See [`method::ROBOT_DO`].
@@ -2948,22 +1724,45 @@ pub struct AccessoryTriggerParams {
     pub pressure: u8,
 }
 
-/// Which mode to switch to, for [`Call::RobotSetMode`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct SetModeParams {
-    /// `"walk"` or `"roller"`. A string for the same reason [`ModeResult`] carries one: a mode
-    /// this build has never heard of should come back as a refusal naming what it does know,
-    /// not as a parse error with no explanation in it.
-    pub mode: String,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WingFlapMode {
+    #[default]
+    Off,
+    Slow,
+    Fast,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WingFlapParams {
+    pub mode: WingFlapMode,
+    /// Travel time for one opening or closing movement. Omit for the mode default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u16>,
+}
+
+impl WingFlapParams {
+    pub const MIN_MS: u16 = 100;
+    pub const MAX_MS: u16 = 800;
+    pub const SLOW_MS: u16 = 300;
+    pub const FAST_MS: u16 = 100;
+
+    pub fn travel_time_ms(self) -> Option<u16> {
+        let default = match self.mode {
+            WingFlapMode::Off => return None,
+            WingFlapMode::Slow => Self::SLOW_MS,
+            WingFlapMode::Fast => Self::FAST_MS,
+        };
+        Some(self.duration_ms.unwrap_or(default).clamp(Self::MIN_MS, Self::MAX_MS))
+    }
 }
 
 /// Answer to [`Call::RobotMode`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ModeResult {
-    /// `"walk"` or `"roller"`. A string rather than an enum so a client older than a new
-    /// mode reports it instead of failing to parse the answer.
+
     pub mode: String,
 }
 
@@ -2983,9 +1782,7 @@ pub struct ModeResult {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LoadPolicyParams {
-    /// `"walk"`, `"stand"`, `"sitstand"`, `"ground_pick"`, `"kick_left"`, `"kick_right"` or
-    /// `"roulade"`. A string for the reason [`SetModeParams`] carries one: a slot this build
-    /// does not have should be refused with the list of ones it does, not fail to parse.
+    /// The policy slot to replace or reset. The controller validates its name.
     pub slot: Option<String>,
     /// The `.onnx` to run. Absolute — the daemon resolves nothing relative, because its working
     /// directory is not the caller's and a path that meant one file to each would be worse than
@@ -3020,6 +1817,16 @@ pub struct ManagedModel {
 pub struct ManagedModelsResult {
     pub enabled: bool,
     pub models: Vec<ManagedModel>,
+    #[serde(default)]
+    pub supports_custom_models: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub empty_slots: Vec<String>,
+}
+
+pub fn is_custom_model_id(id: &str) -> bool {
+    id.strip_prefix("custom_").is_some_and(|digest| {
+        digest.len() == 32 && digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3054,7 +1861,7 @@ pub enum RestPhase {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PoliciesResult {
-    /// `"walk"` or `"roller"` — which mode's slot defaults are in play.
+
     pub mode: String,
     /// Whether policies are loaded at all (`[policy] enabled`). False is a legitimate bench
     /// configuration, not a fault — the slots below then say what *would* load, and nothing is
@@ -3135,8 +1942,7 @@ pub struct SkillTimeout {
 pub struct PolicySlot {
     /// `"walk"`, `"stand"`, …
     pub slot: String,
-    /// The file running in it. Absent means the slot is empty, which is a capability this
-    /// robot does not have rather than a fault — roller mode has no standing network.
+
     pub path: Option<String>,
     /// `"official"`, `"community"` or `"local"`. Absent when the slot is empty.
     ///
@@ -3148,268 +1954,6 @@ pub struct PolicySlot {
     /// Why this slot is not running what was asked of it. Set when an override failed to load
     /// and the default was used instead; `path` then names what is actually running.
     pub error: Option<String>,
-}
-
-/// Which set to install, for [`Call::PolicyInstall`] and [`Call::DetectorInstall`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PolicyInstallParams {
-    /// A revision in the policy repo — a tag like `v2`, or a branch. Absent means whatever
-    /// [`Call::PolicyCheck`] calls the newest, which is the ordinary case and saves a client
-    /// having to make two calls to do the obvious thing.
-    pub version: Option<String>,
-}
-
-/// Answer to [`Call::PolicyCheck`].
-///
-/// Deliberately says what is installed *and* what exists, rather than a bare "update available".
-/// A robot two versions behind, a robot ahead of its release's pin, and a robot whose Hub is
-/// unreachable are three different situations, and a boolean makes them all look alike.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PolicyCheckResult {
-    /// The Hub repo the installed set came from, per its own provenance record.
-    pub repo: Option<String>,
-    /// The revision installed, e.g. `v1`.
-    pub installed: Option<String>,
-    /// The newest revision the repo offers, if the Hub could be reached.
-    pub available: Option<String>,
-    /// Every revision the repo offers, newest first. What makes going *back* possible.
-    pub versions: Vec<String>,
-    /// Why `available` is absent. An unreachable Hub is a fact to report, not an error to fail
-    /// on — the robot is walking either way.
-    pub unreachable: Option<String>,
-}
-
-/// Answer to [`Call::PolicyInstall`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PolicyInstallResult {
-    /// What is now live.
-    pub installed: String,
-    /// What was live before, when it was something else. Absent on a first install.
-    pub previous: Option<String>,
-    /// Whether `robotd` picked the new set up. False means the files are in place and the robot
-    /// is still running the old ones — a restart away from correct, and worth saying so rather
-    /// than reporting a success the robot has not acted on.
-    pub reloaded: bool,
-}
-
-/// Which policy to fetch, for [`Call::PolicyFetch`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PolicyFetchParams {
-    /// A Hub repo, `org/name`.
-    pub repo: String,
-    /// A branch, tag or commit. Absent means `main`.
-    pub revision: Option<String>,
-    /// Which file in the repo. Absent means "the only `.onnx` in it", which is what every
-    /// microduck policy repo published so far actually has — they all carry one `policy.onnx`.
-    /// A repo with several is a refusal naming them, not a guess.
-    pub file: Option<String>,
-}
-
-/// What a fetched policy turned out to be, for [`Call::PolicyFetch`].
-///
-/// Most of this comes from the repo's `manifest.json`, which the community convention already
-/// carries and which is **untrusted**: it is a stranger's description of a stranger's file. It is
-/// worth reading anyway, because a policy that says it is 51-D can be refused before the download
-/// rather than after the robot has been asked to run it — and a manifest that lies is caught by
-/// the shape gate at load, which is where the real check has always been.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PolicyFetchResult {
-    /// Where it landed. This is what goes in `[policy] <slot>`.
-    pub path: String,
-    pub repo: String,
-    pub revision: String,
-    /// The commit the revision resolved to, so a moving branch can be noticed later.
-    pub commit: Option<String>,
-    pub file: String,
-    /// `"official"` or `"community"`, by the org the repo belongs to.
-    pub origin: String,
-    /// The manifest's own name for it, if it had one.
-    pub name: Option<String>,
-    /// One line about what it does, from the manifest. Untrusted display text.
-    pub description: Option<String>,
-    /// The manifest's `kind` — `episodic` for a policy that returns itself to a safe pose,
-    /// `perpetual` for one that holds until told otherwise. Untrusted, and what decides whether
-    /// the daemon has to supply an ending.
-    pub kind: Option<String>,
-    /// How long the policy runs, from the manifest. Absent for a perpetual one, which has no
-    /// length of its own — a caller wanting it as a one-shot has to say how long to hold it.
-    pub duration_s: Option<f64>,
-    /// The manifest's `action_scale`, if it declared one.
-    pub action_scale: Option<f64>,
-    /// Seconds a perpetual policy needs to get back to its idle command, from the manifest.
-    pub unwind_s: Option<f64>,
-    /// The manifest's `command.idle` — the twist that means "stop", and what a skill unwinds to.
-    pub idle: Option<[f64; 3]>,
-    /// The manifest's `command.encoding`: absent or `"constant"` for the skill family, `"phase"`
-    /// for a ground pick, `"posture_flag"` for a sit↔stand. What decides whether the policy can
-    /// be a generic one-shot at all — a phase policy fed a constant is a robot moving plausibly
-    /// and wrongly.
-    pub encoding: Option<String>,
-    /// Whether holding the button chains another run, from the manifest.
-    pub chain: bool,
-    /// The manifest's `schema_version`, so a client can say which convention it read.
-    pub schema_version: Option<u32>,
-}
-
-/// What to search the Hub for, for [`Call::PolicySearch`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct PolicySearchParams {
-    pub query: String,
-}
-
-/// What to pass [`Call::AccountLogin`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AccountLoginParams {
-    /// Sign in even though this robot already belongs to an account, or is already waiting for
-    /// a code to be approved.
-    ///
-    /// Without it, a robot that is already signed in refuses with [`code::INVALID_PARAMS`] naming
-    /// the account it belongs to, and one with a live code refuses with [`code::BUSY`]. The
-    /// second is the same permission as the first in a smaller size — replacing an *attempt* at
-    /// belonging to somebody — and it is the only way out of a code nobody is going to approve
-    /// that does not mean signing the robot out or waiting five minutes for it to expire.
-    ///
-    /// A superseded login is inert: it keeps its device code, and if Hugging Face approves it
-    /// later the answer is dropped rather than written. That is not ceremony: `account.login` is routed to BLE and to a
-    /// datachannel, so on a LAN anybody who can reach the robot can start one — and a login that
-    /// silently replaced the owner would convert "was on the wifi once" into remote access that
-    /// outlives being there. Taking a robot from its owner should require saying so.
-    #[serde(default)]
-    pub force: bool,
-}
-
-/// Answer to [`Call::AccountLogin`], and the `login` member of [`AccountStatusResult`].
-///
-/// RFC 8628: show `user_code` to a person, send them to `verification_uri`, and poll
-/// [`Call::AccountStatus`] until it says who signed in.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountLoginResult {
-    /// The short code somebody types. Display it prominently — see the note on
-    /// `verification_uri_complete`.
-    pub user_code: String,
-    /// Where they type it.
-    pub verification_uri: String,
-    /// RFC 8628's "page that needs no code typed into it", when a server sends one.
-    ///
-    /// **Hugging Face does not, and today this is `verification_uri` unchanged.** An earlier
-    /// version of the robot appended `?user_code=`; HF's device page ignores the parameter and
-    /// prefills nothing, so that URL read as a promise the page then broke. The field stays
-    /// because it is the protocol's — a server that starts sending a real one is used with no
-    /// wire change — which means a client must treat it as "somewhere to send them", not as
-    /// "the code is handled".
-    ///
-    /// So whatever this says, a client **leads with the code and never opens a browser by
-    /// itself**. The mini's app learned that the expensive way: auto-switching to Safari hid the
-    /// code before the user could read it, and the page asks them to type it anyway.
-    pub verification_uri_complete: String,
-    /// How long the code is good for. In [`AccountStatusResult`] this is what is *left*.
-    pub expires_in: u64,
-    /// How often the robot polls Hugging Face, in seconds. Informational — the robot does the
-    /// polling. A client polls [`Call::AccountStatus`] at whatever rate suits it.
-    pub interval: u64,
-}
-
-/// Answer to [`Call::AccountStatus`].
-///
-/// Three independent facts rather than one state, because they genuinely are: a `force` login can
-/// be in flight while the robot still belongs to the previous account, and a login that failed
-/// leaves both the previous account and a reason.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountStatusResult {
-    /// Who this robot belongs to. `None` means it belongs to nobody and cannot be reached from
-    /// outside its LAN.
-    pub account: Option<Account>,
-    /// A login in flight, with the code still to be approved and the time it has left.
-    pub login: Option<AccountLoginResult>,
-    /// Why the last login attempt failed, when one did and nothing has superseded it.
-    pub last_error: Option<String>,
-}
-
-/// The account a robot belongs to, in [`AccountStatusResult`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Account {
-    /// The Hugging Face username, as `/oauth/userinfo` reports it. What to show a person.
-    pub username: String,
-    /// Seconds until the stored access token expires, negative once it has.
-    ///
-    /// Present so a client can say "signed in, but this robot has not been online in a month"
-    /// rather than only discovering it when the robot stops appearing. The robot refreshes on its
-    /// own well before this reaches zero; it going negative means the robot could not.
-    pub token_expires_in: i64,
-    /// Whether a refresh token is stored, so an expiring access token can be renewed without
-    /// anybody signing in again.
-    pub refreshable: bool,
-}
-
-/// Answer to [`Call::AccountLogout`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AccountLogoutResult {
-    /// Who it was signed in as, or `None` if it was not signed in at all — so a client can tell
-    /// "signed out" from "there was nothing to sign out of" without asking first.
-    pub was: Option<String>,
-}
-
-/// Answer to [`Call::PolicySearch`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PolicySearchResult {
-    pub models: Vec<PolicySearchHit>,
-}
-
-/// One Hub model matching a search. Everything here is written by whoever published it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PolicySearchHit {
-    /// `org/name`.
-    pub id: String,
-    pub origin: String,
-    pub likes: Option<u64>,
-    pub downloads: Option<u64>,
-    /// The one line the publisher wrote about it, from the repo's `manifest.json`.
-    ///
-    /// **Untrusted, and the same field the fetch path already reports.** It is a stranger's
-    /// sentence about a stranger's file, so a client displays it and decides nothing on it. `None`
-    /// covers a repo with no manifest, a manifest with no `description`, and one the robot could
-    /// not read inside the budget a search gets — three things a reader wants the same thing from.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// A video of the policy running, as a URL, when the repo carries one.
-    ///
-    /// Picked by file convention rather than declared — `docs/policy-manifest.md` owns the order —
-    /// because that is what publishers already do and what the policy playground already reads.
-    /// A client may link it or play it; nothing on the robot fetches it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub preview: Option<String>,
-}
-
-impl PolicySearchHit {
-    /// The lines that go under a hit's own line: what the publisher said, and the clip.
-    ///
-    /// Here rather than in each client because `robotctl` and `duckctl` both print this list, and
-    /// two renderings of the same answer would drift exactly where somebody is comparing one tool
-    /// against the other. What each tool keeps is its own: the id column it pads, and the next
-    /// command it suggests, which is not the same command on the robot as it is over a radio.
-    ///
-    /// **The quotes are load-bearing.** The description is a stranger's sentence about a
-    /// stranger's file, and quoting it is what says the tool is repeating rather than asserting —
-    /// the same shape `policy fetch` prints it in.
-    pub fn details(&self) -> Vec<String> {
-        let mut lines = Vec::new();
-        if let Some(description) = &self.description {
-            lines.push(format!("  \"{description}\""));
-        }
-        if let Some(preview) = &self.preview {
-            lines.push(format!("  {preview}"));
-        }
-        lines
-    }
 }
 
 /// How often a subscriber wants [`method::ROBOT_STATE`].
@@ -3459,9 +2003,19 @@ pub struct ServoObservation {
     pub register_status: Option<u8>,
     pub moving: Option<bool>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<ServoObservationError>,
     /// Read once per device-status subscription, independently from live feedback.
     pub configuration: Option<ServoConfiguration>,
     pub configuration_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServoObservationError {
+    Timeout,
+    NotConnected,
+    Communication,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3566,232 +2120,7 @@ pub struct EnableParams {
     pub toggle: bool,
 }
 
-/// What an apply should move to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Target {
-    /// Whatever the source advertises as newest.
-    Latest,
-    /// An exact version — the primitive that makes release testing scriptable.
-    Exact(semver::Version),
-    /// A named ref — a branch, in practice. The source maps it to a tag it can fetch.
-    ///
-    /// Exists so nobody has to type `0.2.0-dev.17.abc1234` to install a teammate's branch.
-    /// The version inside is still unique per build; this is a *pointer* to whichever build
-    /// that branch published last, which is why the tag it resolves to moves.
-    ///
-    /// Like [`Target::Exact`], this deliberately bypasses the downgrade guard: a dev build
-    /// is a semver prerelease and therefore sorts *below* the release it precedes, so every
-    /// install of one looks like a downgrade. Refusing them would make the flow useless,
-    /// and an operator naming a ref is stating intent as explicitly as naming a version.
-    Ref(String),
-    /// The newest **release candidate** — what `release.yml` published to `staging` and
-    /// nobody has promoted yet.
-    ///
-    /// A candidate is unreachable any other way. It is flagged as a prerelease on GitHub, so
-    /// [`Target::Latest`] skips it by design — that filter is what keeps a robot from drifting
-    /// onto a build no one has validated, and it has no opt-out. This variant is the opt-*in*:
-    /// an operator with root saying "the one being tested", once.
-    ///
-    /// The candidate carries the same version the promoted release will (`0.3.0`, not
-    /// `0.3.0-rc1`) and is signed with the same release key. What separates the two streams is
-    /// the tag it lives under, which is why resolving this needs its own prefix rather than a
-    /// flag on the existing one.
-    Staging,
-    /// A named candidate, when the newest is not the one wanted — reinstalling the candidate a
-    /// board already ran after a rollback, or comparing two of them.
-    StagingExact(semver::Version),
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ApplyOptions {
-    /// Run every check (fetch, verify, compatibility, space) and stop before the symlink
-    /// swap.
-    #[serde(default)]
-    pub dry_run: bool,
-    /// Skip *only* the "no active remote session" preflight check. Never bypasses
-    /// signature, hash or compatibility — those have no override.
-    #[serde(default)]
-    pub interrupt_sessions: bool,
-    /// Take the release from this directory **on the robot** instead of the component's
-    /// configured source. The laptop-to-board path: `scripts/dev-push.sh`.
-    ///
-    /// Changes where the bytes come from, not what is trusted. The directory is read by
-    /// the same `LocalDir` source the tests and the offline installer use, so the
-    /// manifest signature, the artifact hash and the compatibility checks all still have
-    /// to pass — a locally built release installs because the dev key is in the robot's
-    /// trusted set, not because anything is skipped.
-    ///
-    /// A `String` rather than a `PathBuf` because this is a JSON wire type: a path that
-    /// is not UTF-8 cannot cross this socket in either form, and the plain type says so
-    /// instead of failing at serialisation. It is also interpreted by `updaterd`, whose
-    /// working directory is `/` — so a client sends an absolute path, and `robotctl`
-    /// resolves one before it gets here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub from_dir: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ApplyParams {
-    pub component: ComponentId,
-    pub target: Target,
-    #[serde(default)]
-    pub options: ApplyOptions,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SelectParams {
-    pub component: ComponentId,
-    pub version: semver::Version,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PinParams {
-    pub component: ComponentId,
-    /// `None` unpins.
-    pub version: Option<semver::Version>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LogParams {
-    pub limit: usize,
-}
-
-/// Which run to transcribe.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ShowParams {
-    /// `None` means the most recent run, which is what someone debugging an update that has
-    /// just happened wants and should not have to look up first.
-    pub run: Option<u64>,
-}
-
-/// Join a wifi network.
-///
-/// [`Debug`] is hand-written to redact `psk`, and that is the point of the type. Every other
-/// params struct derives it, and a derived one here would put a customer's wifi password into
-/// the journal the first time any service logged a request it could not handle — `configd`,
-/// `btd` and `robotctl` all log calls, and the credential-carrying one must not be readable
-/// afterwards by anyone who can run `journalctl`.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NetConnectParams {
-    pub ssid: String,
-    /// `None` for an open network. Either a passphrase or a 64-hex pre-shared key;
-    /// NetworkManager accepts both and we pass it through unexamined.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub psk: Option<String>,
-}
-
-impl std::fmt::Debug for NetConnectParams {
-    /// Whether a key was supplied is diagnostically useful — "wrong password" and "no password
-    /// sent for a secured network" are different bugs — so the *presence* is shown and the
-    /// value never is.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NetConnectParams")
-            .field("ssid", &self.ssid)
-            .field(
-                "psk",
-                if self.psk.is_some() {
-                    &"<redacted>"
-                } else {
-                    &"<none>"
-                },
-            )
-            .finish()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct NetForgetParams {
-    pub ssid: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetNameParams {
-    pub name: String,
-}
-
-/// Prove knowledge of the pairing PIN.
-///
-/// [`Debug`] is hand-written to redact the PIN, for the same reason [`NetConnectParams`] is: this
-/// is the only thing standing between a paired-but-unauthenticated peer and the robot, and a
-/// journal is the wrong place for it.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AuthenticateParams {
-    pub pin: String,
-}
-
-impl std::fmt::Debug for AuthenticateParams {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AuthenticateParams")
-            .field("pin", &"<redacted>")
-            .finish()
-    }
-}
-
-/// Answer to [`Call::SystemAuthenticate`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuthenticateResult {
-    pub authenticated: bool,
-    /// Tries left before the transport closes the session. Zero means this was the last one.
-    ///
-    /// Reported so a client can say "two attempts left" rather than silently losing its
-    /// connection — and so a brute-force attempt is visibly rationed.
-    pub attempts_remaining: u32,
-}
-
-/// Set the Bluetooth pairing PIN.
-///
-/// A **string, not an integer**, because leading zeros are significant: the default is `000000`,
-/// and a `u32` would store that as 0 and display it as "0". The robot and the phone must agree
-/// on six characters.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SetPairingPinParams {
-    pub pin: String,
-}
-
 // ── pad.* parameters ─────────────────────────────────────────────────────────
-
-/// Pair the gamepad that is in pairing mode now.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PadPairParams {
-    /// Which pad, when the address is already known. **Omit it in the normal case**: the point of
-    /// this call is not having to find a MAC address first, so the robot looks for a pad that
-    /// is in pairing mode and takes it. Supplying one narrows the search to that address, which
-    /// is what a room with several pads in it needs.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mac: Option<String>,
-
-    /// How long to look, in seconds. `None` means the service's own default.
-    ///
-    /// A parameter because the caller knows something the robot does not: whoever typed this is
-    /// standing there holding the pad's pairing button, and a phone app offering "keep looking"
-    /// needs a longer window than a script does.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_seconds: Option<u32>,
-}
-
-/// Forget one pad, by address.
-///
-/// The address, not "the connected one": forgetting is what you do to a pad that is *not* in the
-/// room any more — a colleague's controller that still steals the bond on boot — so identifying it
-/// by its current connection state would name the wrong thing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PadForgetParams {
-    pub mac: String,
-}
 
 // ── results ──────────────────────────────────────────────────────────────────
 
@@ -3839,335 +2168,6 @@ impl MediaFrameHeader {
     }
 }
 
-/// Where an in-flight update has got to. Mirrors the state machine in
-///
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Phase {
-    Idle,
-    Preflight,
-    Checking,
-    Downloading,
-    Verifying,
-    Extracting,
-    RunningPreHook,
-    Swapping,
-    RunningPostHook,
-    Applying,
-    HealthGate,
-    Committing,
-    RollingBack,
-}
-
-/// Payload of a [`method::PROGRESS`] notification.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Progress {
-    pub component: ComponentId,
-    pub phase: Phase,
-    /// 0-100 where meaningful (downloads); `None` otherwise.
-    pub percent: Option<u8>,
-    pub detail: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComponentStatus {
-    pub component: ComponentId,
-    pub installed: Option<semver::Version>,
-    pub phase: Phase,
-    /// `None` when no health probe is configured.
-    ///
-    /// `Some(true)` only for a robot that reported healthy. Four different verdicts answer
-    /// `Some(false)` — including *degraded*, which the health gate deliberately **commits** a
-    /// release onto — so this boolean cannot be shown to anyone on its own. Read it with
-    /// [`Self::degraded`] and [`Self::reason`].
-    pub healthy: Option<bool>,
-    /// Set when the fault belongs to the board rather than to the installed release.
-    ///
-    /// The same meaning as [`HealthResult::degraded`], and true in exactly the cases the health
-    /// gate would commit — so a bench board with its servo supply off is `healthy: Some(false)`
-    /// with this set, and nothing is wrong with the release it is running.
-    ///
-    /// Sent because it was needed and missing: `robotctl update status` printed `UNHEALTHY` for
-    /// such a board, which is what made a release that had rolled back for an unrelated reason
-    /// look as though the missing policy set had caused it.
-    ///
-    /// Only meaningful when `healthy` is `Some(false)`. Defaults to false, so an older
-    /// `updaterd` that does not send it still reads as the strict verdict it meant.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub degraded: bool,
-    /// The verdict in words: the reason `robotd` gave, or what went wrong in the asking.
-    /// Absent for a healthy robot and for a component with no probe.
-    ///
-    /// Also where the two verdicts the booleans cannot tell apart go — a `robotd` that did not
-    /// answer at all, and one that answered in a shape this `updaterd` cannot parse, which is a
-    /// robot that is very likely fine. Both fail the gate; only this string says which happened.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    pub pinned: Option<semver::Version>,
-    pub last_attempt: Option<LogEntry>,
-    /// When this component's update source last answered with a manifest that verified, unix
-    /// seconds. `None` on a board where it never has, and from an `updaterd` older than v35.
-    ///
-    /// A robot that cannot reach its source reads exactly like one with nothing to install: the
-    /// scheduled check fails and every other field here stays the same. How long ago the source
-    /// last answered is what shows it. A source replaying an old signed manifest still answers,
-    /// so this does not catch that one.
-    pub last_checked: Option<i64>,
-    /// The last check of this component's source, answered or not. `None` before the first one
-    /// on this board, and from an `updaterd` older than [`API_CHECK_ATTEMPT`].
-    ///
-    /// What turns an absent [`Self::last_checked`] into one of two things: no attempt yet, which
-    /// is a board that has just started, or attempts that failed, which is the robot that cannot
-    /// reach its source — and the error says why.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_check_attempt: Option<CheckAttempt>,
-}
-
-/// One check of an update source: when, and what went wrong if it did not get an answer.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckAttempt {
-    /// Unix seconds, by the board's clock at the time — which is recorded even when it had not
-    /// synced, unlike [`ComponentStatus::last_checked`], because a clock TLS rejects is one of the
-    /// reasons a check fails.
-    pub at: i64,
-    /// Why the check got no answer: the fetch, the signature or the channel. `None` when it got
-    /// one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-/// The API version [`ComponentStatus::last_checked`] arrived in.
-///
-/// A client needs it to read the absent field, because absent means two opposite things: an
-/// `updaterd` older than this cannot say, and a newer one saying nothing means the source has
-/// never answered on this board — which is the state a robot blocked since first boot is in, and
-/// the one worth warning about. Without the version they are the same silence, and the case the
-/// report exists for is the one that reads as "fine".
-pub const API_LAST_CHECKED: u32 = 35;
-
-/// The API version [`ComponentStatus::last_check_attempt`] arrived in. Read the same way as
-/// [`API_LAST_CHECKED`]: from this version on, absent means no check has run yet.
-pub const API_CHECK_ATTEMPT: u32 = 37;
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InstalledRelease {
-    pub version: semver::Version,
-    pub active: bool,
-    pub golden: bool,
-    /// Git SHA of the build, for provenance.
-    pub source_revision: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum CheckResult {
-    UpToDate {
-        installed: semver::Version,
-    },
-    Available {
-        installed: Option<semver::Version>,
-        candidate: semver::Version,
-        /// True when `min_supported` makes this update non-optional.
-        mandatory: bool,
-        changelog: Option<String>,
-    },
-    /// A newer version exists but cannot be installed here.
-    Incompatible {
-        candidate: semver::Version,
-        reason: String,
-    },
-}
-
-/// Result of an apply / rollback / select.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum ApplyResult {
-    Applied {
-        from: Option<semver::Version>,
-        to: semver::Version,
-    },
-    AlreadyCurrent {
-        version: semver::Version,
-        /// Units running something other than `version`, which this outcome has scheduled a restart
-        /// for. Empty in the ordinary case, where nothing was installed because nothing needed to be.
-        ///
-        /// It earns a field rather than only a log line because "already current" is otherwise
-        /// indistinguishable from "already current, and a daemon is not running it" — the state that
-        /// made a recovery command look like a confirmation that there was nothing to recover.
-        ///
-        /// `default`, so an older `updaterd`'s reply still parses: it reports no stale units because
-        /// it did not look, which reads the same as finding none. `ApplyResult` does not
-        /// `deny_unknown_fields`, so an older client ignores the field rather than failing to decode
-        /// the outcome of an update it just performed.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        stale: Vec<String>,
-    },
-    /// Everything verified; stopped before the swap because `dry_run` was set.
-    DryRunPassed { candidate: semver::Version },
-    /// Applied, failed its gate, reverted. The robot is on `reverted_to`.
-    RolledBack {
-        attempted: semver::Version,
-        reverted_to: Option<semver::Version>,
-        reason: String,
-    },
-    /// Failed its gate with **nowhere to revert to** — a first install that never came up,
-    /// no previous release and no golden configured. Distinct from `RolledBack` because
-    /// nothing was reverted: the robot needs operator or factory intervention.
-    Stuck {
-        version: semver::Version,
-        reason: String,
-    },
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LogEntry {
-    /// Unix seconds. Stamped when the attempt *finished*, not when it started — the entry is
-    /// written on the way out of `apply`. Anyone reading backwards from here for the run's own
-    /// logs has to walk backwards; [`RunTranscript`] carries both ends and spares them that.
-    pub at: i64,
-    pub component: ComponentId,
-    pub from: Option<semver::Version>,
-    pub to: Option<semver::Version>,
-    pub outcome: Outcome,
-    /// Which transcript holds what this attempt actually did — [`Call::Show`]'s argument.
-    ///
-    /// `None` for entries written before transcripts existed, and for an attempt that failed
-    /// before one could be opened. `default` and `skip_serializing_if`, so an old log file still
-    /// parses and a new one still means something to an older client.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub run: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum Outcome {
-    Success,
-    RolledBack {
-        reason: String,
-    },
-    /// Refused before anything changed.
-    Aborted {
-        reason: String,
-    },
-}
-
-/// One line of an update's transcript.
-///
-/// **On disk, not only in the journal**, for the reason the update log itself is
-/// (`updater::journal`): the record of what an update did must survive the symlink swap, the
-/// rollback, and the power loss the update may itself have provoked. `/var/log` on this board is
-/// zram, so the journal survives a clean reboot and not a power cut — and a power cut is one of
-/// the likelier endings of exactly the updates someone needs this for.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunRecord {
-    /// Unix seconds.
-    pub at: i64,
-    /// Flattened, so a line of the file reads as one flat object. This file is meant to be
-    /// `cat`ed and `grep`ed on a board where `robotctl` may itself be the thing that is broken,
-    /// and `{"at":…,"event":{"event":"phase",…}}` is worse to read than `{"at":…,"event":"phase",…}`.
-    #[serde(flatten)]
-    pub event: RunEvent,
-}
-
-/// What happened, at one moment of one update.
-///
-/// Typed rather than a free-text line, because the renderer aligns and colours these and a
-/// machine reading `--json` should not have to parse prose. [`Self::Note`] is the escape hatch
-/// for the genuinely shapeless, and a variant this release does not know decodes as
-/// [`Self::Unrecognised`] rather than failing the whole transcript — a newer `updaterd`'s
-/// record must stay readable by the `robotctl` that is on the board asking about it, which
-/// during a partial update is precisely the pairing that exists.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub enum RunEvent {
-    /// The run opened: what was asked for, by whom, and what was live at the time.
-    Began {
-        component: ComponentId,
-        /// The target as the caller named it — `latest`, `0.1.4`, `ref my-branch`, `staging`,
-        /// `dir /home/user/push`. Rendered, not structured: it exists to be read back to whoever
-        /// is asking "what did I actually run", and `Target` already carries the structure.
-        target: String,
-        /// The release live when the run began.
-        installed: Option<semver::Version>,
-        /// Where the manifest was going to be fetched from.
-        source: String,
-        /// `uid=1000 gid=1000 pid=2317`, from `SO_PEERCRED`. `None` for the unattended path and
-        /// for the sideload CLI, where there is no peer.
-        requested_by: Option<String>,
-    },
-    /// A phase boundary. The backbone of the transcript.
-    Phase {
-        phase: Phase,
-        detail: Option<String>,
-    },
-    /// The manifest that passed its signature check — every fact that decides what follows.
-    Manifest {
-        version: semver::Version,
-        sha256: String,
-        bytes: Option<u64>,
-        url: Option<String>,
-        /// Which trusted key verified it. A set of keys is allowed, so which one matters.
-        signed_by: Option<String>,
-        source_revision: Option<String>,
-    },
-    /// A hook ran, with its output verbatim. The richest thing in the file: this is the ONNX
-    /// Runtime and GStreamer install talking, and its whole report is the answer to "can this
-    /// board encode H.264 at this release".
-    Hook {
-        hook: String,
-        exit_code: Option<i32>,
-        output: String,
-    },
-    /// A unit was restarted, reloaded, or scheduled for restart, and how that went.
-    Unit {
-        unit: String,
-        action: String,
-        detail: Option<String>,
-    },
-    /// The health gate's verdict — the thing that decides commit versus rollback.
-    Health {
-        passed: bool,
-        detail: Option<String>,
-    },
-    /// Worth writing down, with no shape of its own.
-    Note { text: String },
-    /// How the run ended. Absent from a transcript whose run was cut short — by the deferred
-    /// restart of `updaterd` itself, or by the power going away — and that absence is the point:
-    /// a transcript with no `ended` is a run whose verdict is elsewhere.
-    Ended {
-        /// The update log's verdict, where this run produced one. `None` for the two outcomes the
-        /// log deliberately does not keep — a dry run, and an apply that found nothing to do —
-        /// which are still perfectly good runs to have a transcript of.
-        outcome: Option<Outcome>,
-        /// One sentence, always. What `robotctl update show` prints as the last line, and what
-        /// spares a reader from having to interpret the tagged outcome above it.
-        summary: String,
-    },
-    /// The per-run caps stopped the writer, and this many events were dropped after it.
-    ///
-    /// A typed event rather than a flag on the transcript, because it has a *place*: everything
-    /// before it was recorded, everything between it and the end was not. A boolean could say
-    /// that something was missing but not where the hole is.
-    Truncated { dropped: u64 },
-    /// A variant from a later release. Kept as a placeholder so one unknown line does not cost
-    /// the reader the rest of the run.
-    #[serde(other)]
-    Unrecognised,
-}
-
-/// Answer to [`Call::Show`]: one run, in full.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RunTranscript {
-    pub run: u64,
-    pub component: ComponentId,
-    /// Oldest first. This is a story and it is read forwards.
-    pub events: Vec<RunRecord>,
-    /// Every run still on disk, newest first — so a client that asked for the latest can say
-    /// what else there is without a second call.
-    #[serde(default)]
-    pub available: Vec<u64>,
-}
-
 /// Answer to [`Call::RobotSafeToRestart`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SafeToRestartResult {
@@ -4190,6 +2190,11 @@ pub struct SafeToRestartResult {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct HealthResult {
     pub healthy: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wing_flap_enabled: bool,
+    /// Inclusive raw position limits for HX action editing, indexed by servo ID.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub action_position_limits: std::collections::BTreeMap<u8, [u16; 2]>,
     /// ID200 firmware version read by the bus owner, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imu_firmware_version: Option<String>,
@@ -4302,22 +2307,6 @@ pub struct BusHealth {
     pub startup_failures: u32,
 }
 
-/// The IMU board, which rides the motor bus.
-///
-/// `#[serde(default)]` on the struct, not on each field, and for the same reason the parent
-/// [`HealthResult`] carries `Default`: **a field added here must not make a newer reader reject
-/// an older `robotd` outright.** It did once. `consecutive_stale_blocks` was added below and
-/// released, and a branch predating it sent an `imu` section without the field — so a resident
-/// `updaterd` failed to parse the whole reply, `health` collapsed it to `Unreachable`, and the
-/// gate reverted a release from a robot that was serving its socket and running its loop at
-/// 50 Hz. An hour to find, because nothing in "not healthy within 30s: unreachable" points at a
-/// missing JSON field.
-///
-/// Sound here because every zero is *honest*: not converged, no stale reads, no run. Each one
-/// reads as "nothing to report", which is exactly what an older sender is saying. That argument
-/// is what makes this safe, and it is why the sibling sections carrying measurements —
-/// [`Battery`], [`MotorThermal`], [`LoopHealth`] — do **not** get the same treatment: a
-/// defaulted `percent: 0.0` would render as a flat pack on a robot with a full one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ImuHealth {
@@ -4542,14 +2531,6 @@ pub struct RobotState {
     /// that has not moved.
     #[serde(default)]
     pub odom: OdomState,
-    /// What the ToF theremin is doing, when one is being played. Absent while the
-    /// instrument is down — see [`ThereminState`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub theremin: Option<ThereminState>,
-    /// What the chorale is doing, when one is running. Absent otherwise, which is the ordinary
-    /// state of a duck — see [`ChoraleState`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chorale: Option<ChoraleState>,
     /// `CLOCK_MONOTONIC` at this tick, nanoseconds — the same clock as [`TofFrame::t_ns`], so a
     /// mapper can put a state sample and a depth frame on one axis. Zero from a daemon predating
     /// it; `t` is still the loop's own elapsed time. (v24)
@@ -4686,27 +2667,6 @@ pub struct SkeletonLink {
     pub parent: Option<usize>,
 }
 
-/// What the duck chorale is doing, in [`RobotState`].
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ChoraleState {
-    /// Looking for other ducks — on the air and scanning.
-    pub listening: bool,
-    /// Which part this duck is singing: `bass`, `tenor`, `alto`, `soprano`. `None` while it is
-    /// listening, alone, or waiting to be seated by a conductor.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub part: Option<String>,
-    /// A conductor has been adopted and the phase lock is still filling — the state between
-    /// "waiting for company" and "singing".
-    #[serde(default, skip_serializing_if = "not")]
-    pub joining: bool,
-    /// How far into the piece, in beats. `None` when not singing.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub beats: Option<f64>,
-    /// How many ducks are singing, this one included.
-    pub voices: u32,
-}
-
 /// The contact-odometry estimate: trunk pose in the world frame the IMU chose
 /// at boot. There is no magnetometer and no absolute reference — this frame is
 /// "wherever the robot was when it came up", which is exactly what relative
@@ -4767,370 +2727,9 @@ pub struct ModelApiResult {
     pub model_api: u32,
 }
 
-/// Answer to [`Call::RobotRemoteSessionActive`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionActiveResult {
-    pub active: bool,
-}
 
-// ── net.* results ────────────────────────────────────────────────────────────
-
-/// What the wifi link is doing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NetState {
-    /// Associated and addressed.
-    Connected,
-    /// Trying. A client should poll rather than conclude anything.
-    Connecting,
-    /// A wifi device exists and is idle.
-    Disconnected,
-    /// No wifi device, or nothing managing it. Distinct from `Disconnected` because it is a
-    /// provisioning problem rather than a network one — on this robot it means the board is
-    /// still on netplan (`scripts/migrate-network.sh`).
-    Unavailable,
-}
-
-/// Answer to [`Call::NetStatus`]. Every field beyond `state` is absent when not connected.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NetStatusResult {
-    pub state: NetState,
-    pub ssid: Option<String>,
-    /// 0-100. NetworkManager's own scale, not dBm — a percentage is what a phone shows.
-    pub signal: Option<u8>,
-    pub ip4: Option<String>,
-    pub ip6: Option<String>,
-    /// The wifi interface's hardware address. Useful as a stable robot identifier until
-    /// provisioning gives us a real serial.
-    pub mac: Option<String>,
-    pub iface: Option<String>,
-}
-
-/// How a network is secured. What a client needs in order to know whether to ask for a
-/// password, and which kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Security {
-    Open,
-    /// WEP. Reported so a client can say "too old to join" rather than failing obscurely.
-    Wep,
-    WpaPsk,
-    Wpa3Sae,
-    /// 802.1X. Needs a username and certificate flow this API does not have, so it is
-    /// reported and refused rather than half-attempted.
-    Enterprise,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Network {
-    pub ssid: String,
-    /// 0-100.
-    pub signal: u8,
-    pub security: Security,
-    /// True when a stored profile already exists, so a client can offer "connect" rather than
-    /// asking for a password it does not need.
-    pub saved: bool,
-}
-
-/// Answer to [`Call::NetScan`], strongest first.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NetScanResult {
-    pub networks: Vec<Network>,
-}
-
-/// Why a join failed.
-///
-/// The distinction exists because it is the whole reason NetworkManager was chosen over
-/// netplan: "you typed the password wrong" is the single most common provisioning failure, and
-/// a client that cannot say so leaves the user with nothing to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConnectFailure {
-    /// Authentication rejected. Ask for the password again.
-    BadKey,
-    /// The SSID was not there. Ask them to move closer or check the name.
-    NotFound,
-    /// Associated but never finished — usually DHCP. Retrying may work.
-    Timeout,
-    /// Refused before trying: enterprise security, or a PSK missing for a secured network.
-    Unsupported,
-    Other,
-}
-
-/// Answer to [`Call::NetConnect`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum ConnectResult {
-    Connected {
-        ssid: String,
-        /// Present once DHCP has finished, which is what makes the robot actually reachable.
-        ip4: Option<String>,
-    },
-    Failed {
-        reason: ConnectFailure,
-        /// NetworkManager's own words, for a support ticket. Never shown as the primary
-        /// message: `reason` is what a client should act on.
-        detail: Option<String>,
-    },
-}
-
-/// Answer to [`Call::NetForget`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ForgetResult {
-    /// False when there was no such stored network — not an error, and a client should not
-    /// present it as one.
-    pub removed: bool,
-}
-
-// ── system.* results ─────────────────────────────────────────────────────────
-
-/// Answer to [`Call::SystemInfo`].
-///
-/// Version deliberately absent: `hello` carries the running build and `update.status` the
-/// installed release, and those are different questions. Repeating
-/// one of them here would be the third place to get it wrong.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SystemInfoResult {
-    /// The robot's name, as advertised over BLE and shown in an app.
-    pub name: String,
-    /// Per-device identity: the SoC serial, which the default name is derived from.
-    ///
-    /// The durable handle a client should key on. It outlives a rename, and it outlives a change of
-    /// Bluetooth address — which is not hypothetical, so an app that remembers a robot by its
-    /// peripheral identifier alone will lose it.
-    ///
-    /// `None` where there is none to read rather than a fabricated value; the robot then falls back
-    /// to its hostname for a name.
-    pub serial: Option<String>,
-    pub uptime_seconds: u64,
-    /// This robot is a duck in MuJoCo, not a duck on a desk.
-    ///
-    /// **One fact, declared once, so nothing downstream has to infer it.** `mediad` puts it in the
-    /// `meta` it registers with, so a simulated duck is marked as such in its owner's robot list
-    /// rather than sitting there looking like hardware somebody could walk over to; `robotctl`
-    /// says it too. The alternative was every client deciding for itself from a serial that starts
-    /// with `sim-`, which is a convention three places would have to agree on and one of them
-    /// would get wrong.
-    ///
-    /// `serde(default)` for the reason every field here has it: an older daemon does not send it,
-    /// and absent means a real robot — which is right for every robot built so far.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub simulated: bool,
-}
-
-/// Answer to [`Call::SystemSetName`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SetNameResult {
-    /// The name as stored, which may be a trimmed version of what was asked for. A client
-    /// should display this rather than what it sent.
-    pub name: String,
-}
-
-/// Answer to [`Call::SystemPairingPin`] and [`Call::SystemSetPairingPin`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PairingPinResult {
-    /// Six digits, leading zeros included.
-    pub pin: String,
-    /// True while the robot is still on the factory PIN.
-    ///
-    /// Worth a field rather than leaving callers to compare against a constant: a default PIN
-    /// authorises nothing, because everyone in radio range knows it, and every client should be
-    /// able to say so without hardcoding the value.
-    pub is_default: bool,
-}
-
-/// Answer to [`Call::SystemReboot`].
-///
-/// The reboot is *scheduled*, not immediate, and the delay is what makes this answerable at
-/// all: a daemon that rebooted inside the call would drop the connection before responding,
-/// and every client would have to treat a broken pipe as success.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RebootResult {
-    pub in_seconds: u64,
-}
 
 // ── pad.* results ────────────────────────────────────────────────────────────
-
-/// A gamepad this robot knows about.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Pad {
-    /// `02:00:00:00:00:03`. The identity everything else here is keyed on.
-    pub mac: String,
-    /// As the pad calls itself — "Xbox Wireless Controller". Empty when BlueZ has no name for it
-    /// yet, which happens between discovery and pairing.
-    pub name: String,
-    /// Bonded: keys exchanged, so it can reconnect without pairing again.
-    pub paired: bool,
-    /// Trusted: BlueZ accepts its connection **without anyone approving it**, which is what makes
-    /// the pad work after a reboot with nobody logged in. A paired-but-untrusted pad looks paired
-    /// and does not reconnect, which is why this is reported separately rather than folded in.
-    pub trusted: bool,
-    /// Connected right now. This is the one that answers "why is the robot not moving".
-    pub connected: bool,
-}
-
-/// Whether one of the robot's units is running, as systemd sees it.
-///
-/// Named for the unit rather than for `padd`, which is where it started: the same answers are what
-/// [`ServiceUnit`] needs about every daemon. The wire form is unchanged by that rename — these
-/// serialise as their own names, not as the type's.
-///
-/// **`Restarting` and `Failed` are here because folding them into their neighbours made a robot
-/// with an unplugged camera report a healthy one.** `mediad` exits when it cannot build a pipeline
-/// and `Restart=always` brings it back five seconds later, forever; systemd calls that
-/// `ActiveState=activating`, `SubState=auto-restart`. Read as `Active` — which is what happened,
-/// for `padd`'s good reason about a daemon still connecting at boot — it printed as a running
-/// daemon, and because systemd deletes `RuntimeDirectory=` on every stop there was no
-/// [`Identity`] to name a build either. The whole of a crash loop reached the operator as
-/// `active · build unknown (old)`: the one explanation that could not be true, since every daemon
-/// in this workspace has published its identity since the commit that introduced it.
-///
-/// `Failed` splits out for the smaller version of the same complaint: it read as `Inactive`, which
-/// is also what a deliberate `systemctl stop` reads as, and those are not the same news.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UnitState {
-    /// Running. With a connected pad, the robot is drivable.
-    Active,
-    /// Between processes: it exited and systemd is starting it again. Once for an ordinary restart,
-    /// or every `RestartSec=` for a daemon that cannot start at all — this state cannot tell those
-    /// apart, and nothing that reads it should pretend otherwise.
-    Restarting,
-    /// It could not start, and systemd has stopped trying.
-    Failed,
-    /// The unit exists and is not running, because something stopped it. A robot whose owner has no
-    /// gamepad and disabled `padd` is the ordinary case, which is why this is not a fault.
-    Inactive,
-    /// No such unit on this board — a release older than the one that added it.
-    Absent,
-    /// Could not ask: no systemd, or the query failed. Distinct from `Absent`, because "I do not
-    /// know" must not read as "it is not installed".
-    Unknown,
-}
-
-/// One daemon, as systemd and `/proc` describe it. Answer element for [`Call::SystemServices`].
-///
-/// **This exists to answer "which version is actually running", which nothing else could.**
-/// `updaterd`, `robotd` and `configd` report their build over their own sockets, so a running
-/// daemon that did not restart into a new release is already visible for those three. `btd` and
-/// `padd` cannot be asked, and the reason is not merely that they have no service socket — `padd`
-/// does serve one, for [`method::PAD_INPUT`] and nothing else. It is that the process which needs
-/// interrogating is by definition the *old* one, which cannot have learned a new way to answer,
-/// whatever socket it is holding.
-///
-/// So it is read from outside the process: systemd knows the PID, and `/proc/<pid>/exe` resolves to
-/// the real path the binary was executed from. Since a release installs to `…/releases/<version>/`
-/// and the unit points at a `current` symlink, that path names the release the process is running —
-/// including when it is not the installed one, which is the whole question.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServiceUnit {
-    /// The systemd unit, e.g. `btd.service`.
-    pub unit: String,
-    pub state: UnitState,
-    /// What the running process published about itself, or `None` when it published nothing —
-    /// stopped, or a build too old to publish. [`UnitState`] tells those apart.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity: Option<Identity>,
-}
-
-/// Which unit's journal to read, and how much of it. Parameters of [`Call::SystemLogs`].
-///
-/// **A unit name, not a filter expression.** The service picks from a fixed list and refuses
-/// anything else, because this call is reachable from a phone in radio range and `journalctl`
-/// arguments are not a language to hand such a peer. What that costs is `-g`, `--since` and
-/// several other things a person with a shell would reach for; what it buys is that the worst a
-/// client can ask for is the tail of a daemon this project ships.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct LogsParams {
-    /// `robotd` or `robotd.service` — the service resolves either. See `configd::logs` for the
-    /// units it will read.
-    pub unit: String,
-    /// How many lines from the end. Clamped to [`MAX_LOG_LINES`], and the byte budget below
-    /// usually binds first.
-    pub lines: usize,
-    /// Which boot: `0` is the current one, `-1` the one before it, and so on backwards.
-    ///
-    /// Negative rather than an index because that is the question — "what did it say before it
-    /// restarted" — and because it is `journalctl -b`'s own convention, so the answer to "which
-    /// boot did I just read" is the same number in both places.
-    pub boot: i32,
-}
-
-/// Ceiling on [`LogsParams::lines`], applied by the service rather than trusted from the caller.
-pub const MAX_LOG_LINES: usize = 500;
-
-/// Ceiling on the serialised `lines` array, in bytes.
-///
-/// **This exists because of the transport, and it is the binding limit in practice.** BLE
-/// reassembles a reply into one line, and the client's buffer for that is bounded — a peer that
-/// never sends a newline must not be able to grow it without limit. 48 KiB leaves the rest of a
-/// JSON-RPC envelope room inside a 64 KiB client buffer, and at a typical ATT MTU it is already
-/// several seconds on the air, which is the other reason not to raise it.
-///
-/// The service drops the *oldest* lines to fit and says it did, because the newest are the ones
-/// somebody asked for.
-pub const MAX_LOG_BYTES: usize = 48 * 1024;
-
-/// Answer to [`Call::SystemLogs`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LogsResult {
-    /// The unit as systemd names it, so a caller that typed `robotd` sees what it actually read.
-    pub unit: String,
-    /// Oldest first, the way a journal reads. No trailing newlines.
-    ///
-    /// **A line in `-- … --` is the robot's, not the journal's.** `journalctl` uses that shape
-    /// for what it inserts rather than recorded (`-- Reboot --`, `-- No entries --`) and this
-    /// borrows it for the one thing a tail cannot otherwise show: `-- new robotd process, pid
-    /// 3227 --`, where the daemon restarted. A tail spanning an update carries two different
-    /// builds' output, and nothing in the lines themselves says where one ends.
-    pub lines: Vec<String>,
-    /// Lines were dropped from the front to fit [`MAX_LOG_BYTES`]. Not an error — it is what
-    /// asking for more than the radio can carry looks like, and a caller can say so.
-    pub truncated: bool,
-}
-
-/// Answer to [`Call::PadStatus`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PadStatusResult {
-    /// Every pad the robot is bonded to, connected first.
-    pub pads: Vec<Pad>,
-    pub driver: UnitState,
-}
-
-/// Why pairing a pad failed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PadPairFailure {
-    /// Nothing that looks like a gamepad turned up. Usually the pad is not in pairing mode — on an
-    /// Xbox controller that is the sync button, and the light flashes fast rather than slow.
-    NotFound,
-    /// Several pads were in pairing mode, so the robot refused to guess. Retry with `mac`.
-    Ambiguous,
-    /// Found and then lost: it appeared in discovery but did not finish bonding in time.
-    Timeout,
-    /// No Bluetooth adapter. On this board `hci0` does not exist until roughly 73 seconds after
-    /// power-on, so this is a real answer early in a boot and not necessarily broken hardware.
-    NoAdapter,
-    /// BlueZ refused the bond. The classic cause on this board is the `Privacy` setting in
-    /// `/etc/bluetooth/main.conf` — see `configd::bluez` for which value and why.
-    Rejected,
-    Other,
-}
-
-/// Answer to [`Call::PadPair`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum PadPairResult {
-    Paired {
-        pad: Pad,
-    },
-    Failed {
-        reason: PadPairFailure,
-        /// BlueZ's own words, for a support ticket. `reason` is what a client acts on.
-        detail: Option<String>,
-    },
-}
 
 /// One entry in the skill table, as a client sees it and as it is written back.
 ///
@@ -5235,14 +2834,6 @@ pub struct PadBinding {
     /// pressed. Nothing else reports this, and pressing it is otherwise the only way to find out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-}
-
-/// Answer to [`Call::PadForget`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PadForgetResult {
-    /// False when no such pad was bonded — not an error, and a client should not present it as
-    /// one. Same contract as [`ForgetResult`].
-    pub removed: bool,
 }
 
 // ── pad input, as the kernel delivers it ─────────────────────────────────────
@@ -5635,240 +3226,6 @@ pub struct HeadImuFrame {
     pub temp_c: f32,
 }
 
-/// See [`method::ROBOT_CHORALE`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChoraleParams {
-    /// True starts listening for other ducks, false stops and falls silent. Idempotent both ways.
-    pub active: bool,
-    /// Pin which piece this robot picks when *it* conducts. `None` lets it choose. A follower
-    /// sings what the conductor's beacon names regardless — an ensemble where everyone insists
-    /// on their own song is not one — so to guarantee a piece, set it on every duck.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub piece: Option<u8>,
-}
-
-/// Answer to [`Call::RobotChorale`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ChoraleResult {
-    pub accepted: bool,
-    /// Why not — no voice, no radio, or the robot has not opted in.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-impl Default for ChoraleResult {
-    fn default() -> Self {
-        Self {
-            accepted: true,
-            reason: None,
-        }
-    }
-}
-
-/// What `robotd` wants on the air — a [`method::CHORALE_BEACON`] notification.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ChoraleAdvertise {
-    /// The beacon to broadcast, or `None` to take the advertisement down.
-    ///
-    /// Down matters as much as up: a second advertising instance halves the rate of the first, and
-    /// `btd`'s front-door interval was tuned against measurements — so the beacon exists only while
-    /// a chorale does.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub beacon: Option<ChoraleBeacon>,
-    /// Whether to be listening for other ducks' beacons at all. Separate from `beacon` because a
-    /// duck that has been asked to stop should stop scanning too, and a duck that is only listening
-    /// still scans while advertising an idle beacon.
-    pub listening: bool,
-}
-
-/// A beacon `btd` heard — a [`method::CHORALE_HEARD`] notification.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChoraleHeard {
-    pub beacon: ChoraleBeacon,
-    /// Which radio it came from, as `btd` renders an address. An identity for de-duplication only.
-    pub from: String,
-    /// How long ago `btd` saw it, in microseconds.
-    ///
-    /// An age rather than a timestamp, and that is the whole reason this is usable for
-    /// synchronisation: the two daemons share a machine but not an epoch, and an age survives the
-    /// trip down a socket in a way a timestamp from another process's clock does not. `robotd`
-    /// subtracts it from its own clock on arrival.
-    pub age_us: u64,
-}
-
-/// The duck chorale's beacon: what one duck puts on the air so others can sing with it.
-///
-/// **A wire contract, and the only one that is not JSON.** Every other message in this crate rides
-/// a socket; this one rides a BLE advertisement, because a chorale has to work between two robots
-/// with no network between them and no clock in common. It lives here for the reason
-/// `btd::adv`'s address layout lives in `btd` — one implementation of the layout, so the half that
-/// broadcasts and the half that scans cannot disagree about it.
-///
-/// ## Why these four bytes and no more
-///
-/// The controller reports a 251-byte advertising budget, so this is small by choice rather than by
-/// necessity: **every field is something several ducks have to agree about**, and the fewer of
-/// those there are the fewer ways they can disagree. Notably absent is any kind of timestamp —
-/// the arrival of a new [`ChoraleBeacon::beat`] *is* the downbeat, which is what lets a chorale
-/// work with no shared clock at all.
-///
-/// Also absent is the robot's voice seed. Casting consumes a duck's pitch centre and nothing else
-/// (`sounds::chorale::cast`), so that is what goes out — quantised to a byte — and the seed, which
-/// is the robot's identity, stays at home.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChoraleBeacon {
-    /// Which piece is being sung, so a duck arriving late knows what to join. Zero means "willing,
-    /// but nothing is being sung" — which is what a duck with `accept_chorale` on advertises while
-    /// it waits for company.
-    pub piece: u8,
-    /// The beat the conductor is on, wrapping. A byte is about four minutes at a chorale tempo;
-    /// the follower unwraps it (`sounds::chorale::beat::Follower`).
-    pub beat: u8,
-    /// The advertiser's own register — its pitch centre, quantised. All casting needs.
-    pub register: u8,
-    /// Tie-break and identity, derived from the seed rather than being it. Sixteen bits, and
-    /// that width is load-bearing: this id is also how a duck recognises its *own* beacon
-    /// reflected back, and how every duck merges sightings of the same peer. With one byte, a
-    /// four-duck room collided a pair on the first day — the fourth duck rolled the
-    /// conductor's byte, everyone merged the two into one duck, and it dropped the conductor's
-    /// beacons as its own reflection and could never join.
-    pub id: u16,
-    /// Who is singing, in seating order — `(register, id)` per duck. Empty from a duck that is only
-    /// listening.
-    ///
-    /// **This is what stops two ducks singing each other's part.** Seating depends on join order
-    /// (`sounds::chorale::seat`), so a duck that seats itself from whatever it happened to hear
-    /// disagrees with one that heard a different subset — and both then sing alto. The conductor
-    /// keeps the roster and broadcasts it; everyone else replays `seat_all` over it. One source of
-    /// truth, which is what a conductor is for.
-    ///
-    /// There is room: the controller reports a 251-byte advertising budget and a full quartet's
-    /// roster is eight bytes.
-    pub roster: Vec<(u8, u16)>,
-}
-
-impl ChoraleBeacon {
-    /// Bottom and top of the range [`ChoraleBeacon::register`] covers.
-    ///
-    /// Brackets the whole duck population — `sounds::Personality` clamps a pitch centre to
-    /// 110–620 Hz — with margin at both ends, so neither the lowest nor the highest duck sits on a
-    /// clamp. A byte over that span is ~2 Hz a step, a fortieth of a semitone at the bottom, far
-    /// finer than casting looks at.
-    pub const REGISTER_LOW_HZ: f64 = 100.0;
-    pub const REGISTER_HIGH_HZ: f64 = 625.0;
-
-    /// Hertz per step of [`ChoraleBeacon::register`].
-    pub const REGISTER_STEP_HZ: f64 = (Self::REGISTER_HIGH_HZ - Self::REGISTER_LOW_HZ) / 255.0;
-
-    /// The piece number that means "willing, but not singing".
-    pub const IDLE: u8 = 0;
-
-    /// Marks the payload as a chorale beacon rather than some other four bytes.
-    ///
-    /// The advertisement's service UUID already says "this is a duck", so this only has to separate
-    /// *this* payload from the address field the other advertising instance carries — a scanner
-    /// reading four bytes of IPv4 as a beacon would hear a beat in `192.0.2.42`.
-    pub const TAG: u8 = 0xC0;
-
-    /// Quantise a pitch centre into [`ChoraleBeacon::register`].
-    pub fn quantise_register(pitch_center_hz: f64) -> u8 {
-        ((pitch_center_hz - Self::REGISTER_LOW_HZ) / Self::REGISTER_STEP_HZ)
-            .round()
-            .clamp(0.0, 255.0) as u8
-    }
-
-    /// The pitch centre this register stands for.
-    pub fn pitch_center_hz(&self) -> f64 {
-        Self::REGISTER_LOW_HZ + f64::from(self.register) * Self::REGISTER_STEP_HZ
-    }
-
-    /// Whether this beacon says a piece is under way.
-    pub fn singing(&self) -> bool {
-        self.piece != Self::IDLE
-    }
-
-    /// The most ducks a roster carries, and so the most that can sing together.
-    ///
-    /// Four, because the piece has four parts. A fifth duck in the room keeps listening rather than
-    /// joining: `sounds::chorale::seat` can double a part, but nothing seats a fifth duck over the
-    /// radio, and a beacon is not the place to describe a choir. If doubling is ever wanted on
-    /// hardware, this and the roster guard in `robotd`'s chorale are the two places that cap it.
-    pub const MAX_ROSTER: usize = 4;
-
-    /// The manufacturer-data payload: tag, the fixed fields, then the roster length and its
-    /// entries. Ids are big-endian u16 — see [`ChoraleBeacon::id`] for why they grew.
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let roster = &self.roster[..self.roster.len().min(Self::MAX_ROSTER)];
-        let mut bytes = vec![Self::TAG, self.piece, self.beat, self.register];
-        bytes.extend(self.id.to_be_bytes());
-        bytes.push(roster.len() as u8);
-        for (register, id) in roster {
-            bytes.push(*register);
-            bytes.extend(id.to_be_bytes());
-        }
-        bytes
-    }
-
-    /// Read a beacon out of a manufacturer-data payload.
-    ///
-    /// `None` for anything that is not exactly this layout, length included. The company id these
-    /// ride under is `0xFFFF`, the SIG's testing id that anyone may use, so a payload of the wrong
-    /// shape is somebody else's advertisement and not a malformed one of ours — which is also why
-    /// a *longer* payload is rejected rather than read leniently: a future beacon with more in it
-    /// is not this one.
-    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let [
-            Self::TAG,
-            piece,
-            beat,
-            register,
-            id_hi,
-            id_lo,
-            count,
-            rest @ ..,
-        ] = bytes
-        else {
-            return None;
-        };
-        let count = usize::from(*count);
-        if count > Self::MAX_ROSTER || rest.len() != count * 3 {
-            return None;
-        }
-        Some(Self {
-            piece: *piece,
-            beat: *beat,
-            register: *register,
-            id: u16::from_be_bytes([*id_hi, *id_lo]),
-            roster: rest
-                .as_chunks::<3>()
-                .0
-                .iter()
-                .map(|entry| (entry[0], u16::from_be_bytes([entry[1], entry[2]])))
-                .collect(),
-        })
-    }
-
-    /// This duck's index in the roster, if it is in there — which is how it learns its part.
-    pub fn seat_of(&self, register: u8, id: u16) -> Option<usize> {
-        self.roster
-            .iter()
-            .position(|(r, i)| *r == register && *i == id)
-    }
-
-    /// The roster's registers as pitch centres, for `sounds::chorale::seat_all`.
-    pub fn roster_registers(&self) -> Vec<f64> {
-        self.roster
-            .iter()
-            .map(|(register, _)| {
-                Self::REGISTER_LOW_HZ + f64::from(*register) * Self::REGISTER_STEP_HZ
-            })
-            .collect()
-    }
-}
-
 /// `skip_serializing_if` for a `bool` that is false by default.
 fn not(b: &bool) -> bool {
     !*b
@@ -5936,15 +3293,6 @@ macro_rules! build_info {
     };
 }
 
-/// The release a binary at this path was installed as.
-///
-/// Matches the layout rather than a configured root: any path with a `releases/<version>/` in it
-/// yields that version. The root is `updater.toml`'s to choose, and hardcoding a copy of it here is
-/// how the two drift apart. Here rather than in one daemon so that `configd`, `updaterd` and
-/// `robotctl` cannot come to disagree about what a release path means.
-///
-/// A path with no such component is not an error — a hand-built binary run from a developer's home
-/// directory is a normal thing on a dev board, and the full path is reported alongside.
 pub fn release_from_path(path: &str) -> Option<semver::Version> {
     let path = path.strip_suffix(" (deleted)").unwrap_or(path);
     let mut parts = path.split('/');
@@ -6078,74 +3426,6 @@ pub fn read_camera_stats() -> Option<CameraStats> {
     serde_json::from_slice(&std::fs::read(camera_stats_path()).ok()?).ok()
 }
 
-/// What `mediad`'s relay is doing with the rendezvous service, published for `robotctl` to read.
-///
-/// A file for [`CameraStats`]' reasons. It exists because "is my robot in the central's list, and
-/// under which account" had no answer short of reading `mediad`'s journal — and the usual wrong
-/// answer is a robot registered perfectly well under an account other than the one looking.
-///
-/// Times are Unix seconds on the robot's clock, which is the clock `robotctl` reads them against.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RemoteStatus {
-    /// The service's base URL, so a reader can tell the shipped rendezvous from a test one.
-    pub service: String,
-    /// When [`RemoteStatus::link`] last changed *kind* — a heartbeat does not move it.
-    pub since: i64,
-    #[serde(flatten)]
-    pub link: RemoteLink,
-}
-
-/// Where the relay is in its loop, with only the facts each state has.
-///
-/// An enum with data rather than a state plus optional fields, so a registration without a peer id,
-/// or a retry without a reason, cannot be written.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum RemoteLink {
-    /// No account token on disk: reachable on its own network only. The ordinary state of a robot
-    /// nobody has signed in.
-    SignedOut,
-    /// A token, and a connection being opened with it.
-    Connecting,
-    /// In the service's listing.
-    #[serde(rename_all = "camelCase")]
-    Registered {
-        /// The account the service resolved the token to — the one whose robot list this robot is
-        /// in. `None` when the welcome did not say.
-        account: Option<String>,
-        peer_id: String,
-        /// The last lease refresh the service accepted. A value that stops moving is a relay that
-        /// has stopped, whatever `state` says.
-        last_heartbeat: i64,
-    },
-    /// The service refused the token. A new login is what fixes it; the relay waits for one.
-    Refused,
-    /// The last connection ended and another is coming.
-    Retrying { reason: String },
-}
-
-/// Where `mediad` publishes [`RemoteStatus`].
-pub fn remote_status_path() -> std::path::PathBuf {
-    std::path::PathBuf::from("/run/mediad/remote.json")
-}
-
-/// Publish [`RemoteStatus`] at `path`. Never fatal: a robot that cannot describe its connection is
-/// still connected.
-pub fn publish_remote_status(path: &std::path::Path, status: &RemoteStatus) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let mut json = serde_json::to_vec(status).map_err(|e| e.to_string())?;
-    json.push(b'\n');
-    std::fs::write(path, json).map_err(|e| format!("{}: {e}", path.display()))
-}
-
-/// What `mediad` published about its relay, or `None` — not running, `--no-remote`, or too old.
-pub fn read_remote_status() -> Option<RemoteStatus> {
-    serde_json::from_slice(&std::fs::read(remote_status_path()).ok()?).ok()
-}
-
 /// What one daemon published, or `None` if it published nothing.
 ///
 /// `None` covers both "not running" — systemd removes the directory with the unit — and "too old to
@@ -6218,6 +3498,5 @@ pub mod clock {
     pub fn realtime_ns() -> u64 {
         read(libc::CLOCK_REALTIME)
     }
-
 
 }

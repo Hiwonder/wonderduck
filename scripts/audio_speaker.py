@@ -12,29 +12,6 @@ UNOQ_CARD = "ArduinoImolaHPH"
 UNOQ_ENABLE_OFFSET = 82
 
 
-def configure_playback(card):
-    # Maximum codec playback gain is 0 dB; leave microphone capture controls alone.
-    controls = [
-        ("Line Playback Switch", "off,off"),
-        ("PCM Playback Volume", "127,127"),
-        ("Line DAC Playback Volume", "118,118"),
-        ("Left Line Mixer DACL1 Switch", "on"),
-        ("Right Line Mixer DACR1 Switch", "on"),
-        ("Left Line Mixer DACR1 Switch", "off"),
-        ("Right Line Mixer DACL1 Switch", "off"),
-    ]
-    for side in ("Left", "Right"):
-        for source in ("PGAL", "PGAR"):
-            controls.append(("{} Line Mixer {} Bypass Switch".format(side, source), "off"))
-    controls.append(("Line Playback Switch", "on,on"))
-    for name, value in controls:
-        command = ["amixer", "-c", card, "cset", "name=" + name, value]
-        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                universal_newlines=True, timeout=10)
-        if result.returncode:
-            raise RuntimeError("{} 失败：{}".format(" ".join(command), result.stdout.strip()))
-
-
 @contextmanager
 def unoq_speaker_enabled(gpiod):
     # The LineOut route follows the board's ALSA UCM profile. Leave gain and MIC2 alone.

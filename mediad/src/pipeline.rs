@@ -29,8 +29,7 @@
 //! one afternoon this pipeline fixed that with a `videoflip` before the tee — which broke
 //! `mpph264enc`'s zero-copy path to the 2D engine and had MPP converting every frame in software:
 //! 97 °C, the CPU throttled to 408 MHz, 8 fps out of a 30 fps camera. Rotation is now the
-//! consumer's business, because for both consumers it is free — a CSS transform in the browser, and
-//! a resample the detector was doing anyway. [`Rotation`] has the numbers.
+//! consumer’s business. Studio rotates the preview on the GPU. [`Rotation`] has the numbers.
 //!
 //! **Each branch has its own leaky `queue`.** A `tee` without queues runs its
 //! branches on one thread, so a slow consumer stalls the others — here that would mean a
@@ -45,7 +44,6 @@
 //! **`webrtcsink` runs the signalling server in this process** (`run-signalling-server`, with
 //! `signalling-server-host` and `-port`), so the separate `gst-webrtc-signalling-server` binary
 //! never has to be built or shipped — what we ship from that upstream is a `.so`.
-//! `remote-webrtc.md` §3.
 //!
 //! **`webrtcsink` owns the encoder, and is handed raw video.** It briefly did not — the pipeline
 //! was `mpph264enc ! h264parse ! webrtcsink`, which worked and quietly gave up two things: with
@@ -178,9 +176,9 @@ impl Rotation {
 /// stops changing the signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settings {
-    /// Where the signalling server binds. All interfaces on the robot — `remote-webrtc.md` §3.
+    /// The local address for the signalling server.
     pub host: String,
-    /// The signalling server's port, which is *not* the console's: [`crate::web`] owns that one.
+    /// Port for WebRTC signalling. The snapshot listener has its own port.
     pub port: u32,
     /// Starting video bitrate, bits per second. Congestion control moves it from here — unless
     /// it is `disabled`, which is what makes this the rate rather than a starting point.
@@ -258,13 +256,8 @@ pub struct Frame {
 
 /// A frame off the tee, handed over on request.
 ///
-/// **Asked for, not published.** Copying a frame out of the tee costs the whole frame — 1.84 MB at
-/// 720p30, the quality every robot ships at — and the branch's readers want two a second between
-/// them: the auto-exposure loop meters one every 500 ms, and the duck detector looks twice a second
-/// when it is switched on at all. Capturing all thirty meant **55 MB/s of memcpy and a 1.8 MB
-/// allocation thirty times a second, from boot, on every robot**, for twenty-eight frames nobody
-/// ever read. A reader now says when it wants one, and the appsink callback's cost on every other
-/// frame is a relaxed load and dropping the sample.
+/// At 720p a capture is 1.84 MB. The exposure loop and snapshot clients request frames
+/// on demand so idle readers incur no per-frame copies.
 ///
 /// **A reader waits for the next frame rather than taking the last one.** The demand has to be
 /// answered by a capture that happens *after* it, or the saving would come straight back out of the
@@ -274,7 +267,7 @@ pub struct Frame {
 /// that has stopped delivering.
 ///
 /// One captured frame answers every reader waiting for one: the flag is a single bit and the
-/// delivery wakes all of them, so the detector and the exposure loop asking at the same moment cost
+/// delivery wakes all of them, so a snapshot and the exposure loop asking at the same moment cost
 /// one copy between them rather than two.
 #[derive(Clone, Default)]
 pub struct Frames(Arc<Shared>);
@@ -387,6 +380,14 @@ pub struct Channel {
     pub outbound: mpsc::Sender<String>,
 }
 
+fn configure_local_signalling(sink: &gst::Element, host: &str, port: u32) {
+    // The plugin ships a public STUN server by default. Studio connects using LAN host candidates.
+    sink.set_property("stun-server", Option::<&str>::None);
+    sink.set_property("run-signalling-server", true);
+    sink.set_property("signalling-server-host", host);
+    sink.set_property("signalling-server-port", port);
+}
+
 /// Build and start the pipeline. Returns it, plus a stream of control channels — one per peer.
 ///
 /// The pipeline is returned rather than kept here so the caller owns its lifetime: dropping it
@@ -395,7 +396,6 @@ pub fn start(
     source: Source,
     producer: &crate::producer::Producer,
     settings: &Settings,
-    relays: Arc<crate::turn::Relays>,
 ) -> Result<(
     gst::Pipeline,
     mpsc::Receiver<Channel>,
@@ -580,9 +580,7 @@ pub fn start(
              GST_PLUGIN_PATH must include /usr/local/lib/gstreamer-1.0."
             )
         })?;
-    sink.set_property("run-signalling-server", true);
-    sink.set_property("signalling-server-host", host);
-    sink.set_property("signalling-server-port", port);
+    configure_local_signalling(&sink, host, port);
 
     // Who this robot is, handed to every peer in the signalling server's `list` answer — so a
     // client knows which robot it found before it negotiates anything. [`crate::producer`] is what
@@ -646,7 +644,7 @@ pub fn start(
     wire_encoder_setup(&sink)?;
 
     let (channels_tx, channels_rx) = mpsc::channel::<Channel>(4);
-    wire_consumers(&sink, channels_tx, runtime, consumers.clone(), relays)?;
+    wire_consumers(&sink, channels_tx, runtime, consumers.clone())?;
 
     // ── the raw branch ──────────────────────────────────────────────────────
     //
@@ -679,7 +677,7 @@ pub fn start(
         .build();
     wire_frames(&appsink, frames.clone(), out_width, out_height, capture_format);
 
-    // ── the H.264 branch, for a Space this robot streams to ─────────────────
+    // The on-demand H.264 branch for media.stream.
     //
     // A third branch off the same raw tee, and **valved shut**: with `drop=true` nothing reaches
     // the encoder, so a second encode costs nothing until `media.stream` asks for it. Built once
@@ -690,12 +688,11 @@ pub fn start(
     // the header): with pre-encoded input its congestion control cannot reach the encoder. So
     // there is nothing to tap and this is a second encoder — cheap on a VPU at a few frames a
     // second, and the reason the rate and the size are pinned here rather than left to the caller.
-    let stream_branch = build_stream_branch(&pipeline, out_width, out_height, fps)
+    let stream_branch = build_stream_branch(&pipeline, out_width, out_height, capture_rate)
         .inspect_err(|error| {
             tracing::warn!(
                 error = %format!("{error:#}"),
-                "no H.264 branch, so this robot cannot stream frames to a Space; the rest of the \
-                 pipeline is unaffected"
+                "H.264 output is unavailable for media.stream"
             );
         })
         .ok();
@@ -756,7 +753,7 @@ pub fn start(
     link_tee_branch(&tee, &video_queue).context("could not attach the video branch to the tee")?;
     link_tee_branch(&tee, &raw_queue).context("could not attach the raw branch to the tee")?;
     if let Some(branch) = stream_branch.as_ref() {
-        link_tee_branch(&tee, branch.head())
+        link_tee_branch(&tee, &branch.head)
             .context("could not attach the H.264 branch to the tee")?;
     }
 
@@ -792,19 +789,19 @@ pub fn start(
 /// Build the valved H.264 branch: `queue ! valve ! videorate ! videoscale ! videoconvert ! enc !
 /// parse ! appsink`.
 ///
-/// Fails rather than degrades when there is no encoder to use, and the caller carries on without a
-/// branch: a robot that cannot stream to a Space is still a robot that walks, and `media.stream`
-/// then refuses with a reason instead of accepting and sending nothing.
+/// When no encoder is available, media.stream reports that H.264 output is unavailable.
 fn build_stream_branch(
     pipeline: &gst::Pipeline,
     width: u32,
     height: u32,
-    fps: u32,
+    capture_rate: gst::Fraction,
 ) -> Result<StreamBranch> {
-    // Rate and size for the streamed copy, independent of what the video track carries. Five a
-    // second at 640 is what a model wants and a fraction of the encode the WebRTC branch does.
-    const STREAM_FPS: u32 = 5;
-    const STREAM_LONGEST: u32 = 640;
+    let output_rate = capture_rate.min(gst::Fraction::new(crate::stream::H264Format::MAX_FPS, 1));
+    let output = crate::stream::H264Format::from_capture(
+        width,
+        height,
+        f64::from(capture_rate.numer()) / f64::from(capture_rate.denom()),
+    );
 
     let make = |name: &str| -> Result<gst::Element> {
         gst::ElementFactory::make(name)
@@ -831,30 +828,23 @@ fn build_stream_branch(
     // encoder a whole access unit to say nothing happened.
     let rate = gst::ElementFactory::make("videorate")
         .property("drop-only", true)
-        .property("max-rate", STREAM_FPS as i32)
+        .property("max-rate", crate::stream::H264Format::MAX_FPS)
         .build()
         .map_err(|_| anyhow!("no videorate element"))?;
 
     let scale = make("videoscale")?;
 
-    // The turn already happened before the tee, so this branch's input is upright and the aspect
-    // ratio here is the upright one.
-    let scale = (scale, {
-        let longest = width.max(height) as f32;
-        let factor = (STREAM_LONGEST as f32 / longest).min(1.0);
-        // Even dimensions: H.264 chroma is subsampled, and an odd width is a negotiation failure
-        // on some encoders and a green column on others.
-        let even = |value: f32| ((value.round() as u32).max(2) / 2) * 2;
-        gst::Caps::builder("video/x-raw")
-            .field("width", even(width as f32 * factor) as i32)
-            .field("height", even(height as f32 * factor) as i32)
-            .build()
-    });
     let caps = gst::ElementFactory::make("capsfilter")
-        .property("caps", &scale.1)
+        .property(
+            "caps",
+            gst::Caps::builder("video/x-raw")
+                .field("width", output.width as i32)
+                .field("height", output.height as i32)
+                .field("framerate", output_rate)
+                .build(),
+        )
         .build()
         .map_err(|_| anyhow!("no capsfilter element"))?;
-    let scale = scale.0;
 
     // The tee carries `UYVY` (see the capture caps above) and neither encoder takes it: `x264enc`
     // wants planar YUV, `mpph264enc` NV12. Without this the branch **fails to link at build time**,
@@ -875,7 +865,7 @@ fn build_stream_branch(
 
     // `config-interval=-1` repeats SPS and PPS in front of every keyframe, which is what lets a
     // receiver that connects mid-stream decode from the next one without having been sent
-    // anything it missed. Without it a reconnecting Space needs the parameter sets it never saw.
+    // anything it missed.
     let parse = gst::ElementFactory::make("h264parse")
         .property("config-interval", -1i32)
         .build()
@@ -896,7 +886,7 @@ fn build_stream_branch(
         // has. This branch's first buffer only arrives once somebody opens the valve — so with the
         // default the pipeline never completed its state change, and the *raw* appsink one branch
         // over, which had prerolled, waited for PLAYING for ever: no callbacks, no frames, and the
-        // duck detector and the auto-exposure loop starved on a camera that was capturing at 30
+        // snapshot endpoint and the auto-exposure loop starved on a camera that was capturing at 30
         // fps. The video track kept working because `webrtcsink` is live and does not preroll,
         // which is what made this invisible from the console.
         .async_(false)
@@ -950,11 +940,11 @@ fn build_stream_branch(
 
     tracing::info!(
         encoder = %encoder.factory().map(|f| f.name().to_string()).unwrap_or_default(),
-        fps = STREAM_FPS,
+        fps = output.fps,
         "an H.264 branch is available for streaming, shut until something asks"
     );
-    let _ = fps;
     Ok(StreamBranch {
+        output,
         head: queue,
         valve,
         encoder,
@@ -987,8 +977,6 @@ struct EncodedQueue {
     /// Set when the queue overflowed: everything until the next keyframe is unusable to a reader
     /// that missed what came before it.
     awaiting_key: bool,
-    /// How many units were discarded, for the stream's own counters.
-    dropped: u64,
 }
 
 /// How many access units to hold. Two seconds at 15 fps, which is longer than any keyframe
@@ -1001,31 +989,11 @@ impl Encoded {
     /// `None` means the encoder produced nothing in that time, which on a valved branch is the
     /// ordinary state: nobody is streaming, so nothing is being encoded.
     pub fn next_unit(&self) -> Option<(Vec<u8>, bool)> {
-        let mut units = self.0.units.lock().expect("not poisoned");
-        loop {
-            while let Some((bytes, keyframe)) = units.ready.pop_front() {
-                if units.awaiting_key && !keyframe {
-                    units.dropped += 1;
-                    continue;
-                }
-                units.awaiting_key = false;
-                return Some((bytes, keyframe));
-            }
-            let (again, timed_out) = self
-                .0
-                .arrived
-                .wait_timeout(units, FRAME_TIMEOUT)
-                .expect("not poisoned");
-            units = again;
-            if timed_out.timed_out() && units.ready.is_empty() {
-                return None;
-            }
-        }
-    }
-
-    /// Units discarded because a reader was behind. Cumulative.
-    pub fn dropped(&self) -> u64 {
-        self.0.units.lock().expect("not poisoned").dropped
+        let units = self.0.units.lock().expect("not poisoned");
+        let (mut units, _) = self.0.arrived
+            .wait_timeout_while(units, FRAME_TIMEOUT, |units| units.ready.is_empty())
+            .expect("not poisoned");
+        units.ready.pop_front()
     }
 
     fn push(&self, bytes: Vec<u8>, keyframe: bool) {
@@ -1034,10 +1002,13 @@ impl Encoded {
             // Behind by two seconds of video. Throwing away one unit would leave a hole that
             // corrupts everything referring across it, so the queue is emptied and the stream
             // resumes at the next keyframe.
-            units.dropped += units.ready.len() as u64;
             units.ready.clear();
             units.awaiting_key = true;
         }
+        if units.awaiting_key && !keyframe {
+            return;
+        }
+        units.awaiting_key = false;
         units.ready.push_back((bytes, keyframe));
         drop(units);
         self.0.arrived.notify_one();
@@ -1049,10 +1020,10 @@ impl Encoded {
 /// **A valve rather than adding and removing elements.** The branch is built once and gated: with
 /// `drop=true` no buffer reaches the encoder, so the second encode costs nothing while nobody is
 /// streaming — and turning it on is a property write rather than pad-blocking surgery on a live
-/// pipeline. `remote-webrtc.md`'s note that the encoder is this board's budget is why it is gated
-/// at all, and `pipeline.rs`'s own history with a `videoflip` is why it is not rebuilt.
+/// pipeline.
 #[derive(Clone)]
 pub struct StreamBranch {
+    pub output: crate::stream::H264Format,
     /// The branch's first element — its `queue`, which is what the tee's request pad links to.
     ///
     /// **Separate from the valve, and it cost a panic on the board to learn why.** Both were one
@@ -1067,11 +1038,6 @@ pub struct StreamBranch {
 }
 
 impl StreamBranch {
-    /// What the tee links to: the head of the branch, not the valve behind it.
-    pub fn head(&self) -> &gst::Element {
-        &self.head
-    }
-
     /// Open the valve, and ask for a keyframe so a receiver has something to start on.
     ///
     /// Without the request a receiver waits for the encoder's own keyframe interval before its
@@ -1079,6 +1045,11 @@ impl StreamBranch {
     /// working. `h264parse config-interval=-1` puts SPS and PPS in front of it, so that keyframe
     /// is enough on its own.
     pub fn open(&self) {
+        {
+            let mut units = self.encoded.0.units.lock().expect("not poisoned");
+            units.ready.clear();
+            units.awaiting_key = true;
+        }
         self.gate(false);
         self.request_keyframe();
     }
@@ -1110,9 +1081,8 @@ impl StreamBranch {
 
     /// Ask the encoder for a keyframe now.
     pub fn request_keyframe(&self) {
-        if let Some(pad) = self.encoder.static_pad("sink") {
-            // Upstream, on the encoder's sink pad: the event travels to the encoder, which is the
-            // element that can honour it. `all_headers` is what repeats SPS/PPS with it.
+        if let Some(pad) = self.encoder.static_pad("src") {
+            // The encoder handles upstream events arriving at its source pad.
             let event = gst_video::UpstreamForceKeyUnitEvent::builder()
                 .all_headers(true)
                 .build();
@@ -1329,7 +1299,7 @@ fn requested_frame_pixels(sample: &gst::Sample, capture_format: &str) -> Option<
         return Some(buffer.map_readable().ok()?.as_slice().to_vec());
     }
 
-    // Keep the frame and detector interfaces in UYVY. Map the actual GStreamer plane strides
+    // Keep the raw frame interface in UYVY. Map the actual GStreamer plane strides
     // and expand chroma vertically only when a raw frame has been requested.
     let info = gst_video::VideoInfo::from_caps(sample.caps()?).ok()?;
     let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(buffer, &info).ok()?;
@@ -2262,7 +2232,6 @@ fn wire_consumers(
     channels: mpsc::Sender<Channel>,
     runtime: tokio::runtime::Handle,
     consumers: Consumers,
-    relays: Arc<crate::turn::Relays>,
 ) -> Result<()> {
     // Counted here rather than inferred from the log, so `robotctl health` can say whether anyone
     // is actually watching. `consumer-removed` is guarded the same way `consumer-added` is: a
@@ -2303,15 +2272,6 @@ fn wire_consumers(
             .and_then(|v| v.get::<String>().ok())
             .unwrap_or_else(|| "?".into());
 
-        // Before the datachannel, because this is what the *offer* needs and the offer is
-        // generated as soon as this handler returns.
-        let turn_servers = offer_relay_candidates(&webrtcbin, &peer, &relays);
-        // And before the offer too, for the same reason: gathering starts when the offer is
-        // built, so a listener attached after this handler returns can miss the early candidates.
-        count_gathered_candidates(&webrtcbin, &peer, turn_servers, &runtime);
-        // What was gathered is not what was used; this is the other half.
-        watch_ice_connection(&webrtcbin, &peer);
-
         match open_control_channel(&webrtcbin, &peer, &runtime) {
             Ok(channel) => {
                 // A full queue means nobody is accepting sessions, which is a bug rather than
@@ -2325,391 +2285,6 @@ fn wire_consumers(
         None
     });
     Ok(())
-}
-
-/// Add this robot's TURN servers to one consumer's `webrtcbin`, and answer how many it took.
-///
-/// **The count is of servers accepted, not of relay candidates gathered**, and the difference is
-/// the whole reason [`count_gathered_candidates`] exists. This runs before any allocation has been
-/// attempted, so it cannot know whether one will succeed.
-///
-/// **Runs on the thread that builds the offer, and must not block it.** `Relays::uris` reads a
-/// cache and never does I/O for exactly this reason: a fetch here would delay every consumer's
-/// connection, including the LAN ones that will never use a relay. An empty list is the ordinary
-/// state right after boot and on a robot nobody has signed in — host and srflx candidates are
-/// enough for anything on the same network.
-///
-/// Nothing here is fatal. A robot that cannot offer a relay is reachable from most places; one
-/// whose negotiation broke because a credential was malformed is reachable from none.
-fn offer_relay_candidates(
-    webrtcbin: &gst::Element,
-    peer: &str,
-    relays: &Arc<crate::turn::Relays>,
-) -> usize {
-    let uris = relays.uris();
-    if uris.is_empty() {
-        tracing::debug!(peer, "no relay servers held; offering host and srflx only");
-        return 0;
-    }
-    // Checked before it is emitted, for the reason `open_control_channel` checks its own signal:
-    // `emit_by_name` panics when a signal is absent or its signature has changed, and a panic in
-    // a C closure aborts the process instead of unwinding.
-    if glib::subclass::signal::SignalId::lookup("add-turn-server", webrtcbin.type_()).is_none() {
-        tracing::warn!(
-            peer,
-            "webrtcbin has no add-turn-server signal; this consumer gets no relay candidate"
-        );
-        return 0;
-    }
-    let mut added = 0;
-    for uri in uris.iter() {
-        // The return is whether the server was accepted; a rejected URI is worth a line and not
-        // an abandoned session.
-        if webrtcbin.emit_by_name::<bool>("add-turn-server", &[&uri.as_str()]) {
-            added += 1;
-        } else {
-            // The host only. **A TURN URI carries a password**, and a log line is the one place
-            // it must never appear.
-            tracing::warn!(peer, "a relay server was refused by webrtcbin");
-        }
-    }
-    // **Named for what it counted.** It said "offering relay candidates" once, and six sessions
-    // that gathered no relay at all were read as proof the relay path was working.
-    tracing::info!(
-        peer,
-        servers = added,
-        "added TURN servers for this consumer"
-    );
-    added
-}
-
-/// What one consumer's ICE gathering actually produced, by candidate type.
-#[derive(Debug, Default)]
-struct Candidates {
-    host: usize,
-    srflx: usize,
-    prflx: usize,
-    relay: usize,
-    /// A candidate line with no `typ` in it, which is this parser being wrong rather than ICE.
-    unparsed: usize,
-}
-
-impl Candidates {
-    /// Count one `candidate:…` line by the token after `typ`.
-    ///
-    /// Read positionally rather than by index: the prefix differs between stacks — some hand over
-    /// `candidate:1 1 UDP …`, some the bare `1 1 UDP …` — and the extensions after the type are
-    /// open-ended. `typ` is the one fixture in the grammar (RFC 5245 §15.1).
-    fn count(&mut self, candidate: &str) {
-        match candidate
-            .split_whitespace()
-            .skip_while(|token| *token != "typ")
-            .nth(1)
-        {
-            Some("host") => self.host += 1,
-            Some("srflx") => self.srflx += 1,
-            Some("prflx") => self.prflx += 1,
-            Some("relay") => self.relay += 1,
-            _ => self.unparsed += 1,
-        }
-    }
-}
-
-/// How long to wait for gathering to finish before reporting what there is anyway.
-///
-/// **A tally that only lands when gathering completes is no use**, which a first run on a board
-/// proved: `ice-gathering-state` had not reached `Complete` by the time a ten-second session tore
-/// down — five TURN servers is five allocations, and the last relay candidate arrived after the
-/// control channel had already done its work — so the line that was supposed to settle the
-/// question never appeared at all. The failure being diagnosed is a session that dies early, so
-/// the diagnostic cannot be the one thing that needs it to live.
-const CANDIDATE_REPORT_AFTER: Duration = Duration::from_secs(8);
-
-/// Say what this consumer gathered: once, when gathering finishes or the deadline passes.
-///
-/// **`added TURN servers for this consumer` is not evidence that a relay candidate exists**, and
-/// this function is here because that was once read as though it were. That line counts the URIs
-/// `webrtcbin` accepted, inside `consumer-added`, before any allocation has been attempted — so a
-/// robot whose allocation fails every time, for a spent monthly allowance or a transport `libnice`
-/// will not use, logs exactly what a working robot logs.
-///
-/// So the journal now carries the other half: how many candidates of each type actually came back.
-/// `relay=0` on a robot that added servers is the failure that has no other symptom — ICE simply
-/// finds no pair and the session negotiates perfectly and carries nothing, which is also what a
-/// robot that was never offered a relay looks like.
-///
-/// `complete=false` marks a tally taken at [`CANDIDATE_REPORT_AFTER`] rather than at the end of
-/// gathering; more candidates may still have been coming. It is the ordinary case for a short
-/// session and it is still the answer to "was there a relay in there", which is what this is for.
-///
-/// **A candidate line carries no secret.** The relayed address is not one, and the host and srflx
-/// addresses are in the SDP the peer is about to receive anyway — unlike a TURN *URI*, which
-/// carries a password and is why `offer_relay_candidates` logs no URI at all. So the whole line is
-/// loggable, at debug, where it answers "which relayed address, over which transport".
-fn count_gathered_candidates(
-    webrtcbin: &gst::Element,
-    peer: &str,
-    turn_servers: usize,
-    runtime: &tokio::runtime::Handle,
-) {
-    // Both guarded before use, for the reason every other signal here is: `connect` and
-    // `connect_notify` panic on a name that is absent or has changed, and a panic in a C closure
-    // aborts the process rather than unwinding. An upstream rename should cost the journal a line,
-    // not take the daemon down.
-    if glib::subclass::signal::SignalId::lookup("on-ice-candidate", webrtcbin.type_()).is_none() {
-        tracing::warn!(
-            peer,
-            "webrtcbin has no on-ice-candidate signal; this session's candidate types will not \
-             be in the journal"
-        );
-        return;
-    }
-    if webrtcbin.find_property("ice-gathering-state").is_none() {
-        tracing::warn!(
-            peer,
-            "webrtcbin has no ice-gathering-state property; this session's candidate types will \
-             be reported on the deadline alone"
-        );
-    }
-
-    let tally = Arc::new(Mutex::new(Candidates::default()));
-    // Whoever gets there first reports; the other finds it already said and does nothing.
-    let said = Arc::new(std::sync::atomic::AtomicBool::new(false));
-
-    let counting = Arc::clone(&tally);
-    let owner = peer.to_owned();
-    webrtcbin.connect("on-ice-candidate", false, move |values| {
-        // (webrtcbin, mline_index, candidate).
-        let candidate = values.get(2).and_then(|value| value.get::<String>().ok())?;
-        // An empty string is how several stacks say "that was the last one"; it is not a candidate
-        // and must not count as one this parser failed to read.
-        if candidate.trim().is_empty() {
-            return None;
-        }
-        tracing::debug!(peer = %owner, %candidate, "gathered an ICE candidate");
-        if let Ok(mut counting) = counting.lock() {
-            counting.count(&candidate);
-        }
-        None
-    });
-
-    if webrtcbin.find_property("ice-gathering-state").is_some() {
-        let (finished, done, owner) = (Arc::clone(&tally), Arc::clone(&said), peer.to_owned());
-        webrtcbin.connect_notify(Some("ice-gathering-state"), move |webrtcbin, _| {
-            let state =
-                webrtcbin.property::<gst_webrtc::WebRTCICEGatheringState>("ice-gathering-state");
-            if state == gst_webrtc::WebRTCICEGatheringState::Complete {
-                report_candidates(&finished, &done, &owner, turn_servers, true);
-            }
-        });
-    }
-
-    // The deadline, on the tokio runtime this daemon already has rather than a GLib timeout: a
-    // consumer that never finishes gathering — or never lives long enough to — still gets a line.
-    let (pending, done, owner) = (tally, said, peer.to_owned());
-    runtime.spawn(async move {
-        tokio::time::sleep(CANDIDATE_REPORT_AFTER).await;
-        report_candidates(&pending, &done, &owner, turn_servers, false);
-    });
-}
-
-/// Follow one consumer's ICE connection state, and say which pair won when it connects.
-///
-/// **The tally above says what was offered; this says what was used**, and the two answer
-/// different questions. A robot can gather nine relay candidates and still fail, and a robot that
-/// gathers them and connects may be connecting *directly* — which is the ordinary, cheap outcome
-/// and also the one that tells you the relay was never exercised. Neither is visible without this.
-///
-/// The pair is read out of `get-stats` rather than guessed at, and the **raw structures are
-/// logged**. That is deliberate rather than lazy: the field names and enum nicks in
-/// `webrtcbin`'s stats are not something this code should assert from memory, and a summary
-/// built on a wrong field name would print confidently and say nothing — which is exactly the
-/// mistake `relays=N` made. One run against a real consumer turns this into a summary; until
-/// then the journal carries what is actually there.
-fn watch_ice_connection(webrtcbin: &gst::Element, peer: &str) {
-    if webrtcbin.find_property("ice-connection-state").is_none() {
-        tracing::warn!(
-            peer,
-            "webrtcbin has no ice-connection-state property; this session's ICE progress and \
-             selected pair will not be in the journal"
-        );
-        return;
-    }
-
-    // Once: `Connected` and `Completed` both arrive, and a flapping session would ask again on
-    // every transition.
-    let asked = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let owner = peer.to_owned();
-    webrtcbin.connect_notify(Some("ice-connection-state"), move |webrtcbin, _| {
-        let state =
-            webrtcbin.property::<gst_webrtc::WebRTCICEConnectionState>("ice-connection-state");
-        tracing::info!(peer = %owner, ?state, "ICE connection state");
-
-        use gst_webrtc::WebRTCICEConnectionState as State;
-        if !matches!(state, State::Connected | State::Completed) {
-            return;
-        }
-        use std::sync::atomic::Ordering;
-        if asked
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            return;
-        }
-        report_selected_pair(webrtcbin, &owner);
-    });
-}
-
-/// Ask `webrtcbin` for its stats and say which candidate pair carried the session.
-///
-/// Nothing here is fatal and nothing here blocks: `get-stats` is asynchronous through a
-/// `Promise`, its reply is borrowed for the duration of the callback, and a reply that never comes
-/// costs a missing line rather than a stuck consumer.
-///
-/// The shape below was read off a live session rather than assumed, which is the only reason it is
-/// safe to summarise: the `transport` stat names a `selected-candidate-pair-id`, that pair names a
-/// local and a remote candidate id, and each candidate carries `candidate-type`, `address`, `port`
-/// and `protocol`. A relay candidate also carries `url`, the TURN server that allocated it. When
-/// any of that is missing the raw entries go to the journal instead, so a stats change upstream
-/// degrades to what it did before rather than to silence.
-fn report_selected_pair(webrtcbin: &gst::Element, peer: &str) {
-    if glib::subclass::signal::SignalId::lookup("get-stats", webrtcbin.type_()).is_none() {
-        tracing::warn!(
-            peer,
-            "webrtcbin has no get-stats signal; no selected pair to report"
-        );
-        return;
-    }
-    let owner = peer.to_owned();
-    let promise = gst::Promise::with_change_func(move |reply| {
-        let stats = match reply {
-            Ok(Some(stats)) => stats,
-            Ok(None) => {
-                tracing::warn!(peer = %owner, "get-stats answered with nothing");
-                return;
-            }
-            Err(error) => {
-                tracing::warn!(peer = %owner, ?error, "get-stats failed");
-                return;
-            }
-        };
-        if !summarise_selected_pair(stats, &owner) {
-            // The shape has moved. Say everything candidate-shaped, verbatim, which is what this
-            // logged before it knew the field names — and is how they were learned.
-            for (name, value) in stats.iter() {
-                let Ok(nested) = value.get::<gst::Structure>() else {
-                    continue;
-                };
-                let text = nested.to_string();
-                if text.contains("candidate") {
-                    tracing::info!(peer = %owner, stat = %name, entry = %text, "ICE stat");
-                }
-            }
-        }
-    });
-    webrtcbin.emit_by_name::<()>("get-stats", &[&None::<gst::Pad>, &promise]);
-}
-
-/// One candidate, as the selected-pair line names it.
-fn describe_candidate(stats: &gst::StructureRef, id: &str) -> Option<String> {
-    let candidate = stats.get::<gst::Structure>(id).ok()?;
-    let kind = candidate
-        .get::<String>("candidate-type")
-        .unwrap_or_else(|_| "?".to_owned());
-    let address = candidate
-        .get::<String>("address")
-        .unwrap_or_else(|_| "?".to_owned());
-    let port = candidate.get::<u32>("port").unwrap_or_default();
-    let protocol = candidate
-        .get::<String>("protocol")
-        .unwrap_or_else(|_| "?".to_owned());
-    // Only a relay candidate has one, and it names the TURN server that allocated the address —
-    // which is the difference between "relayed" and "relayed through whom".
-    match candidate.get::<String>("url") {
-        Ok(url) if !url.is_empty() && url != "none" => {
-            Some(format!("{kind} {address}:{port}/{protocol} via {url}"))
-        }
-        _ => Some(format!("{kind} {address}:{port}/{protocol}")),
-    }
-}
-
-/// The selected pair as one line, or `false` if the stats did not carry one.
-///
-/// **`local=relay …` is the whole point.** A session that negotiated over a relay and one that
-/// found a direct pair look identical everywhere else in this journal, and they mean opposite
-/// things: the first says the relay path works, the second says it was never exercised.
-fn summarise_selected_pair(stats: &gst::StructureRef, peer: &str) -> bool {
-    // The transport names the pair; there is one per DTLS transport and a session has one.
-    let selected = stats.iter().find_map(|(_, value)| {
-        value
-            .get::<gst::Structure>()
-            .ok()?
-            .get::<String>("selected-candidate-pair-id")
-            .ok()
-    });
-    let Some(selected) = selected else {
-        return false;
-    };
-    let Ok(pair) = stats.get::<gst::Structure>(selected.as_str()) else {
-        return false;
-    };
-    let (Ok(local), Ok(remote)) = (
-        pair.get::<String>("local-candidate-id"),
-        pair.get::<String>("remote-candidate-id"),
-    ) else {
-        return false;
-    };
-    let (Some(local), Some(remote)) = (
-        describe_candidate(stats, &local),
-        describe_candidate(stats, &remote),
-    ) else {
-        return false;
-    };
-    tracing::info!(peer, %local, %remote, "selected candidate pair");
-    true
-}
-
-/// Log one consumer's tally, the first time anybody asks.
-fn report_candidates(
-    tally: &Mutex<Candidates>,
-    said: &std::sync::atomic::AtomicBool,
-    peer: &str,
-    turn_servers: usize,
-    complete: bool,
-) {
-    use std::sync::atomic::Ordering;
-    if said
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return;
-    }
-    let Ok(tally) = tally.lock() else {
-        return;
-    };
-    tracing::info!(
-        peer,
-        host = tally.host,
-        srflx = tally.srflx,
-        prflx = tally.prflx,
-        relay = tally.relay,
-        unparsed = tally.unparsed,
-        complete,
-        "gathered ICE candidates"
-    );
-    // The one combination that is silent otherwise, and the one worth waking up for: the
-    // credentials were there, `webrtcbin` took them, and the allocation still produced nothing.
-    // A consumer that needs a relay has no path, and every other line looks healthy.
-    if turn_servers > 0 && tally.relay == 0 {
-        tracing::warn!(
-            peer,
-            servers = turn_servers,
-            complete,
-            "TURN servers were added and no relay candidate came back, so a consumer that cannot \
-             reach this robot directly has no path to it; the allocation failed rather than the \
-             credentials being missing"
-        );
-    }
 }
 
 /// Create the `control` datachannel on one peer's `webrtcbin` and bridge it to channels.
@@ -2728,8 +2303,7 @@ fn open_control_channel(
             "webrtcbin has no create-data-channel signal; gst-plugins-rs may have changed it"
         ));
     }
-    // Reliable and ordered, which is the default and is what §2 wants for `control` —
-    // `remote-webrtc.md` §6 covers why the first version opens only this one.
+    // The control data channel uses the reliable, ordered defaults.
     // Typed as `WebRTCDataChannel` rather than `glib::Object`, and that is load-bearing rather
     // than tidy: a `GstObject` is `Send`, a bare `glib::Object` is not, so the writer task below
     // does not compile against the untyped form.
@@ -2779,4 +2353,80 @@ fn open_control_channel(
 
     tracing::info!(peer, "control channel open");
     Ok(Channel { inbound, outbound })
+}
+
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    #[test]
+    fn overflowing_h264_queue_waits_for_a_decodable_frame() {
+        let encoded = Encoded::default();
+        encoded.push(vec![0], true);
+        for _ in 0..ENCODED_DEPTH {
+            encoded.push(vec![1], false);
+        }
+        // A continuing stream of deltas must not extend a caller's wait for a keyframe.
+        let (stop, stopped) = std::sync::mpsc::channel();
+        let writer = encoded.clone();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                // Finite even if a regression leaves next_unit waiting for every delta.
+                for _ in 0..10 {
+                    if stopped.recv_timeout(FRAME_TIMEOUT / 3).is_ok() {
+                        return;
+                    }
+                    writer.push(vec![2], false);
+                }
+                writer.push(vec![3], true);
+            });
+            let next = encoded.next_unit();
+            let _ = stop.send(());
+            assert_eq!(next, None);
+        });
+        encoded.push(vec![4], true);
+        encoded.push(vec![5], false);
+        assert_eq!(encoded.next_unit(), Some((vec![4], true)));
+        assert_eq!(encoded.next_unit(), Some((vec![5], false)));
+    }
+
+    #[test]
+    #[ignore = "requires the deployment webrtcsink plugin"]
+    fn local_signalling_disables_the_public_stun_default() {
+        gst::init().unwrap();
+        let sink = gst::ElementFactory::make("webrtcsink").build().unwrap();
+        configure_local_signalling(&sink, "127.0.0.1", 8443);
+        assert_eq!(sink.property::<Option<String>>("stun-server"), None);
+        assert!(sink.property::<bool>("run-signalling-server"));
+        assert_eq!(sink.property::<String>("signalling-server-host"), "127.0.0.1");
+        assert_eq!(sink.property::<u32>("signalling-server-port"), 8443);
+    }
+
+    #[test]
+    fn keyframe_request_reaches_the_encoder_source_pad() {
+        gst::init().unwrap();
+        let encoder: gst::Element = gst::Bin::new().upcast();
+        let (seen, received) = std::sync::mpsc::channel();
+        let pad = gst::Pad::builder(gst::PadDirection::Src)
+            .name("src")
+            .event_function(move |_, _, event| {
+                if let Ok(key) = gst_video::UpstreamForceKeyUnitEvent::parse(&event) {
+                    seen.send(key.all_headers).unwrap();
+                }
+                true
+            })
+            .build();
+        encoder.add_pad(&pad).unwrap();
+        pad.set_active(true).unwrap();
+        let branch = StreamBranch {
+            head: encoder.clone(),
+            valve: encoder.clone(),
+            encoder,
+            encoded: Encoded::default(),
+            output: crate::stream::H264Format::from_capture(640, 360, 30.0),
+        };
+        branch.request_keyframe();
+        assert!(received.try_recv().unwrap());
+    }
 }

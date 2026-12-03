@@ -57,16 +57,7 @@ impl Model {
         Ok(Self { session, input, output_shapes })
     }
 
-    /// One letterboxed RGB frame in, the raw head out — the same layout the NPU path returns, so
-    /// [`crate::decode`] does not care which one produced it.
-    pub fn infer(&mut self, frame: &[u8], out: &mut Vec<f32>) -> Result<()> {
-        self.infer_with(frame, |outputs| {
-            out.clear();
-            out.extend_from_slice(outputs[0]);
-            Ok(())
-        })
-    }
-
+    /// Decode the output tensors before the inference session releases them.
     pub fn infer_with<T>(&mut self, frame: &[u8], decode: impl FnOnce(&[&[f32]]) -> Result<T>) -> Result<T> {
         let (height, width, channels) = self.input;
         if frame.len() != height * width * channels {

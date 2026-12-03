@@ -29,6 +29,7 @@ GITEE_BASE = 'https://gitee.com/hiwonder_official/wonderduck/releases/download'
 GITEE_MAIN_URL = 'https://gitee.com/hiwonder_official/wonderduck.git'
 PUBLIC_KEY = Path('deploy/system/runtime-release.pub')
 DEVICE_VERSION = Path('/etc/robot/device-version.json')
+DEVICE_COMPATIBLE = Path('/proc/device-tree/compatible')
 ROBOT_LOCK = Path('/run/robotd.sock.lock')
 SYSTEMD_ROOT = Path('/home/wonderduck/wonderduck')
 MOUNT_INFO = Path('/proc/self/mountinfo')
@@ -64,13 +65,14 @@ ROBOTD = 'target/release/robotd'
 PADD = 'target/release/padd'
 WEBPADD = 'target/release/webpadd'
 STUDIO_WEB = 'extensions/wonderduck_studio/console/web/build'
+REST_ACTION = 'extensions/wonderduck_studio/console/action-groups/rest.csv'
 MEDIA_ROOT = 'media-runtime-candidate'
 ONNX_RUNTIME = 'onnxruntime-linux-aarch64-1.28.0'
 OBJECT_MODEL = 'models/object-detection.rknn'
 RKNN_RUNTIME = 'models/librknnrt.so'
 SOUND_FILES = ('startup.wav', 'low_battery.wav') + tuple('duck%d.wav' % i for i in range(1, 17))
 SOUND_COMPONENTS = tuple('target/prompt-sounds/' + name for name in SOUND_FILES)
-COMPONENTS = (ROBOTD, PADD, WEBPADD, STUDIO_WEB, MEDIA_ROOT, ONNX_RUNTIME, OBJECT_MODEL, RKNN_RUNTIME) + SOUND_COMPONENTS
+COMPONENTS = (ROBOTD, PADD, WEBPADD, STUDIO_WEB, REST_ACTION, MEDIA_ROOT, ONNX_RUNTIME, OBJECT_MODEL, RKNN_RUNTIME) + SOUND_COMPONENTS
 DIRECTORIES = frozenset((STUDIO_WEB, MEDIA_ROOT, ONNX_RUNTIME))
 MEDIA_COMPONENTS = tuple('media-runtime-candidate/' + name for name in
                          ('bin', 'lib', 'libexec', 'run'))
@@ -78,13 +80,14 @@ REPLACEABLE_DIRECTORIES = frozenset((STUDIO_WEB, ONNX_RUNTIME) + MEDIA_COMPONENT
 OBSOLETE_MEDIA_METADATA = ('BUILD.json', 'SHA256SUMS')
 # Camera caches and lock files are device state, not package contents.
 # Install the web entry last, after its backend and other resources.
-INSTALL_COMPONENTS = (ROBOTD, PADD, WEBPADD) + MEDIA_COMPONENTS + (ONNX_RUNTIME, OBJECT_MODEL, RKNN_RUNTIME) + SOUND_COMPONENTS + (STUDIO_WEB,)
+INSTALL_COMPONENTS = (ROBOTD, PADD, WEBPADD) + MEDIA_COMPONENTS + (ONNX_RUNTIME, OBJECT_MODEL, RKNN_RUNTIME) + SOUND_COMPONENTS + (REST_ACTION, STUDIO_WEB)
 # Only the managed RKNN runtime library may be replaced inside models/.
 PRIVILEGED_REPLACE_COMPONENTS = frozenset(
     (ROBOTD, PADD, WEBPADD) + MEDIA_COMPONENTS + (ONNX_RUNTIME, RKNN_RUNTIME) + SOUND_COMPONENTS
     + (STUDIO_WEB, CAMERA_LAUNCHER.as_posix()))
 PRIVILEGED_NEW_PARENTS = frozenset(('target/release', 'target/prompt-sounds', MEDIA_ROOT,
-                                    'extensions/wonderduck_studio/console/web'))
+                                    'extensions/wonderduck_studio/console/web',
+                                    'extensions/wonderduck_studio/console/action-groups'))
 OBSOLETE_DEBUG_FILES = ('target/debug/webpadd', 'target/debug/padd')
 PRIVILEGED_OBSOLETE_FILES = frozenset(
     tuple(MEDIA_ROOT + '/' + name for name in OBSOLETE_MEDIA_METADATA) + OBSOLETE_DEBUG_FILES)
@@ -123,12 +126,18 @@ def git(repo, *args):
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
 
 
-def official_source(remote):
+def official_source(remote, allow_internal=False):
     for name, repository, base in (('github', MAIN_URL, DEFAULT_BASE),
                                    ('gitee', GITEE_MAIN_URL, GITEE_BASE)):
         addresses = {repository, repository[:-4]} if repository.endswith('.git') else {repository}
         if remote in addresses:
             return name, base
+    if allow_internal and remote == os.environ.get('WONDERDUCK_INTERNAL_RELEASE_REPO'):
+        url = urlsplit(remote)
+        if (url.scheme in ('http', 'https') and url.hostname and not url.username
+                and not url.password and not url.query and not url.fragment
+                and url.path.endswith('/wonderduck.git')):
+            return 'internal', remote[:-4] + '/releases/download'
     raise ValueError('WonderDuck 仓库地址无效')
 
 
@@ -141,7 +150,7 @@ def release_download_base(repo, override=None):
 def require_release_branch(repo, revision, branch):
     if branch not in ('main', 'develop'):
         raise ValueError('发布分支无效')
-    official_source(git(repo, 'remote', 'get-url', 'origin'))
+    official_source(git(repo, 'remote', 'get-url', 'origin'), allow_internal=branch == 'develop')
     try:
         git(repo, 'fetch', '--no-tags', '--no-recurse-submodules', '--append', 'origin',
             '+refs/heads/{0}:refs/remotes/origin/{0}'.format(branch))
@@ -210,6 +219,34 @@ def require_studio_web(web):
                 raise ValueError('Studio 网页资源缺失：{} 引用 {}'.format(name, relative))
 
 
+def copy_studio_web(web, destination, studio_revision):
+    """Only package files emitted by the build of the pinned Studio commit."""
+    try:
+        metadata = json.loads((web / 'studio-build.json').read_text(encoding='utf-8'))
+    except FileNotFoundError as error:
+        raise ValueError('Studio 网页缺少构建清单，请从当前 Studio 提交重新构建') from error
+    if not isinstance(metadata, dict) or metadata.get('studio_revision') != studio_revision:
+        raise ValueError('Studio 网页构建版本与子模块提交不一致，请重新构建')
+    files = metadata.get('files')
+    if not isinstance(files, dict) or not {'index.html', 'debug.html'} <= files.keys():
+        raise ValueError('Studio 网页构建清单缺少入口文件')
+    for name, checksum in files.items():
+        relative = PurePosixPath(name)
+        if (relative.is_absolute() or not relative.parts or '..' in relative.parts or str(relative) != name
+                or name == 'studio-build.json' or not isinstance(checksum, str) or not SHA_PATTERN.fullmatch(checksum)):
+            raise ValueError('Studio 网页构建清单包含无效条目：' + name)
+        source = (web / name).resolve()
+        if web not in source.parents or not source.is_file():
+            raise ValueError('Studio 网页构建文件缺失或位于构建目录之外：' + name)
+        target = destination / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
+        if digest_file(target) != checksum:
+            raise ValueError('Studio 网页构建文件校验失败：' + name)
+    require_studio_web(destination)
+    (destination / 'studio-build.json').write_text(json.dumps(metadata) + '\n', encoding='utf-8')
+
+
 def package(args):
     development = development_release(args.version)
     version(args.min_hardware)
@@ -228,7 +265,6 @@ def package(args):
         require_arm64(path)
         if main_revision.encode('ascii') not in path.read_bytes():
             raise ValueError('程序未嵌入当前源码版本，请重新构建：' + str(path))
-    require_studio_web(web)
     sounds_source = root / 'assets/prompt-sounds'
     for file in (assets / 'models/object-detection.rknn',
                  assets / 'models/librknnrt.so',
@@ -241,16 +277,16 @@ def package(args):
     require_arm64(assets / 'onnxruntime-linux-aarch64-1.28.0/lib/libonnxruntime.so.1.28.0')
     require_arm64(assets / 'media-runtime-candidate/bin/mediad')
     output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix='runtime-release-') as folder:
         payload = Path(folder) / 'payload'
+        copy_studio_web(web, payload / STUDIO_WEB, studio_revision)
+        rest = payload / REST_ACTION
+        rest.parent.mkdir(parents=True)
+        shutil.copyfile(root / 'deploy/rk3566/rest.csv', rest)
         for binary in ('robotd', 'padd', 'webpadd'):
             destination = payload / 'target/release' / binary
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(binary_dir / binary, destination)
-        destination = payload / STUDIO_WEB
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(web, destination, symlinks=True)
         media_source = assets / 'media-runtime-candidate'
         media_dest = payload / 'media-runtime-candidate'
         media_dest.mkdir()
@@ -268,6 +304,7 @@ def package(args):
         sounds.mkdir(parents=True, exist_ok=True)
         for name in SOUND_FILES:
             shutil.copy2(sounds_source / name, sounds / name)
+        output.mkdir(parents=True, exist_ok=False)
         archive = output / ARCHIVE_NAME
         with tarfile.open(str(archive), 'w:gz', compresslevel=4) as tar:
             tar.add(str(payload), arcname='payload', recursive=True)
@@ -872,13 +909,13 @@ finally:
             destination, '：' + detail if detail else ''))
 
 
-def install_missing_model(root, source, destination):
-    """Supply a default detection model only when the device has no model yet."""
+def install_missing_file(root, source, destination):
+    """Install a packaged default without overwriting an existing user file."""
     safe_parent(root, destination)
     if exists(destination):
         if destination.is_symlink() or destination.is_file():
             return False
-        raise ValueError('已有检测模型不是文件：' + str(destination))
+        raise ValueError('已有设备文件类型无效：' + str(destination))
     try:
         # The staging directory is created on the installation filesystem.
         # link() atomically refuses to replace a file created by another process.
@@ -886,9 +923,19 @@ def install_missing_model(root, source, destination):
     except FileExistsError:
         if destination.is_symlink() or destination.is_file():
             return False
-        raise ValueError('已有检测模型不是文件：' + str(destination))
+        raise ValueError('已有设备文件类型无效：' + str(destination))
     sync_directory(destination.parent)
     return True
+
+
+def install_rest_action(root, source):
+    destination = root / REST_ACTION
+    old_default = root / 'deploy/unoq/rest.csv'
+    if (not destination.is_symlink() and destination.is_file() and old_default.is_file()
+            and digest_file(destination) == digest_file(old_default)):
+        replace_component(root, source, destination)
+        return True
+    return install_missing_file(root, source, destination)
 
 
 def check_camera_launcher(root):
@@ -1120,6 +1167,13 @@ def install(args):
     root = args.repo.resolve()
     if os.uname().machine != 'aarch64':
         raise ValueError('运行包仅支持 ARM64 设备')
+    # Schema 1 packages contain the RK3566 services, camera launcher and RKNN runtime.
+    try:
+        compatible = DEVICE_COMPATIBLE.read_bytes()
+    except OSError as error:
+        raise ValueError('无法从设备树确认板型') from error
+    if b'rockchip,rk3566' not in compatible.split(b'\0'):
+        raise ValueError('运行包仅支持 RK3566 设备')
     if root != SYSTEMD_ROOT:
         raise ValueError('开机配置只支持安装目录：' + str(SYSTEMD_ROOT))
     ensure_robot_lock()
@@ -1194,12 +1248,16 @@ def install(args):
                 write_marker(root, stage, manifest, 'installing')
                 installed = []
                 for name in INSTALL_COMPONENTS:
+                    source = stage / 'payload' / name
                     if name == OBJECT_MODEL:
-                        if install_missing_model(root, stage / 'payload' / name, root / name):
-                            installed.append(name)
+                        if not install_missing_file(root, source, root / name):
+                            continue
+                    elif name == REST_ACTION:
+                        if not install_rest_action(root, source):
+                            continue
                     else:
-                        replace_component(root, stage / 'payload' / name, root / name)
-                        installed.append(name)
+                        replace_component(root, source, root / name)
+                    installed.append(name)
                 for name in installed:
                     if fingerprint(root / name) != fingerprints[name]:
                         raise ValueError('安装后文件校验失败：' + name)

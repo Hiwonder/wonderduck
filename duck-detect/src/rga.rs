@@ -75,18 +75,6 @@ impl Converter {
         }
     }
 
-    pub fn convert(
-        &mut self,
-        input: &[u8],
-        width: usize,
-        height: usize,
-        size: usize,
-        turn: Turn,
-        output: &mut Vec<u8>,
-    ) -> Result<Letterbox> {
-        self.convert_rect(input, width, height, (size, size), turn, output)
-    }
-
     /// Convert a camera frame into an RGB input given as (width, height).
     pub fn convert_rect(
         &mut self,

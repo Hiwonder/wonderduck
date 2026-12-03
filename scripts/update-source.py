@@ -9,6 +9,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from urllib.parse import urlsplit
 
 
 STUDIO = 'extensions/wonderduck_studio'
@@ -44,12 +45,18 @@ def output(repo, *arguments):
     return git(repo, *arguments).stdout.decode('utf-8').strip()
 
 
-def official_source(remote):
+def official_source(remote, allow_internal=False):
     for name, main, studio in (('github', MAIN_URL, STUDIO_URL),
                                ('gitee', GITEE_MAIN_URL, GITEE_STUDIO_URL)):
         addresses = {main, main[:-4]} if main.endswith('.git') else {main}
         if remote in addresses:
             return name, main, studio
+    if allow_internal and remote == os.environ.get('WONDERDUCK_INTERNAL_RELEASE_REPO'):
+        url = urlsplit(remote)
+        if (url.scheme in ('http', 'https') and url.hostname and not url.username
+                and not url.password and not url.query and not url.fragment
+                and url.path.endswith('/wonderduck.git')):
+            return 'internal', remote, remote[:-4] + '_studio.git'
     raise ValueError('WonderDuck 仓库地址无效')
 
 
@@ -85,6 +92,13 @@ def protect_existing_data(repo, current, target, studio=False):
                 break
             if parent.is_symlink():
                 raise ValueError('用户数据路径包含符号链接，已停止更新：' + name)
+        # Tracked test models belong to the source checkout. Verify their bytes
+        # against the installed commit before allowing Git to replace them.
+        if (not studio and name.startswith('robotd/tests/fixtures/')
+                and name in current and current[name][0] in ('100644', '100755')
+                and path.is_file() and not path.is_symlink()
+                and output(repo, 'hash-object', '--no-filters', '--', name) == current[name][2]):
+            continue
         if path.exists() or path.is_symlink():
             raise ValueError('用户数据与新版本同名，已停止更新：' + name)
 
@@ -167,7 +181,8 @@ def update(root, version, channel='main'):
     if Path(output(root, 'rev-parse', '--show-toplevel')).resolve() != root:
         raise ValueError('请在设备的 WonderDuck 仓库目录中执行')
 
-    _, main_url, studio_url = official_source(output(root, 'remote', 'get-url', 'origin'))
+    _, main_url, studio_url = official_source(
+        output(root, 'remote', 'get-url', 'origin'), allow_internal=channel == 'develop')
     tag = 'v' + version
     fetch_head = Path(output(root, 'rev-parse', '--git-path', 'FETCH_HEAD'))
     if not fetch_head.is_absolute():

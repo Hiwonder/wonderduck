@@ -1,7 +1,8 @@
 use std::time::Duration;
 
-use super::{ACCELERATION, HX_BUS_JOINT_IDS, HxIo, IoError, ReadFailureReason, Result, ServoRelease, drain_status_port};
+use super::{ACCESSORY_SERVO_IDS, ACCELERATION, HX_BUS_JOINT_IDS, HxIo, IoError, ReadFailureReason, Result, ServoRelease, drain_status_port};
 
+const SERVO_ID_REGISTER: u8 = 5;
 const TEMPERATURE_LIMIT: u8 = 13;
 const POSITION_PID: u8 = 21;
 const MINIMUM_START_TORQUE: u8 = 24;
@@ -39,15 +40,30 @@ pub(super) fn startup_check_result(fixed: usize, failed: Vec<String>) -> Result<
 }
 
 impl HxIo {
-    /// A missing reply or unsafe voltage does not start a configuration attempt.
-    /// Once the write budget is exhausted the joint can only recover by readback.
-    pub fn check_released_servo_at_startup(&mut self, id: u8, minimum_voltage: f64, remaining: &mut u8) -> Result<usize> {
-        self.confirm_startup_servo_released(id, minimum_voltage)?;
-        let (count, block) = if *remaining > 0 {
-            *remaining -= 1;
-            self.check_one_servo_startup(id)?
-        } else {
-            (0, self.read_verified_startup_configuration(id)?)
+    /// Confirm one optional accessory during the startup configuration pass.
+    pub fn detect_startup_accessory_servo(&mut self) -> Option<u8> {
+        ACCESSORY_SERVO_IDS.into_iter().find(|&id| {
+            self.read_register_block(id, SERVO_ID_REGISTER, 1)
+                .is_ok_and(|data| data.as_slice() == [id])
+        })
+    }
+
+    /// Confirm live settings without changing torque or the current position.
+    /// Correct registers only after verified release and within the write budget.
+    pub fn check_servo_at_startup(&mut self, id: u8, minimum_voltage: f64, remaining: &mut u8) -> Result<usize> {
+        let (count, block) = match self.read_released_servo(id, minimum_voltage)? {
+            ServoRelease::Verified if *remaining > 0 => {
+                *remaining -= 1;
+                self.check_one_servo_startup(id)?
+            }
+            ServoRelease::Verified => (0, self.read_verified_startup_configuration(id)?),
+            ServoRelease::TorqueEnabled => {
+                let block = self.read_verified_startup_configuration(id)
+                    .map_err(|error| IoError::Bus(format!("ID {id} 带扭矩时启动参数检查失败，写入参数前需要卸力：{error}")))?;
+                (0, block)
+            }
+            ServoRelease::Unverified(reason) => return Err(IoError::Bus(reason)),
+            ServoRelease::NoReply => return Err(IoError::Bus(format!("ID {id} 舵机无回复"))),
         };
         self.cache_startup_configuration(id, &block);
         Ok(count)
@@ -62,14 +78,6 @@ impl HxIo {
             )));
         }
         Ok(block)
-    }
-
-    fn confirm_startup_servo_released(&mut self, id: u8, minimum_voltage: f64) -> Result<()> {
-        match self.read_released_servo(id, minimum_voltage)? {
-            ServoRelease::Verified => Ok(()),
-            ServoRelease::Unverified(reason) => Err(IoError::Bus(reason)),
-            ServoRelease::NoReply => Err(IoError::Bus("舵机无回复".into())),
-        }
     }
 
     pub(super) fn check_servo_startup_configuration(&mut self) -> Result<usize> {

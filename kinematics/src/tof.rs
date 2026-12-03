@@ -22,7 +22,7 @@
 //! like `robotctl` must never have to link.
 
 use crate::head::HeadFk;
-use crate::{Model, Pose, Quat};
+use crate::{Model, Quat};
 
 /// The grid every VL53L5CX/L8CX ranges in 8×8 mode.
 pub const ROWS: usize = 8;
@@ -134,12 +134,6 @@ impl Reprojector {
     /// slant range was measured along.
     pub fn beams(&self) -> &[[f64; 3]; N_ZONES] {
         &self.beams
-    }
-
-    /// The sensor's pose in the trunk frame at these head joints — for a
-    /// consumer that wants the raw geometry (a point-cloud view, a map).
-    pub fn sensor_in_trunk(&self, head_joints: [f64; 4]) -> Pose {
-        self.fk.tof_in_trunk(head_joints)
     }
 
     /// Reproject one frame.

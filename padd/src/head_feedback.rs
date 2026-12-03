@@ -79,7 +79,7 @@ fn subscribe(socket: &Path, latest: &Weak<Mutex<Sample>>) -> io::Result<()> {
         };
         let position = (!state.safety.limp
             && !state.safety.fallen
-            && matches!(state.policy.as_str(), "walk" | "stand"))
+            && matches!(state.policy.as_str(), "walk" | "stand" | "velstand"))
         .then(|| measured_position(&state))
         .flatten();
         if let Some(latest) = latest.upgrade() {

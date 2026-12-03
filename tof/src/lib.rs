@@ -53,7 +53,7 @@ pub const ZONES: usize = ROWS * COLS;
 /// One scan, as the driver produces it.
 ///
 /// `distance_mm` and `status` are parallel, row-major, `ZONES` long. A distance
-/// is only meaningful where the status says so — see [`Zone`].
+/// is only meaningful where the sensor reports a valid status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
     pub rows: u8,
@@ -62,56 +62,5 @@ pub struct Frame {
     pub status: Vec<u8>,
 }
 
-/// What one zone of a frame actually says.
-///
-/// ST's status byte is the difference between "nothing is there" and "I could not
-/// tell", and collapsing them loses the distinction a map most needs: empty space
-/// is information, an unusable measurement is not.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Zone {
-    /// A measurement, in metres. Status 5 (valid) or 9 (valid, large pulse).
-    Range(f32),
-    /// Status 255: the sensor looked and found nothing in range. Empty space.
-    NoTarget,
-    /// Any other status: the measurement failed. Says nothing about what is out
-    /// there — carries the raw code, because the codes mean specific things to
-    /// anyone reading ST's table.
-    Unusable(u8),
-}
-
-/// Status codes ST documents as a usable range: valid, and valid with a large
-/// pulse (~50% confidence, which the sensor still stands behind).
-pub const STATUS_VALID: [u8; 2] = [5, 9];
 /// Status code for "measured, nothing there".
 pub const STATUS_NO_TARGET: u8 = 255;
-
-impl Frame {
-    /// The zone at `index`, interpreted.
-    pub fn zone(&self, index: usize) -> Zone {
-        let status = self.status.get(index).copied().unwrap_or(STATUS_NO_TARGET);
-        let distance = self.distance_mm.get(index).copied().unwrap_or(0);
-        if STATUS_VALID.contains(&status) {
-            // Negative distances come back from the sensor occasionally on a
-            // failed convergence; they are not a range whatever the status says.
-            if distance > 0 {
-                return Zone::Range(f32::from(distance) / 1000.0);
-            }
-            return Zone::Unusable(status);
-        }
-        if status == STATUS_NO_TARGET {
-            return Zone::NoTarget;
-        }
-        Zone::Unusable(status)
-    }
-
-    /// Every zone, row-major, interpreted.
-    pub fn zones(&self) -> impl Iterator<Item = Zone> + '_ {
-        (0..self.distance_mm.len()).map(|i| self.zone(i))
-    }
-
-    /// How many zones carry a usable range. The one number that says whether the
-    /// sensor is seeing anything at all.
-    pub fn valid_count(&self) -> usize {
-        self.zones().filter(|z| matches!(z, Zone::Range(_))).count()
-    }
-}

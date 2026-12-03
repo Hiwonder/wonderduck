@@ -17,6 +17,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_INTERVAL: Duration = Duration::from_secs(5);
 const STARTUP_GRACE: Duration = Duration::from_secs(10);
 const RETRY_DELAY: Duration = Duration::from_secs(5);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MISSING_RETRY_DELAY: Duration = Duration::from_secs(30);
 const PROBE_FAILURE_LIMIT: u32 = 3;
 
@@ -260,7 +261,11 @@ async fn probe_frame(socket: &Path, timeout: Duration) -> io::Result<()> {
     .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "camera frame probe timed out"))?
 }
 
-async fn wait_for_event(camera: &mut CameraProcess, timing: Timing) -> io::Result<CameraEvent> {
+async fn wait_for_event(
+    camera: &mut CameraProcess,
+    timing: Timing,
+    retry_delay: &mut Duration,
+) -> io::Result<CameraEvent> {
     let mut failures = 0;
     let mut next_probe = tokio::time::Instant::now() + timing.startup_grace;
     loop {
@@ -274,7 +279,10 @@ async fn wait_for_event(camera: &mut CameraProcess, timing: Timing) -> io::Resul
         }
         if tokio::time::Instant::now() >= next_probe {
             match probe_frame(&camera.frame_socket, timing.probe_timeout).await {
-                Ok(()) => failures = 0,
+                Ok(()) => {
+                    failures = 0;
+                    *retry_delay = timing.retry_delay;
+                }
                 Err(error) => {
                     failures += 1;
                     if failures >= timing.failure_limit {
@@ -290,7 +298,7 @@ async fn wait_for_event(camera: &mut CameraProcess, timing: Timing) -> io::Resul
 }
 
 impl CameraSupervisor {
-    pub fn start(explicit: bool) -> Self {
+    pub fn start(explicit: bool, motion_active: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         let (shutdown, receiver) = oneshot::channel();
         let task = tokio::spawn(async move {
             let directory = match std::env::current_exe()
@@ -303,7 +311,7 @@ impl CameraSupervisor {
                     return;
                 }
             };
-            supervise(&directory, explicit, Timing::default(), receiver).await;
+            supervise(&directory, explicit, Timing::default(), receiver, motion_active).await;
         });
         Self {
             shutdown: Some(shutdown),
@@ -336,10 +344,15 @@ async fn supervise(
     explicit: bool,
     timing: Timing,
     mut shutdown: oneshot::Receiver<()>,
+    motion_active: impl Fn() -> bool,
 ) {
     let mut missing_logged = false;
     let mut external_logged = false;
+    let mut retry_delay = timing.retry_delay;
     loop {
+        if !wait_until_idle(&mut shutdown, &motion_active).await {
+            return;
+        }
         let started = tokio::select! {
             _ = &mut shutdown => return,
             result = CameraProcess::start_in(directory) => result,
@@ -350,29 +363,32 @@ async fn supervise(
                 external_logged = false;
                 let event = tokio::select! {
                     _ = &mut shutdown => { camera.stop().await; return; }
-                    event = wait_for_event(&mut camera, timing) => event,
+                    event = wait_for_event(&mut camera, timing, &mut retry_delay) => event,
                 };
-                let retry_delay = match event {
+                let delay = match event {
                     Ok(CameraEvent::Exited(status)) if status.code() == Some(3) => {
                         tracing::info!("camera stream already running; camera autostart skipped");
                         external_logged = true;
                         timing.missing_retry_delay
                     }
                     Ok(CameraEvent::Exited(status)) => {
-                        tracing::error!(%status, "camera exited; retrying");
-                        timing.retry_delay
+                        tracing::error!(%status, retry_secs = retry_delay.as_secs(), "camera exited; retrying");
+                        retry_delay
                     }
                     Ok(CameraEvent::Stalled(error)) => {
-                        tracing::error!(%error, "camera stopped delivering frames; restarting");
-                        timing.retry_delay
+                        tracing::error!(%error, retry_secs = retry_delay.as_secs(), "camera stopped delivering frames; restarting");
+                        retry_delay
                     }
                     Err(error) => {
-                        tracing::error!(%error, "camera monitoring failed; restarting");
-                        timing.retry_delay
+                        tracing::error!(%error, retry_secs = retry_delay.as_secs(), "camera monitoring failed; restarting");
+                        retry_delay
                     }
                 };
                 camera.stop().await;
-                retry_delay
+                if !external_logged {
+                    retry_delay = (retry_delay * 2).min(MAX_RETRY_DELAY);
+                }
+                delay
             }
             Ok(CameraStart::NotInstalled) => {
                 if explicit {
@@ -405,5 +421,45 @@ async fn supervise(
             _ = &mut shutdown => return,
             _ = tokio::time::sleep(delay) => {}
         }
+    }
+}
+
+async fn wait_until_idle(
+    shutdown: &mut oneshot::Receiver<()>,
+    motion_active: impl Fn() -> bool,
+) -> bool {
+    if motion_active() {
+        tracing::info!("camera startup deferred while motion control is active");
+        while motion_active() {
+            tokio::select! {
+                _ = &mut *shutdown => return false,
+                _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+            }
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[tokio::test]
+    async fn a_pending_camera_start_waits_for_idle_and_can_be_cancelled() {
+        let active = Cell::new(true);
+        let (stop, mut shutdown) = oneshot::channel();
+        let ready = || active.get();
+        assert!(tokio::time::timeout(
+            Duration::from_millis(10),
+            wait_until_idle(&mut shutdown, ready),
+        ).await.is_err());
+
+        active.set(false);
+        assert!(wait_until_idle(&mut shutdown, ready).await);
+
+        active.set(true);
+        stop.send(()).unwrap();
+        assert!(!wait_until_idle(&mut shutdown, ready).await);
     }
 }

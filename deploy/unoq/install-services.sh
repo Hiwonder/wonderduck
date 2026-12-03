@@ -5,14 +5,16 @@ board=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 root=$(CDPATH= cd -- "$board/../.." && pwd)
 config=/etc/robot
 
-if [ "$(id -u)" -ne 0 ] || [ "$root" != /home/arduino/wonderduck ]; then
-    echo "Run as root from /home/arduino/wonderduck/deploy/unoq." >&2
+if [ "$(id -u)" -ne 0 ] || [ "$root" != /home/wonderduck/wonderduck ]; then
+    echo "Run as root from /home/wonderduck/wonderduck/deploy/unoq." >&2
     exit 1
 fi
 
 test -x "$root/target/release/robotd"
-test -r "$board/robotd.toml"
-test -r "$board/robotd.models.json"
+if [ ! -r "$config/robotd.toml" ] && [ ! -r "$board/robotd.toml" ]; then
+    echo "Supply the calibrated UNO Q robotd.toml in $config or $board." >&2
+    exit 1
+fi
 if systemctl is-active --quiet robotd.service; then
     echo "robotd.service is active." >&2
     exit 1
@@ -24,12 +26,15 @@ if [ ! -d "$config" ]; then
 fi
 if [ ! -e "$config/robotd.toml" ]; then
     (
-        umask 027
+        staged=$(mktemp "$config/.robotd.toml.XXXXXX")
+        trap 'rm -f -- "$staged"' EXIT
         sed -e 's@^port = "/dev/wonderduck-bus"$@port = "/run/wonderduck-unoq/bus"@' \
             -e '/^\[audio\]/,/^\[/s@^device = "default"$@device = "plughw:ArduinoImolaHPH,1"\ncapture_device = "plughw:ArduinoImolaHPH,2"@' \
-            "$board/robotd.toml" > "$config/robotd.toml"
+            "$board/robotd.toml" > "$staged"
+        chgrp arduino "$staged"
+        chmod 0640 "$staged"
+        ln -- "$staged" "$config/robotd.toml"
     )
-    chgrp arduino "$config/robotd.toml"
 fi
 for source in "$board"/robotd.*.json "$board/device-version.json"; do
     [ -f "$source" ] || continue
@@ -52,6 +57,7 @@ install -m 0644 "$board/wonderduck-unoq-bridge.service" "$board/robotd.service" 
 install -d -m 0755 /usr/local/libexec
 install -m 0644 "$board/recover-audio.sh" /usr/local/libexec/wonderduck-unoq-audio-recover
 install -m 0644 "$board/wonderduck-unoq-audio-recover.service" /etc/systemd/system/
+"$board/install-wifi-manager.sh"
 install -d -m 0755 /etc/systemd/system/arduino-router.service.d
 install -m 0644 "$board/arduino-router-affinity.conf" /etc/systemd/system/arduino-router.service.d/70-wonderduck-affinity.conf
 

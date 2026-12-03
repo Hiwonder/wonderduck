@@ -1,49 +1,4 @@
-//! Frames out to a WebSocket **this robot dials**, for a Space that runs a model on them.
-//!
-//! # This is the fallback, and WebRTC is the default
-//!
-//! **A consumer should use WebRTC**, which carries encrypted media, a control channel on the same
-//! session and a return path, and which reaches a data centre because the robot offers a relay
-//! candidate. `docs/faq.md` is the decision, in the shape somebody
-//! arrives at it. This module is for the narrow case WebRTC serves badly: a **program** consuming
-//! **frames only** on a **long-running** stream, where a relay's metered bandwidth is the cost
-//! that matters.
-//!
-//! In that case an outbound WebSocket needs nobody's relay. **The robot already proves this every
-//! second it is reachable**: `relay.rs` holds an outbound HTTPS stream to a Space right now, and
-//! nothing about a home router objects. So the frames go the same way the registration does —
-//! outward — and NAT stops being a participant.
-//!
-//! ```text
-//!   Space  ──media.stream {url: "wss://…/frames"}──►  rendezvous  ──►  this robot
-//!   robot  ═══════════ JPEG frames, outbound wss, direct ═══════════►  Space
-//! ```
-//!
-//! The rendezvous carries **the instruction and not the pixels**, which is the property that makes
-//! this scale where relaying payload through a shared service would not: one small envelope per
-//! session, on a service the mini fleet also depends on, and the bytes go point to point.
-//!
-//! **This was written when the relay endpoint was dead and WebRTC could not connect from a data
-//! centre at all.** That is fixed (§6), so the reason this exists is now the narrow one above and
-//! not "the alternative does not work". What survives of the original argument is the cost: a
-//! relay is metered per Hugging Face account at 10 GB a month, and a stream that runs all day
-//! spends an allowance its owner also needs for being *watched*.
-//!
-//! # What it is not
-//!
-//! **Not a replacement for WebRTC, and not the path to reach for first.** There is no return
-//! media path and no control channel, so nothing here helps a browser *watch* a robot, carries
-//! audio, or closes a teleop loop; driving means a separate JSON-RPC call over the rendezvous.
-//! Encryption is the receiver's TLS rather than DTLS-SRTP, terminating at a server instead of at
-//! the peer. A consumer that is not all three of program, frames-only and long-running wants §6.
-//!
-//! # This half is portable, and that is deliberate
-//!
-//! [`pump`] takes a channel of already-encoded frames and knows nothing about GStreamer, so the
-//! reconnect, the backoff, the framing and the counters are all exercised on a laptop against a
-//! fake server. What touches [`crate::pipeline::Frames`] is [`encode_frames`], which is the thin
-//! linux-only half: read a frame, turn it upright, JPEG it, hand it over. The same split
-//! `session.rs` has, for the same reason — every failure worth testing here is a timing failure.
+//! On-demand JPEG and H.264 frames sent to a caller-selected anonymous WebSocket receiver.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -165,7 +120,7 @@ pub struct Counters {
 
 /// How long to wait before redialling, and how much of itself to add as jitter.
 ///
-/// A struct rather than constants for the reason `relay::Timings` is one: every failure worth
+/// A struct rather than constants because each failure worth
 /// testing here is a timing failure, and a test that waited two real seconds per reconnect would
 /// be a test nobody runs. `tokio`'s paused clock would do it too, at the cost of a feature on the
 /// dependency for the whole crate.
@@ -174,6 +129,7 @@ pub struct Timings {
     pub backoff_start: Duration,
     pub backoff_max: Duration,
     pub jitter: f64,
+    pub io_timeout: Duration,
 }
 
 impl Default for Timings {
@@ -182,41 +138,51 @@ impl Default for Timings {
             backoff_start: Duration::from_secs(2),
             backoff_max: Duration::from_secs(30),
             jitter: 0.2,
+            io_timeout: Duration::from_secs(10),
         }
     }
 }
 
 /// Dial `url`, send `hello`, then forward every frame until told to stop.
 ///
-/// Reconnects for as long as `running` says so: a Space restarts on every push and sleeps when
-/// nobody is looking at it, so a receiver going away is the ordinary case rather than the end of
-/// the stream. Frames encoded while there is no socket are dropped, not queued — see
+/// Reconnects while the stream is enabled. Frames encoded during a disconnect count towards
 /// [`Counters::dropped`].
 pub async fn pump(
     url: String,
-    token: Option<String>,
     hello: String,
-    mut frames: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    mut frames: tokio::sync::mpsc::Receiver<Unit>,
     counters: Arc<Counters>,
     running: Arc<AtomicBool>,
     timings: Timings,
 ) {
     let mut backoff = timings.backoff_start;
     while running.load(Ordering::Relaxed) {
-        match connect(&url, token.as_deref()).await {
-            Err(why) => {
+        match tokio::time::timeout(timings.io_timeout, connect(&url)).await {
+            Err(_) => tracing::warn!(%url, "frame receiver handshake timed out"),
+            Ok(Err(why)) => {
                 counters.connected.store(false, Ordering::Relaxed);
                 tracing::warn!(%url, %why, "the frame receiver could not be reached");
             }
-            Ok(mut socket) => {
+            Ok(Ok(mut socket)) => {
+                if !running.load(Ordering::Acquire) {
+                    break;
+                }
                 counters.connected.store(true, Ordering::Relaxed);
                 backoff = timings.backoff_start;
                 tracing::info!(%url, "streaming frames to a receiver this robot dialled");
 
-                let outcome = carry(&mut socket, &hello, &mut frames, &counters, &running).await;
+                let outcome = carry(
+                    &mut socket,
+                    &hello,
+                    &mut frames,
+                    &counters,
+                    &running,
+                    timings.io_timeout,
+                )
+                .await;
                 counters.connected.store(false, Ordering::Relaxed);
                 // Closed politely, so the far end knows this was not a crash.
-                let _ = socket.close(None).await;
+                let _ = tokio::time::timeout(timings.io_timeout, socket.close(None)).await;
                 match outcome {
                     Carried::Stopped => break,
                     Carried::Lost(why) => tracing::info!(%url, %why, "the frame stream dropped"),
@@ -244,44 +210,29 @@ enum Carried {
     Lost(String),
 }
 
-async fn connect(url: &str, token: Option<&str>) -> Result<Socket, String> {
-    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
-
-    let mut request = url
-        .into_client_request()
-        .map_err(|e| format!("{url} is not a WebSocket url: {e}"))?;
-    if let Some(token) = token {
-        // **The robot's own credential, as the handshake header.** The receiver is a public
-        // endpoint, so it has to be able to say whose camera this is — the same `whoami-v2`
-        // resolution the rendezvous does with this token. Without it a Space would take frames
-        // from anybody and show them to anybody.
-        let value = format!("Bearer {token}")
-            .parse()
-            .map_err(|_| "the account token is not a header value".to_owned())?;
-        request.headers_mut().insert("authorization", value);
-    }
-    let (socket, _) = tokio_tungstenite::connect_async(request)
-        .await
-        .map_err(|e| e.to_string())?;
+async fn connect(url: &str) -> tokio_tungstenite::tungstenite::Result<Socket> {
+    let (socket, _) = tokio_tungstenite::connect_async(url).await?;
     Ok(socket)
 }
 
 async fn carry(
     socket: &mut Socket,
     hello: &str,
-    frames: &mut tokio::sync::mpsc::Receiver<Vec<u8>>,
+    frames: &mut tokio::sync::mpsc::Receiver<Unit>,
     counters: &Counters,
     running: &AtomicBool,
+    io_timeout: Duration,
 ) -> Carried {
     use tokio_tungstenite::tungstenite::Message;
 
     // **What is coming, before any of it arrives.** A receiver reading binary frames has no way to
     // know their size, their rate or which robot's camera they are, and guessing from the first
     // JPEG is a decoder's job rather than a protocol.
-    if let Err(e) = socket.send(Message::Text(hello.into())).await {
+    if let Err(e) = send(socket, Message::Text(hello.into()), io_timeout).await {
         return Carried::Lost(format!("the hello would not send: {e}"));
     }
 
+    let mut awaiting_key = true;
     loop {
         tokio::select! {
             frame = frames.recv() => match frame {
@@ -290,7 +241,12 @@ async fn carry(
                     if !running.load(Ordering::Relaxed) {
                         return Carried::Stopped;
                     }
-                    if let Err(e) = socket.send(Message::Binary(frame.into())).await {
+                    if awaiting_key && !frame.keyframe {
+                        counters.dropped.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    awaiting_key = false;
+                    if let Err(e) = send(socket, Message::Binary(frame.bytes.into()), io_timeout).await {
                         return Carried::Lost(format!("a frame would not send: {e}"));
                     }
                     counters.sent.fetch_add(1, Ordering::Relaxed);
@@ -318,6 +274,20 @@ async fn carry(
     }
 }
 
+async fn send<S>(
+    socket: &mut tokio_tungstenite::WebSocketStream<S>,
+    message: tokio_tungstenite::tungstenite::Message,
+    timeout: Duration,
+) -> Result<(), String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    tokio::time::timeout(timeout, socket.send(message))
+        .await
+        .map_err(|_| "write timed out".to_owned())?
+        .map_err(|e| e.to_string())
+}
+
 fn jittered(base: Duration, jitter: f64) -> Duration {
     base + base.mul_f64(jitter).mul_f64(rand::random::<f64>())
 }
@@ -329,6 +299,29 @@ fn jittered(base: Duration, jitter: f64) -> Duration {
 /// [`jpeg_encoder`] alone. On a laptop a test supplies a closure that returns bytes.
 pub type Encode = Arc<dyn Fn(&Config) -> Option<Unit> + Send + Sync>;
 
+/// The H.264 branch's caps and frame rate limit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct H264Format {
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+}
+
+impl H264Format {
+    pub const MAX_FPS: i32 = 5;
+
+    pub fn from_capture(width: u32, height: u32, capture_fps: f64) -> Self {
+        let factor = (640.0 / width.max(height) as f64).min(1.0);
+        // Both dimensions must be even for subsampled H.264.
+        let even = |pixels| (((pixels as f64 * factor).round() as u32).max(2) / 2) * 2;
+        Self {
+            width: even(width),
+            height: even(height),
+            fps: capture_fps.min(Self::MAX_FPS.into()),
+        }
+    }
+}
+
 /// The ways this robot can encode what it streams, and the gate on the expensive one.
 ///
 /// Both are held rather than one chosen at startup, because `media.stream` names an encoding per
@@ -338,7 +331,7 @@ pub struct Encoders {
     pub jpeg: Encode,
     /// `None` on a board with no H.264 encoder at all, where asking for it is refused with that
     /// as the reason rather than accepted and silently served as JPEG.
-    pub h264: Option<Encode>,
+    pub h264: Option<(Encode, H264Format)>,
     /// Opens and shuts the H.264 branch's valve. `true` on start, `false` on stop.
     pub gate: Option<Arc<dyn Fn(bool) + Send + Sync>>,
 }
@@ -352,25 +345,35 @@ pub struct Encoders {
 pub struct Streamer {
     encoders: Encoders,
     producer: crate::producer::Producer,
-    /// The mount angle, for the hello — these frames are already upright, and a receiver has to be
-    /// told that rather than left to apply it twice.
-    rotate: u32,
-    token_path: std::path::PathBuf,
+    /// Physical mount angle and rotation still required by the raw H.264 branch.
+    mount_rotate: u32,
+    remaining_rotate: u32,
     timings: Timings,
     live: std::sync::Mutex<Option<Live>>,
 }
 
 struct Live {
     config: Config,
+    format: Option<H264Format>,
+    rotate: u32,
+    gate: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    network: tokio::task::JoinHandle<()>,
+    encoder: Option<std::thread::JoinHandle<()>>,
     running: Arc<AtomicBool>,
     counters: Arc<Counters>,
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
-        // Both halves watch this: the encoder thread stops reading frames, and the pump stops
-        // redialling. Dropping the channel is what actually wakes the pump.
-        self.running.store(false, Ordering::Relaxed);
+        self.running.store(false, Ordering::Release);
+        self.network.abort();
+        if let Some(gate) = &self.gate {
+            gate(false);
+        }
+        if let Some(encoder) = self.encoder.take() {
+            encoder.thread().unpark();
+            let _ = encoder.join();
+        }
     }
 }
 
@@ -378,62 +381,68 @@ impl Streamer {
     pub fn new(
         encoders: Encoders,
         producer: crate::producer::Producer,
-        rotate: u32,
-        token_path: impl Into<std::path::PathBuf>,
+        mount_rotate: u32,
+        remaining_rotate: u32,
     ) -> Self {
         Self {
             encoders,
             producer,
-            rotate,
-            token_path: token_path.into(),
+            mount_rotate,
+            remaining_rotate,
             timings: Timings::default(),
             live: std::sync::Mutex::new(None),
         }
     }
 
-    pub fn with_timings(mut self, timings: Timings) -> Self {
+    #[cfg(test)]
+    fn with_timings(mut self, timings: Timings) -> Self {
         self.timings = timings;
         self
     }
 
     /// Start streaming, replacing whatever was streaming before.
-    pub fn start(&self, config: Config) -> Result<serde_json::Value, String> {
+    pub fn start(&self, mut config: Config) -> Result<serde_json::Value, String> {
         if config.url.is_empty() {
             return Err("no url to stream to".to_owned());
         }
-        if !(config.url.starts_with("ws://") || config.url.starts_with("wss://")) {
-            return Err(format!("{} is not a ws:// or wss:// url", config.url));
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let request = config
+            .url
+            .as_str()
+            .into_client_request()
+            .map_err(|e| format!("invalid frame receiver URL: {e}"))?;
+        if !matches!(request.uri().scheme_str(), Some("ws" | "wss")) {
+            return Err("frame receiver URL must use ws:// or wss://".to_owned());
         }
         if !(1..=100).contains(&config.quality) {
             return Err("quality is 1..=100".to_owned());
         }
 
-        // **Logged before anything is sent, at info.** This is the one call that makes a robot
-        // hand its camera to somewhere it was told about rather than somewhere it knows, so where
-        // that was has to be in the journal whether or not anybody was watching the page that
-        // asked. `remote-webrtc.md` §4 leaves this transport ungated on purpose; a line in the
-        // log is what makes that decision auditable rather than invisible.
+        // Record the destination requested by the local peer before starting the stream.
         tracing::info!(
             url = %config.url, fps = config.fps, longest = config.longest,
             "asked to stream frames out"
         );
 
-        let encode = match config.encoding {
-            Encoding::Jpeg => Arc::clone(&self.encoders.jpeg),
-            Encoding::H264 => match self.encoders.h264.as_ref() {
-                Some(encode) => Arc::clone(encode),
-                None => {
-                    return Err(
-                        "this robot has no H.264 encoder, so it can only stream jpeg — ask for \
-                         `\"encoding\": \"jpeg\"`"
-                            .to_owned(),
-                    );
-                }
-            },
+        let (encode, format, rotate) = match config.encoding {
+            Encoding::Jpeg => {
+                config.fps = 1.0 / config.interval().as_secs_f64();
+                (Arc::clone(&self.encoders.jpeg), None, 0)
+            }
+            Encoding::H264 => {
+                let (encode, format) =
+                    self.encoders.h264.as_ref().ok_or_else(|| {
+                        "this robot has no H.264 encoder; request jpeg".to_owned()
+                    })?;
+                config.fps = format.fps;
+                config.longest = format.width.max(format.height);
+                (Arc::clone(encode), Some(*format), self.remaining_rotate)
+            }
         };
-        // Opened before the encoder thread reads, or its first pull waits a whole frame timeout
-        // for a branch nothing is flowing through.
-        if let Some(gate) = self.encoders.gate.as_ref() {
+
+        let mut live = self.live.lock().expect("not poisoned");
+        drop(live.take());
+        if let Some(gate) = &self.encoders.gate {
             gate(config.encoding == Encoding::H264);
         }
 
@@ -442,13 +451,13 @@ impl Streamer {
         // Two deep: the newest frame and one in flight. A model wants the freshest picture, so a
         // frame encoded while the socket is behind is dropped rather than queued — a backlog is
         // latency that never comes back, and `Counters::dropped` is how a caller sees it happening.
-        let (to_socket, from_encoder) = tokio::sync::mpsc::channel::<Vec<u8>>(2);
+        let (to_socket, from_encoder) = tokio::sync::mpsc::channel::<Unit>(2);
 
         let interval = config.interval();
         let for_encoder = config.clone();
         let encoding = Arc::clone(&running);
         let counted = Arc::clone(&counters);
-        std::thread::Builder::new()
+        let encoder = std::thread::Builder::new()
             .name("frame-stream".to_owned())
             .spawn(move || {
                 // Set after a drop on a predicted stream: everything until the next keyframe
@@ -456,7 +465,7 @@ impl Streamer {
                 // than sent. For JPEG this never becomes true — every unit is a keyframe.
                 let mut awaiting_key = false;
 
-                while encoding.load(Ordering::Relaxed) {
+                while encoding.load(Ordering::Acquire) {
                     let began = std::time::Instant::now();
                     if let Some(unit) = encode(&for_encoder) {
                         if awaiting_key && !unit.keyframe {
@@ -464,16 +473,13 @@ impl Streamer {
                             continue;
                         }
                         awaiting_key = false;
-                        match to_socket.try_send(unit.bytes) {
+                        match to_socket.try_send(unit) {
                             Ok(()) => {}
                             Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
                                 counted.dropped.fetch_add(1, Ordering::Relaxed);
                                 // A gap has happened. On a predicted stream the only safe thing
                                 // to send next is a keyframe.
-                                awaiting_key = !unit.keyframe || awaiting_key;
-                                if for_encoder.encoding == Encoding::H264 {
-                                    awaiting_key = true;
-                                }
+                                awaiting_key = for_encoder.encoding == Encoding::H264;
                             }
                             // The pump is gone, so there is nowhere left to send.
                             Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => return,
@@ -483,25 +489,34 @@ impl Streamer {
                     // encoder produces, and `videorate` upstream is what limits the rate. Sleeping
                     // on top of that would only add latency to frames that already exist.
                     if let Some(rest) = interval.checked_sub(began.elapsed()) {
-                        std::thread::sleep(rest);
+                        std::thread::park_timeout(rest);
                     }
                 }
             })
-            .map_err(|e| format!("no thread for the frame stream: {e}"))?;
+            .map_err(|e| {
+                if let Some(gate) = &self.encoders.gate {
+                    gate(false);
+                }
+                format!("no thread for the frame stream: {e}")
+            })?;
 
-        tokio::spawn(pump(
+        let network = tokio::spawn(pump(
             config.url.clone(),
-            hf_robot_account::read_access_token(&self.token_path),
-            hello(&config, &self.producer, self.rotate),
+            hello(&config, &self.producer, format, rotate, self.mount_rotate),
             from_encoder,
             Arc::clone(&counters),
             Arc::clone(&running),
             self.timings,
         ));
 
-        let answer = describe(Some(&config), &counters);
-        *self.live.lock().expect("not poisoned") = Some(Live {
+        let answer = describe(Some((&config, format, rotate)), &counters);
+        *live = Some(Live {
             config,
+            format,
+            rotate,
+            gate: self.encoders.gate.clone(),
+            network,
+            encoder: Some(encoder),
             running,
             counters,
         });
@@ -510,17 +525,13 @@ impl Streamer {
 
     /// Stop streaming. Answers whether there was anything to stop.
     pub fn stop(&self) -> serde_json::Value {
-        let was = self.live.lock().expect("not poisoned").take();
-        // Shut the branch whatever it was streaming: a valve left open is a second encode for
-        // nobody, which is the cost this whole arrangement exists to avoid.
-        if let Some(gate) = self.encoders.gate.as_ref() {
-            gate(false);
-        }
+        let mut live = self.live.lock().expect("not poisoned");
+        let was = live.take().map(|session| session.config.url.clone());
         match &was {
-            Some(live) => tracing::info!(url = %live.config.url, "the frame stream was stopped"),
+            Some(url) => tracing::info!(%url, "the frame stream was stopped"),
             None => tracing::debug!("nothing was streaming"),
         }
-        serde_json::json!({ "streaming": false, "was": was.as_ref().map(|l| l.config.url.clone()) })
+        serde_json::json!({ "streaming": false, "was": was })
     }
 
     /// What is streaming and how it is going.
@@ -528,12 +539,18 @@ impl Streamer {
         let live = self.live.lock().expect("not poisoned");
         match live.as_ref() {
             None => describe(None, &Counters::default()),
-            Some(live) => describe(Some(&live.config), &live.counters),
+            Some(live) => describe(
+                Some((&live.config, live.format, live.rotate)),
+                &live.counters,
+            ),
         }
     }
 }
 
-fn describe(config: Option<&Config>, counters: &Counters) -> serde_json::Value {
+fn describe(
+    config: Option<(&Config, Option<H264Format>, u32)>,
+    counters: &Counters,
+) -> serde_json::Value {
     let mut answer = serde_json::json!({
         "streaming": config.is_some(),
         "sent": counters.sent.load(Ordering::Relaxed),
@@ -542,7 +559,13 @@ fn describe(config: Option<&Config>, counters: &Counters) -> serde_json::Value {
         "reconnects": counters.reconnects.load(Ordering::Relaxed),
         "connected": counters.connected.load(Ordering::Relaxed),
     });
-    if let Some(config) = config {
+    if let Some((config, format, rotate)) = config {
+        answer["encoding"] = config.encoding.wire_name().into();
+        answer["rotate"] = rotate.into();
+        if let Some(format) = format {
+            answer["width"] = format.width.into();
+            answer["height"] = format.height.into();
+        }
         answer["url"] = config.url.clone().into();
         answer["fps"] = config.fps.into();
         answer["longest"] = config.longest.into();
@@ -552,8 +575,14 @@ fn describe(config: Option<&Config>, counters: &Counters) -> serde_json::Value {
 }
 
 /// The line that opens a stream, so a receiver knows what it is about to be sent.
-pub fn hello(config: &Config, producer: &crate::producer::Producer, rotate: u32) -> String {
-    serde_json::json!({
+fn hello(
+    config: &Config,
+    producer: &crate::producer::Producer,
+    format: Option<H264Format>,
+    rotate: u32,
+    mount_rotate: u32,
+) -> String {
+    let mut message = serde_json::json!({
         "type": "hello",
         "robot": {
             "name": producer.name,
@@ -567,19 +596,20 @@ pub fn hello(config: &Config, producer: &crate::producer::Producer, rotate: u32)
             "longest": config.longest,
             "fps": config.fps,
             "quality": config.quality,
-            // Zero, always, and said out loud: unlike the WebRTC path, these frames are turned
-            // upright before they are encoded. A receiver that honoured a mount angle here would
-            // rotate an already-upright picture.
-            "rotate": 0,
-            "mount_rotate": rotate,
+            "rotate": rotate,
+            "mount_rotate": mount_rotate,
             // H.264 only, and stated because it decides how a receiver frames what arrives: one
             // WebSocket message is one access unit, with SPS and PPS repeated in front of every
             // keyframe (`h264parse config-interval=-1`), so a receiver that joins mid-stream needs
             // nothing from the messages it missed.
             "annexb": config.encoding == Encoding::H264,
         },
-    })
-    .to_string()
+    });
+    if let Some(format) = format {
+        message["frames"]["width"] = format.width.into();
+        message["frames"]["height"] = format.height.into();
+    }
+    message.to_string()
 }
 
 /// The linux half for H.264: take the next access unit the branch's encoder produced.
@@ -602,15 +632,7 @@ pub fn h264_encoder(branch: crate::pipeline::StreamBranch) -> Encode {
 
 /// The linux half: read a frame off the tee, turn it upright, and JPEG it.
 ///
-/// **The only part of this module that knows a pipeline exists.** Everything above takes bytes
-/// from a channel, which is what lets the reconnect and the framing be tested on a laptop; this is
-/// four lines of pixels and a call into `duck-detect`, where the UYVY arithmetic already lives
-/// because the detector needed exactly the same conversion.
-///
-/// `next_frame` blocks on a condvar until the *next* capture, so this runs on its own thread —
-/// [`Streamer::start`] gives it one, the same way the detector and the exposure loop have theirs.
-/// A frame is asked for rather than published, which is the whole design of `Frames`: at 5 fps
-/// this copies five of thirty rather than all thirty.
+/// The encoder thread requests a fresh frame for each sample and applies the mount rotation.
 #[cfg(any(target_os = "linux", feature = "gstreamer"))]
 pub fn jpeg_encoder(frames: crate::pipeline::Frames, turn: uyvy::Turn) -> Encode {
     // Reused across frames: at 640×480 the RGB buffer is 920 KB, and allocating that five times a
@@ -664,4 +686,239 @@ pub fn jpeg_encoder(frames: crate::pipeline::Frames, turn: uyvy::Turn) -> Encode
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
+    use tokio::time::timeout;
+    use tokio_tungstenite::tungstenite::Error;
+    use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+    use tokio_tungstenite::tungstenite::http::{StatusCode, header};
+
+    fn streamer(gate: Arc<AtomicBool>, timings: Timings) -> Streamer {
+        let encode: Encode = Arc::new(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            None
+        });
+        let producer = crate::producer::Producer {
+            name: None,
+            serial: None,
+            release: "test".into(),
+            api_version: 1,
+            simulated: true,
+        };
+        Streamer::new(
+            Encoders {
+                jpeg: encode.clone(),
+                h264: Some((encode, H264Format::from_capture(1280, 720, 30.0))),
+                gate: Some(Arc::new(move |open| gate.store(open, Ordering::SeqCst))),
+            },
+            producer,
+            90,
+            90,
+        )
+        .with_timings(timings)
+    }
+
+    fn config(listener: &TcpListener, encoding: Encoding) -> Config {
+        Config {
+            url: format!("ws://{}/frames", listener.local_addr().unwrap()),
+            encoding,
+            longest: 320,
+            fps: 10.0,
+            quality: 80,
+        }
+    }
+
+    #[tokio::test]
+    async fn stalled_handshake_retries_and_stop_closes_the_current_socket() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let gate = Arc::new(AtomicBool::new(false));
+        let timings = Timings {
+            io_timeout: Duration::from_millis(150),
+            backoff_start: Duration::from_millis(5),
+            jitter: 0.0,
+            ..Timings::default()
+        };
+        let streamer = streamer(gate.clone(), timings);
+        let config = config(&listener, Encoding::H264);
+        let answer = streamer.start(config.clone()).unwrap();
+        assert_eq!(answer["width"], 640);
+        assert_eq!(answer["height"], 360);
+        assert_eq!(answer["longest"], 640);
+        assert_eq!(answer["fps"], 5.0);
+        assert_eq!(answer["rotate"], 90);
+        assert!(gate.load(Ordering::SeqCst));
+        let (mut first, _) = listener.accept().await.unwrap();
+        let mut handshake = vec![];
+        timeout(Duration::from_secs(2), first.read_to_end(&mut handshake))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(handshake.starts_with(b"GET /frames "));
+        let (mut second, _) = listener.accept().await.unwrap();
+        assert!(streamer.status()["reconnects"].as_u64().unwrap() >= 1);
+        assert_eq!(streamer.stop()["was"], config.url);
+        handshake.clear();
+        timeout(Duration::from_secs(2), second.read_to_end(&mut handshake))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!gate.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn replacing_a_stream_cancels_its_handshake_and_reports_the_new_format() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let gate = Arc::new(AtomicBool::new(false));
+        let streamer = streamer(gate.clone(), Timings::default());
+        streamer.start(config(&listener, Encoding::H264)).unwrap();
+        let (mut original, _) = listener.accept().await.unwrap();
+        let status = streamer.start(config(&listener, Encoding::Jpeg)).unwrap();
+        assert!(!gate.load(Ordering::SeqCst));
+        assert_eq!(status["encoding"], "jpeg");
+        assert_eq!(status["rotate"], 0);
+        let mut request = vec![];
+        timeout(Duration::from_secs(2), original.read_to_end(&mut request))
+            .await
+            .unwrap()
+            .unwrap();
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut peer = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let hello = peer.next().await.unwrap().unwrap().into_text().unwrap();
+        let hello: serde_json::Value = serde_json::from_str(&hello).unwrap();
+        assert_eq!(hello["frames"]["mount_rotate"], 90);
+        assert_eq!(hello["frames"]["rotate"], 0);
+        streamer.stop();
+    }
+
+    #[tokio::test]
+    async fn a_new_receiver_gets_the_actual_h264_format_and_starts_on_a_keyframe() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let mut streamer = streamer(Arc::new(AtomicBool::new(false)), Timings::default());
+        let count = std::sync::atomic::AtomicUsize::new(0);
+        let format = H264Format::from_capture(720, 1280, 3.0);
+        streamer.encoders.h264 = Some((
+            Arc::new(move |_| {
+                std::thread::sleep(Duration::from_millis(10));
+                let keyframe = count.fetch_add(1, Ordering::Relaxed) % 3 == 2;
+                Some(Unit {
+                    bytes: vec![u8::from(keyframe)],
+                    keyframe,
+                })
+            }),
+            format,
+        ));
+        streamer.remaining_rotate = 0;
+        streamer.start(config(&listener, Encoding::H264)).unwrap();
+        let (tcp, _) = listener.accept().await.unwrap();
+        let mut peer = tokio_tungstenite::accept_async(tcp).await.unwrap();
+        let hello = peer.next().await.unwrap().unwrap().into_text().unwrap();
+        let hello: serde_json::Value = serde_json::from_str(&hello).unwrap();
+        assert_eq!(hello["frames"]["width"], 360);
+        assert_eq!(hello["frames"]["height"], 640);
+        assert_eq!(hello["frames"]["fps"], 3.0);
+        assert_eq!(hello["frames"]["rotate"], 0);
+        let first = timeout(Duration::from_secs(2), peer.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.into_data().as_ref(), &[1]);
+        streamer.stop();
+    }
+
+    #[tokio::test]
+    async fn a_stalled_frame_write_times_out() {
+        use tokio_tungstenite::tungstenite::{Message, protocol::Role};
+        let (writer, _unread) = tokio::io::duplex(32);
+        let mut socket =
+            tokio_tungstenite::WebSocketStream::from_raw_socket(writer, Role::Client, None).await;
+        let result = send(
+            &mut socket,
+            Message::Binary(vec![0; 128].into()),
+            Duration::from_millis(20),
+        )
+        .await;
+        assert_eq!(result.unwrap_err(), "write timed out");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn concurrent_changes_keep_the_gate_in_sync_with_the_selected_stream() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let gate = Arc::new(AtomicBool::new(false));
+        let streamer = Arc::new(streamer(gate.clone(), Timings::default()));
+        let mut workers = Vec::new();
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        for action in [Some(Encoding::H264), Some(Encoding::Jpeg), None] {
+            let streamer = streamer.clone();
+            let barrier = barrier.clone();
+            let config = action.map(|encoding| config(&listener, encoding));
+            workers.push(tokio::task::spawn_blocking(move || {
+                barrier.wait();
+                match config {
+                    Some(config) => streamer.start(config).unwrap(),
+                    None => streamer.stop(),
+                }
+            }));
+        }
+        for worker in workers {
+            worker.await.unwrap();
+        }
+        let status = streamer.status();
+        assert_eq!(gate.load(Ordering::SeqCst), status["encoding"] == "h264");
+        streamer.start(config(&listener, Encoding::H264)).unwrap();
+        drop(streamer);
+        assert!(!gate.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn frame_receiver_gets_an_anonymous_handshake() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let receiver = async {
+            let (tcp, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_hdr_async(tcp, |request: &Request, response: Response| {
+                assert_eq!(request.uri().path(), "/frames");
+                assert_eq!(request.headers()[header::HOST], address.to_string());
+                assert!(!request.headers().contains_key(header::AUTHORIZATION));
+                Ok(response)
+            })
+            .await
+            .unwrap();
+        };
+        let url = format!("ws://{address}/frames");
+        let (result, ()) = tokio::join!(connect(&url), receiver);
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn redirect_to_another_frame_receiver_is_not_followed() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let other = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let location = format!("ws://{}/frames", other.local_addr().unwrap());
+        let receiver = async {
+            let (tcp, _) = listener.accept().await.unwrap();
+            tokio_tungstenite::accept_hdr_async(tcp, |_: &Request, _: Response| {
+                Err(Response::builder()
+                    .status(StatusCode::TEMPORARY_REDIRECT)
+                    .header(header::LOCATION, location)
+                    .body(None)
+                    .unwrap())
+            })
+            .await
+            .unwrap_err();
+        };
+        let url = format!("ws://{address}/frames");
+        tokio::select! {
+            (result, ()) = async { tokio::join!(connect(&url), receiver) } => {
+                assert!(matches!(result, Err(Error::Http(response)) if response.status() == StatusCode::TEMPORARY_REDIRECT));
+            }
+            _ = other.accept() => panic!("connected to the redirect target"),
+        }
+    }
 }

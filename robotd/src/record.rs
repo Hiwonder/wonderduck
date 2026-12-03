@@ -19,7 +19,7 @@ use duck_control::obs::{ACTION_LEN, OBS_LEN};
 use duck_control::safety::Limit;
 use serde::Serialize;
 
-use crate::params::{BusProtocol, Params, Slot};
+use crate::params::{Params, Slot};
 
 /// Enough for about twenty seconds at the normal 50 Hz rate. A full channel means the disk is
 /// slower than the run; those samples are counted rather than delaying motor control.
@@ -125,23 +125,21 @@ impl Metadata {
         self
     }
     pub fn with_imu_source(mut self, source: ImuSource) -> Self {
-        if self.bus.protocol == "hx" {
-            self.bus.imu_source = source.as_str();
-            self.policy_gyro_source = source.as_str();
-            self.policy_gravity_source = source.as_str();
-            self.gyro_bias_owner = if source == ImuSource::Id200Host {
-                Some("none_raw_host_pipeline")
-            } else {
-                if source == ImuSource::Id201 { Some("mcu") }
-                else { source.shared_bus().then_some("mcu_manual_fixed") }
-            };
-            (self.bus.imu_sequence_basis, self.bus.imu_acquisition_basis) = match source {
-                ImuSource::I2c => ("host_sampler", "host_i2c_read_start"),
-                ImuSource::Id200 => ("host_replies", "host_transaction_end"),
-                ImuSource::Id200Timing | ImuSource::Id201 => ("host_replies_with_mcu_sequence", "host_timed_reply_end"),
-                ImuSource::Id200Host => ("mcu_raw_samples", "mcu_sample_age_bounded_by_host_reply"),
-            };
-        }
+        self.bus.imu_source = source.as_str();
+        self.policy_gyro_source = source.as_str();
+        self.policy_gravity_source = source.as_str();
+        self.gyro_bias_owner = if source == ImuSource::Id200Host {
+            Some("none_raw_host_pipeline")
+        } else {
+            if source == ImuSource::Id201 { Some("mcu") }
+            else { source.shared_bus().then_some("mcu_manual_fixed") }
+        };
+        (self.bus.imu_sequence_basis, self.bus.imu_acquisition_basis) = match source {
+            ImuSource::I2c => ("host_sampler", "host_i2c_read_start"),
+            ImuSource::Id200 => ("host_replies", "host_transaction_end"),
+            ImuSource::Id200Timing | ImuSource::Id201 => ("host_replies_with_mcu_sequence", "host_timed_reply_end"),
+            ImuSource::Id200Host => ("mcu_raw_samples", "mcu_sample_age_bounded_by_host_reply"),
+        };
         self
     }
 
@@ -197,10 +195,7 @@ impl Metadata {
                     }),
             )
             .collect();
-        let (imu_source, imu_sequence_basis, imu_acquisition_basis) = match params.bus.protocol {
-            BusProtocol::Hx => ("i2c", "host_sampler", "host_i2c_read_start"),
-            BusProtocol::Dynamixel => ("dynamixel", "not_recorded", "not_recorded"),
-        };
+        let imu_source = ImuSource::I2c.as_str();
 
         Self {
             record_type: "metadata",
@@ -229,8 +224,8 @@ impl Metadata {
                 port: params.bus.port.clone(),
                 imu_source,
                 imu_last: false,
-                imu_sequence_basis,
-                imu_acquisition_basis,
+                imu_sequence_basis: "host_sampler",
+                imu_acquisition_basis: "host_i2c_read_start",
                 reference_imu_source: None,
             },
             policy: PolicyMetadata {
@@ -582,9 +577,13 @@ impl RecordSender {
         self
     }
 
+    pub(crate) fn continuous(&self) -> bool {
+        !self.person_follow_only && !self.target_follow_only
+    }
+
     /// Called once per control tick; retries a nonblocking flush after following stops.
     pub fn should_record(&self, person_follow: bool, target_follow: bool) -> bool {
-        if !self.person_follow_only && !self.target_follow_only { return true; }
+        if self.continuous() { return true; }
         let active = (self.person_follow_only && person_follow) || (self.target_follow_only && target_follow);
         if self.following.swap(active, Ordering::Relaxed) && !active {
             self.flush_pending.store(true, Ordering::Relaxed);

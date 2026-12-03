@@ -8,6 +8,7 @@ from html.parser import HTMLParser
 import importlib.util
 import inspect
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -22,11 +23,14 @@ import urllib.request
 
 
 ROOT = Path('/home/wonderduck/wonderduck')
+DEVICE_COMPATIBLE = Path('/proc/device-tree/compatible')
 STATUS_FILE = '.software-update-status.json'
 RECOVERY_FILE = '.software-update-recovery.json'
 RECOVERY_HELPER = '.software-update-recovery'
+BACKUP_FILE = '.software-update-backup.json'
 UPDATE_LOCK = '.software-update.lock'
 ROBOT_SOCKET = '/run/robotd.sock'
+REST_ACTION = 'extensions/wonderduck_studio/console/action-groups/rest.csv'
 RECOVERY_HOOK = (
     "ExecStartPre=+/bin/sh -c 'if test -f /home/wonderduck/wonderduck/.software-update-recovery.json; "
     "then exec /usr/bin/sudo -n -u wonderduck -- /usr/bin/python3 -B "
@@ -106,6 +110,10 @@ TEXT = {
 # The terminal bootstrap also runs with older installed and signed release
 # scripts. Translate their diagnostics here so both CLI and Studio receive them.
 UPDATE_DIAGNOSTICS = {
+    '版本回退备份格式无效': 'The rollback backup has an invalid format',
+    '版本回退备份已变化，请重新确认': 'The rollback backup changed. Check the available version again.',
+    '版本回退备份与当前安装不匹配': 'The rollback backup does not match the current installation',
+    '版本回退备份校验失败': 'Rollback backup checksum verification failed',
     '发布响应无效': 'Invalid release response',
     '发布清单无效': 'Invalid release manifest',
     '发布版本缺少源码更新程序': 'The release is missing the source update script',
@@ -234,6 +242,8 @@ UPDATE_DIAGNOSTICS = {
     '提示音服务安装失败': 'Could not install the prompt sound service',
     '开发版格式为 0.1.0-dev.1.1': 'Use a development version such as 0.1.0-dev.1.1',
     '运行包仅支持 ARM64 设备': 'The runtime bundle requires an ARM64 device',
+    '运行包仅支持 RK3566 设备': 'The runtime bundle requires an RK3566 device',
+    '无法从设备树确认板型': 'Could not identify the board from the device tree',
     '开机配置只支持安装目录': 'Startup configuration requires this installation directory',
     '已清理上次中断的安装暂存文件': 'Removed temporary files from the previous interrupted installation',
     '源码版本与发布包不一致，请先检出发布标签并更新子模块': 'Check out the release tag and update its submodules to match the runtime bundle',
@@ -390,17 +400,17 @@ def latest_stable_for_browser(source):
     releases = json.loads(read_url(endpoint + '?per_page=100', 4 * 1024 * 1024))
     if not isinstance(releases, list):
         raise ValueError('发布列表格式无效')
-    versions = []
+    candidates = []
     for release in releases:
         if release.get('draft') or release.get('prerelease'):
             continue
         version = parse_version(release.get('tag_name'), 'main')
         assets = {asset.get('name') for asset in release.get('assets', ())}
         if version and {'manifest.json', 'manifest.json.sig', 'aarch64.tar.gz'} <= assets:
-            versions.append(version)
-    if not versions:
+            candidates.append((version, release.get('body')))
+    if not candidates:
         raise ValueError('找不到完整的软件发布包')
-    return max(versions, key=lambda version: tuple(map(int, version.split('.'))))
+    return max(candidates, key=lambda candidate: tuple(map(int, candidate[0].split('.'))))
 
 
 def command(args, **kwargs):
@@ -416,6 +426,18 @@ def load_installer(source=None):
     return runtime
 
 
+def require_release_board():
+    # The single-file bootstrap also runs on images whose installer predates board checks.
+    if os.uname().machine != 'aarch64':
+        raise ValueError('运行包仅支持 ARM64 设备')
+    try:
+        compatible = DEVICE_COMPATIBLE.read_bytes()
+    except OSError as error:
+        raise ValueError('无法从设备树确认板型') from error
+    if b'rockchip,rk3566' not in compatible.split(b'\0'):
+        raise ValueError('运行包仅支持 RK3566 设备')
+
+
 def fetch_signed_manifest(runtime, source, version, directory):
     tag = 'v' + version
     base = source[3] + '/' + tag + '/'
@@ -429,6 +451,7 @@ def fetch_signed_manifest(runtime, source, version, directory):
 
 
 def prepare_release(runtime, source, version, directory, report, text, expected_sha256=None):
+    require_release_board()
     tag = 'v' + version
     base = source[3] + '/' + tag + '/'
     release = directory / tag
@@ -481,7 +504,11 @@ def write_update_json(path, data, *, durable=False):
 
 
 def report_status(version, phase, **details):
-    write_update_json(ROOT / STATUS_FILE, dict(version=version, phase=phase, **details))
+    # Studio progress is advisory. Recovery journals and backups use separate durable writes.
+    try:
+        write_update_json(ROOT / STATUS_FILE, dict(version=version, phase=phase, **details))
+    except OSError as error:
+        logging.getLogger(__name__).warning('%s (%s): %s', ROOT / STATUS_FILE, phase, error)
 
 
 def error_text(error, text):
@@ -507,7 +534,12 @@ def git_setting(repo, *args):
 
 
 def checkpoint_paths(runtime):
-    paths = [ROOT / name for name in runtime.INSTALL_COMPONENTS if name != runtime.OBJECT_MODEL]
+    paths = [ROOT / name for name in runtime.INSTALL_COMPONENTS if name not in (runtime.OBJECT_MODEL, REST_ACTION)]
+    rest = ROOT / REST_ACTION
+    legacy = ROOT / 'deploy/unoq/rest.csv'
+    if (not runtime.exists(rest) or (not rest.is_symlink() and rest.is_file() and legacy.is_file()
+                                     and runtime.digest_file(rest) == runtime.digest_file(legacy))):
+        paths.append(rest)
     model = ROOT / runtime.OBJECT_MODEL
     if not runtime.exists(model):
         paths.append(model)
@@ -564,6 +596,8 @@ def restore_git_setting(repo, name, value):
 def restore_checkpoint(runtime, archive, checkpoint, restore_runtime, *, boot=False):
     worktrees, submodule_url, paths = checkpoint
     for repo, revision, branch, origin in worktrees:
+        if branch and git_setting(repo, 'rev-parse', '--verify', '--quiet', f'refs/heads/{branch}') != revision:
+            branch = ''
         checkout = [branch] if branch else ['--detach', revision]
         if git_setting(repo, 'rev-parse', 'HEAD') != revision or git_setting(repo, 'symbolic-ref', '--quiet', '--short', 'HEAD') != branch:
             command(['git', '-C', str(repo), 'checkout', '--no-overwrite-ignore', *checkout], timeout=30)
@@ -587,11 +621,16 @@ def restore_checkpoint(runtime, archive, checkpoint, restore_runtime, *, boot=Fa
         command(['sudo', '-n', 'systemctl', 'stop', runtime.PROMPT_SERVICE_TARGET.name], timeout=30)
 
 
-def record_recovery(stage, version, checkpoint, job_id, *, phase='stopping', language='zh'):
+def checkpoint_record(stage, version, checkpoint, job_id, phase, language):
     worktrees, submodule_url, paths = checkpoint
-    record = dict(stage=stage.name, version=version, job_id=job_id, phase=phase, language=language,
-                  worktrees=[(str(repo), revision, branch, origin) for repo, revision, branch, origin in worktrees],
-                  submodule_url=submodule_url, paths=list(map(str, paths)))
+    return dict(stage=stage.name, version=version, job_id=job_id, phase=phase, language=language,
+                worktrees=[(str(repo), revision, branch, origin) for repo, revision, branch, origin in worktrees],
+                submodule_url=submodule_url, paths=list(map(str, paths)))
+
+
+def record_recovery(stage, version, checkpoint, job_id, *, phase='stopping', language='zh', previous_backup=None):
+    record = checkpoint_record(stage, version, checkpoint, job_id, phase, language)
+    record['previous_backup'] = previous_backup
     write_update_json(ROOT / RECOVERY_FILE, record, durable=True)
 
 
@@ -657,11 +696,75 @@ def recovery_checkpoint(runtime, record):
         raise ValueError('软件更新恢复仓库无效')
     if any(not re.fullmatch(r'[0-9a-f]{40}', revision) for _, revision, _, _ in worktrees):
         raise ValueError('软件更新恢复版本无效')
-    allowed = set(checkpoint_paths(runtime)) | {ROOT / runtime.OBJECT_MODEL}
+    allowed = set(checkpoint_paths(runtime)) | {ROOT / runtime.OBJECT_MODEL, ROOT / REST_ACTION}
     paths = list(map(Path, record['paths']))
     if not paths or not set(paths) <= allowed:
         raise ValueError('软件更新恢复文件清单无效')
     return stage, archive, (worktrees, record['submodule_url'], paths)
+
+
+def read_backup():
+    path = ROOT / BACKUP_FILE
+    if path.is_symlink():
+        raise ValueError('版本回退备份格式无效')
+    try:
+        record = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    if not isinstance(record, dict):
+        raise ValueError('版本回退备份格式无效')
+    return record
+
+
+def rollback_backup(runtime, backup_id):
+    record = read_backup()
+    if record is None or record.get('stage') != backup_id:
+        raise ValueError('版本回退备份已变化，请重新确认')
+    stage, archive, checkpoint = recovery_checkpoint(runtime, record)
+    if runtime.digest_file(ROOT / runtime.MARKER) != record.get('installed_marker_sha256'):
+        raise ValueError('版本回退备份与当前安装不匹配')
+    if runtime.digest_file(archive) != record.get('archive_sha256'):
+        raise ValueError('版本回退备份校验失败')
+    return record, stage, archive, checkpoint
+
+
+def write_backup(record):
+    if record is None:
+        (ROOT / BACKUP_FILE).unlink(missing_ok=True)
+        sync_directory(ROOT)
+    else:
+        write_update_json(ROOT / BACKUP_FILE, record, durable=True)
+
+
+def previous_version():
+    sys.path.insert(0, str(ROOT / 'extensions/wonderduck_studio/console'))
+    try:
+        from app.system.runtime_config import software_version
+    finally:
+        sys.path.pop(0)
+    return software_version(ROOT)
+
+
+def discard_backup(record, text):
+    if not record:
+        return
+    stage = record.get('stage')
+    if not isinstance(stage, str) or not re.fullmatch(r'\.software-update-[A-Za-z0-9_]+', stage):
+        return
+    directory = ROOT / stage
+    if directory.is_symlink():
+        return
+    try:
+        (directory / 'previous.tar').unlink(missing_ok=True)
+        directory.rmdir()
+    except OSError as error:
+        print(error_text(error, text), file=sys.stderr)
+
+
+def discard_candidate_download(stage, version):
+    # Release disk space before restoring. Recovery records from local backups can use other labels.
+    if isinstance(version, str) and any(pattern.fullmatch(version) for pattern in VERSION_PATTERNS.values()):
+        shutil.rmtree(stage / ('v' + version), ignore_errors=True)
 
 
 def recover_at_start():
@@ -683,6 +786,7 @@ def recover_at_start():
         record = json.loads(journal.read_text(encoding='utf-8'))
         text = TEXT['en' if record.get('language') == 'en' else 'zh']
         stage, archive, checkpoint = recovery_checkpoint(runtime, record)
+        discard_candidate_download(stage, record['version'])
         details = dict(job_id=record['job_id'], failed_phase=record['phase'],
                        error=text['interrupted'])
         report_status(record['version'], 'rollback', **details)
@@ -694,6 +798,8 @@ def recover_at_start():
                 for directory, transaction in runtime.pending(ROOT):
                     if transaction.get('version') == record['version']:
                         runtime.discard_pending(directory, ROOT, transaction, record['version'])
+            if 'previous_backup' in record:
+                write_backup(record['previous_backup'])
         except Exception as error:
             report_status(record['version'], 'failed', rollback='failed', rollback_error=error_text(error, text), **details)
             raise
@@ -818,25 +924,30 @@ def check_worktrees(text):
 
 
 def install(source, version, text, channel, unattended=False, job_id=None, studio_port=8090,
-            socket_path=ROBOT_SOCKET, expected_sha256=None):
+            socket_path=ROBOT_SOCKET, expected_sha256=None, backup_id=None):
     try:
         runtime = load_installer()
         with runtime.exclusive_lock(ROOT / UPDATE_LOCK, create=True):
             if (ROOT / RECOVERY_FILE).exists():
                 raise ValueError('上次软件更新尚未恢复，请启动机器人服务以完成恢复')
+            backup = rollback_backup(runtime, backup_id) if backup_id else None
+            if backup:
+                version = backup[0]['version']
             return install_release(runtime, source, version, text, channel, unattended, job_id,
-                                   studio_port, socket_path, expected_sha256)
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
+                                   studio_port, socket_path, expected_sha256, backup)
+    except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
+        if backup_id:
+            report_status(version, 'failed', job_id=job_id, rollback='unneeded',
+                          error=error_text(error, text))
         print(error_text(error, text), file=sys.stderr)
         return 1
 
 
 def install_release(runtime, source, version, text, channel, unattended, job_id=None, studio_port=8090,
-                    socket_path=ROBOT_SOCKET, expected_sha256=None):
+                    socket_path=ROBOT_SOCKET, expected_sha256=None, backup=None):
     channel_args = ['--channel', channel] if channel == 'develop' else []
     language = 'en' if text is TEXT['en'] else 'zh'
     phase = 'prepare'
-
     def report(next_phase, **details):
         nonlocal phase
         phase = next_phase
@@ -849,34 +960,43 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
     runtime_touched = False
     changed_origin = False
     existing_transactions = set()
+    backup_changed = False
+    previous_backup = None
     try:
         report(phase)
         check_worktrees(text)
         command(['sudo', '-n', 'true'] if unattended else ['sudo', '-v'], timeout=30)
+        previous_backup = backup[0] if backup else read_backup()
         stage = Path(tempfile.mkdtemp(prefix='.software-update-', dir=str(ROOT)))
-        phase = 'download'
-        release = prepare_release(runtime, source, version, stage, report, text, expected_sha256)
+        if not backup:
+            phase = 'download'
+            release = prepare_release(runtime, source, version, stage, report, text, expected_sha256)
         phase = 'checkpoint'
         report(phase)
         archive = stage / 'previous.tar'
         checkpoint = create_checkpoint(runtime, archive)
-        phase = 'fetch'
-        report(phase)
-        print(text['fetch'], flush=True)
-        changed_origin = True
-        command(['git', 'remote', 'set-url', 'origin', source[1]], timeout=10)
-        command(['git', 'fetch', '--no-tags', '--no-recurse-submodules', 'origin',
-                 '+refs/heads/{0}:refs/remotes/origin/{0}'.format(channel)], timeout=90)
-        command(['git', 'fetch', '--no-tags', '--no-recurse-submodules', 'origin', 'refs/tags/v' + version], timeout=90)
-        command(['git', 'merge-base', '--is-ancestor', 'FETCH_HEAD', 'refs/remotes/origin/' + channel], timeout=10)
-        revision = git_setting(ROOT, 'rev-parse', 'FETCH_HEAD^{commit}')
-        studio_revision = git_setting(ROOT, 'rev-parse', revision + ':extensions/wonderduck_studio')
-        if (revision, studio_revision) != (release['source_revision'], release['studio_revision']):
-            raise ValueError('发布标签与签名清单的源码版本不一致')
-        source_script = command(['git', 'show', 'FETCH_HEAD:scripts/update-source.py'],
-                                stdout=subprocess.PIPE, timeout=10).stdout
-        if not source_script:
-            raise ValueError('发布版本缺少源码更新程序')
+        revision = checkpoint[0][0][1]
+        if not backup:
+            old_version = previous_version() or revision[:8]
+            saved = checkpoint_record(stage, old_version, checkpoint, job_id, 'starting', language)
+            saved['archive_sha256'] = runtime.digest_file(archive)
+            phase = 'fetch'
+            report(phase)
+            print(text['fetch'], flush=True)
+            changed_origin = True
+            command(['git', 'remote', 'set-url', 'origin', source[1]], timeout=10)
+            command(['git', 'fetch', '--no-tags', '--no-recurse-submodules', 'origin',
+                     '+refs/heads/{0}:refs/remotes/origin/{0}'.format(channel)], timeout=90)
+            command(['git', 'fetch', '--no-tags', '--no-recurse-submodules', 'origin', 'refs/tags/v' + version], timeout=90)
+            command(['git', 'merge-base', '--is-ancestor', 'FETCH_HEAD', 'refs/remotes/origin/' + channel], timeout=10)
+            revision = git_setting(ROOT, 'rev-parse', 'FETCH_HEAD^{commit}')
+            studio_revision = git_setting(ROOT, 'rev-parse', revision + ':extensions/wonderduck_studio')
+            if (revision, studio_revision) != (release['source_revision'], release['studio_revision']):
+                raise ValueError('发布标签与签名清单的源码版本不一致')
+            source_script = command(['git', 'show', 'FETCH_HEAD:scripts/update-source.py'],
+                                    stdout=subprocess.PIPE, timeout=10).stdout
+            if not source_script:
+                raise ValueError('发布版本缺少源码更新程序')
         check_worktrees(text)
         reload_needed = command(['systemctl', 'show', 'robotd', '-p', 'NeedDaemonReload', '--value'],
                                 stdout=subprocess.PIPE, timeout=10).stdout.strip()
@@ -887,54 +1007,76 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
         ensure_recovery_hook(runtime)
         report('rest')
         with installation_lease(runtime, socket_path):
-            report('install')
-            record_recovery(stage, version, checkpoint, job_id, language=language)
+            report('restore' if backup else 'install')
+            record_recovery(stage, version, checkpoint, job_id, language=language, previous_backup=previous_backup)
             print(text['stop'], flush=True)
             service_touched = True
             command(['sudo', '-n', 'systemctl', 'stop', 'robotd'], timeout=35)
-        install_command([sys.executable, '-', version, *channel_args], text, input=source_script, timeout=180)
-        print(text['install'], flush=True)
-        existing_transactions = {directory for directory, _ in runtime.pending(ROOT)}
-        record_recovery(stage, version, checkpoint, job_id, phase='applying', language=language)
-        runtime_touched = True
-        install_command([sys.executable, 'scripts/runtime_release.py', 'install', '--version', version,
-                         '--base-url', stage.as_uri(), *channel_args], text, timeout=480)
+        if backup:
+            _, _, previous_archive, previous_checkpoint = backup
+            with runtime.exclusive_lock(runtime.ROBOT_LOCK):
+                runtime.check_processes()
+                record_recovery(stage, version, checkpoint, job_id, phase='applying', language=language,
+                                previous_backup=previous_backup)
+                runtime_touched = True
+                restore_checkpoint(runtime, previous_archive, previous_checkpoint, True)
+        else:
+            install_command([sys.executable, '-', version, *channel_args], text, input=source_script, timeout=180)
+            print(text['install'], flush=True)
+            existing_transactions = {directory for directory, _ in runtime.pending(ROOT)}
+            record_recovery(stage, version, checkpoint, job_id, phase='applying', language=language,
+                            previous_backup=previous_backup)
+            runtime_touched = True
+            install_command([sys.executable, 'scripts/runtime_release.py', 'install', '--version', version,
+                             '--base-url', stage.as_uri(), *channel_args], text, timeout=480)
         phase = 'restart'
         report(phase)
-        record_recovery(stage, version, checkpoint, job_id, phase='starting', language=language)
+        record_recovery(stage, version, checkpoint, job_id, phase='starting', language=language,
+                        previous_backup=previous_backup)
         print(text['start'], flush=True)
         command(['sudo', '-n', 'systemctl', 'start', 'robotd'], timeout=35)
-        wait_robot_ready(revision, studio_port, socket_path)
+        wait_robot_ready(None if backup else revision, studio_port, socket_path)
+        backup_changed = True
+        if backup:
+            write_backup(None)
+        else:
+            saved['installed_marker_sha256'] = runtime.digest_file(ROOT / runtime.MARKER)
+            shutil.rmtree(stage / ('v' + version))
+            write_backup(saved)
         clear_recovery(text)
-        try:
-            report('done')
-        except OSError as error:
-            print(error_text(error, text), file=sys.stderr)
+        keep_checkpoint = backup is None
+        discard_backup(previous_backup, text)
+        report('done')
         print(text['done'], flush=True)
         return 0
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError, KeyboardInterrupt) as error:
         cause = error_text(error, text) or text['cancelled']
         result = {'failed_phase': phase, 'error': cause, 'rollback': 'unneeded'}
-        if checkpoint and changed_origin:
+        if checkpoint and (changed_origin or service_touched):
+            discard_candidate_download(stage, version)
             try:
                 report('rollback', **result)
                 if service_touched:
                     with installation_lease(runtime, socket_path):
                         record_recovery(stage, version, checkpoint, job_id,
-                                        phase='applying' if runtime_touched else 'stopping', language=language)
+                                        phase='applying' if runtime_touched else 'stopping', language=language,
+                                        previous_backup=previous_backup)
                         command(['sudo', '-n', 'systemctl', 'stop', 'robotd'], timeout=35)
                 if service_touched:
                     with runtime.exclusive_lock(runtime.ROBOT_LOCK):
                         runtime.check_processes()
                         restore_checkpoint(runtime, archive, checkpoint, runtime_touched)
-                        if runtime_touched:
+                        if runtime_touched and not backup:
                             for directory, record in runtime.pending(ROOT):
                                 if directory not in existing_transactions and record.get('version') == version:
                                     runtime.discard_pending(directory, ROOT, record, version)
                 else:
                     restore_checkpoint(runtime, archive, checkpoint, False)
+                if backup_changed:
+                    write_backup(previous_backup)
                 if service_touched:
-                    record_recovery(stage, version, checkpoint, job_id, phase='starting', language=language)
+                    record_recovery(stage, version, checkpoint, job_id, phase='starting', language=language,
+                                    previous_backup=previous_backup)
                     command(['sudo', '-n', 'systemctl', 'start', 'robotd'], timeout=35)
                     wait_robot_ready(studio_port=studio_port, socket_path=socket_path)
                     clear_recovery(text)
@@ -964,6 +1106,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true')
     mode.add_argument('--version')
+    mode.add_argument('--rollback', metavar='BACKUP_ID')
     mode.add_argument('--preflight', action='store_true')
     mode.add_argument('--recover-at-start', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--job-id', help=argparse.SUPPRESS)
@@ -990,16 +1133,36 @@ def main():
     if not (ROOT / '.git').exists():
         print(text['no_repo'], file=sys.stderr)
         return 1
+    if args.rollback:
+        if not re.fullmatch(r'\.software-update-[A-Za-z0-9_]+', args.rollback):
+            parser.error('版本回退备份编号无效')
+        if args.job_id and not re.fullmatch(r'[0-9a-f]{16}', args.job_id):
+            parser.error('更新任务编号无效')
+        if not 1 <= args.studio_port <= 65535:
+            parser.error('Studio 端口无效')
+        return install(None, None, text, args.channel, unattended=True, job_id=args.job_id,
+                       studio_port=args.studio_port, socket_path=args.robot_socket, backup_id=args.rollback)
+    try:
+        require_release_board()
+    except ValueError as error:
+        print(error_text(error, text), file=sys.stderr)
+        return 1
     if args.check or args.version or args.preflight:
         if not args.source:
             parser.error('--source is required for non-interactive updates')
         source = SOURCES['1' if args.source == 'github' else '2']
         try:
             if args.check:
-                version = latest_stable_for_browser(source) if args.channel == 'main' else latest_release(source, args.channel)
+                if args.channel == 'main':
+                    version, release_notes = latest_stable_for_browser(source)
+                else:
+                    version, release_notes = latest_release(source, args.channel), None
                 with tempfile.TemporaryDirectory(prefix='wonderduck-release-check-') as directory:
                     manifest = fetch_signed_manifest(load_installer(), source, version, Path(directory))
-                print(json.dumps({'version': version, 'sha256': manifest['sha256']}))
+                result = {'version': version, 'sha256': manifest['sha256']}
+                if isinstance(release_notes, str) and release_notes.strip():
+                    result['release_notes'] = release_notes.strip()
+                print(json.dumps(result))
                 return 0
             if args.preflight:
                 check_worktrees(text)

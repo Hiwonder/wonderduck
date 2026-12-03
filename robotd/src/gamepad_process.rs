@@ -16,7 +16,7 @@ pub struct SpeedLimits {
     #[arg(long, value_name = "MPS", value_parser = parse_speed_limit)]
     max_linear: Option<f64>,
 
-    /// Cap lateral velocity from any client, m/s (default: --max-linear).
+    /// Cap lateral velocity from any client, m/s (default: 0.3, capped by --max-linear).
     #[arg(long, value_name = "MPS", value_parser = parse_speed_limit)]
     max_lateral: Option<f64>,
 
@@ -31,7 +31,8 @@ pub struct SpeedLimits {
 
 impl SpeedLimits {
     pub fn motion_caps(&self) -> (Option<f64>, Option<f64>, Option<f64>) {
-        (self.max_linear, self.max_lateral.or(self.max_linear), self.max_angular)
+        let lateral = self.max_lateral.unwrap_or_else(|| self.max_linear.unwrap_or(0.3).min(0.3));
+        (self.max_linear, Some(lateral), self.max_angular)
     }
 
     pub fn backward_cap(&self) -> Option<f64> {

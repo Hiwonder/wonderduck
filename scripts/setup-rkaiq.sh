@@ -6,16 +6,10 @@
 # Exposure is *not* part of what this delivers — the engine's AE converges once at stream start
 # and then stops, so `mediad`'s `exposure` module owns the sensor. See the note below.
 #
-#   sudo sh /tmp/setup-rkaiq.sh
+#   sudo sh scripts/setup-rkaiq.sh
 #   sudo /usr/local/sbin/robot-setup-rkaiq          # later, to re-check
 #
-# Full paths, because this advice gets copy-pasted and /tmp does not survive a reboot. The
-# first run leaves a copy at the second path.
-#
-# **`hooks/preinstall` runs this too**, from `scripts/setup-rkaiq.sh` in the release, so a board
-# provisioned before this existed gets the engine from an ordinary update rather than from
-# somebody remembering a command. Same contract as `setup-gstreamer.sh`: never prompt, never be
-# fatal, and say what happened.
+# Run from a WonderDuck checkout so the bundled shim source is available.
 #
 #   --sensor NAME   tuning to install for (default imx219). Radxa's IQ package only ships
 #                   imx219 and ov5647; anything else needs its own
@@ -243,7 +237,7 @@ fi
 
 if [ ! -f "$SHIM_SRC" ]; then
     die "no ${SHIM_SRC} beside this script.
-  The release carries scripts/rkaiq-modinfo-shim.c next to scripts/setup-rkaiq.sh; a copy of
+  The checkout contains scripts/rkaiq-modinfo-shim.c next to scripts/setup-rkaiq.sh; a copy of
   the script alone cannot build the shim, and the engine segfaults without it."
 fi
 
@@ -253,11 +247,7 @@ if ! command -v gcc >/dev/null 2>&1; then
         || die "could not install gcc, so the shim cannot be built"
 fi
 
-# Only when there is something to build. `hooks/preinstall` runs this script on every update, so
-# an unconditional `gcc` is a compile on every release for ever on a board that already has the
-# shim. The built source is kept
-# beside the object, the way `setup-npu.sh` keeps its `.dts`, and a release that changes the C
-# file rebuilds because the copy no longer matches.
+# Save the source beside the compiled shim and rebuild when the source changes.
 #
 # Keyed on the source alone, and not on `uname -r`, because the shim does not depend on the
 # kernel it was built against: it brute-forces the kernel's struct size at *runtime*, once, on
@@ -291,6 +281,56 @@ case "$QUALITY" in
     960p21) WANT=3280x2464 ;;
     *) WANT=1920x1080 ;;
 esac
+
+configure_binned_imx219() (
+    set -e
+    media=$1
+    entity=$2
+    sensor_node=$(media-ctl -d "$media" -e "$entity")
+    mainpath=$(media-ctl -d "$media" -e rkisp_mainpath)
+    pad="\"$entity\":0"
+
+    iq=/etc/iqfiles/imx219_imx219-module_module-lens.json
+    if [ ! -f "$iq" ]; then
+        iq=/etc/iqfiles/imx219_rpi-camera-v2_default.json
+    fi
+    flip=$(python3 - "$iq" <<'PY'
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as source:
+    flip = json.load(source)["sensor_calib"]["CISFlip"]
+if type(flip) is not int or flip not in (0, 1, 2, 3):
+    raise SystemExit("Invalid IMX219 CISFlip in " + sys.argv[1])
+print(flip)
+PY
+    )
+
+    # Set the IQ profile's orientation before reading the sensor's Bayer order.
+    v4l2-ctl -d "$sensor_node" \
+        --set-ctrl="horizontal_flip=$((flip & 1)),vertical_flip=$(((flip >> 1) & 1))"
+    format=$(media-ctl -d "$media" --get-v4l2 "$pad")
+    bayer=$(printf '%s\n' "$format" | sed -n 's|.*fmt:\([A-Z0-9_]*\)/[0-9]*x[0-9]*.*|\1|p')
+    case "$bayer" in
+        SRGGB10_1X10|SGRBG10_1X10|SGBRG10_1X10|SBGGR10_1X10) ;;
+        *) echo "Unsupported IMX219 format: $format" >&2; exit 1 ;;
+    esac
+    media-ctl -d "$media" --set-v4l2 "$pad [fmt:$bayer/$WANT field:none]"
+    format=$(media-ctl -d "$media" --get-v4l2 "$pad")
+    case "$format" in
+        *"fmt:$bayer/$WANT "*|*"fmt:$bayer/$WANT]"*|*"fmt:$bayer/$WANT@"*) ;;
+        *) echo "IMX219 did not accept $bayer/$WANT: $format" >&2; exit 1 ;;
+    esac
+
+    # The ISP sink crop must match the binned lens-shading grid installed above.
+    media-ctl -d "$media" --set-v4l2 \
+        "\"rkisp-isp-subdev\":0 [fmt:$bayer/$WANT field:none crop:(4,4)/1632x1224], \
+         \"rkisp-isp-subdev\":2 [fmt:YUYV8_2X8/1632x1224 field:none crop:(0,0)/1632x1224]"
+    v4l2-ctl -d "$mainpath" --set-fmt-video="width=1632,height=1224,pixelformat=NV12"
+    v4l2-ctl -d "$mainpath" --set-selection="target=crop,left=0,top=0,width=1632,height=1224"
+    echo "configured $entity for $QUALITY on $media"
+)
+
 # This runs at sysinit, which can be before the camera driver has probed — so wait for the
 # entity rather than concluding there is no camera. Ten seconds, then give up quietly: a board
 # with no camera module must still boot, and the engine's own log says the rest.
@@ -302,6 +342,10 @@ while [ "$i" -lt 40 ]; do
             | sed -n "s/^- entity [0-9]*: \(m[0-9]*_[bf]_${SENSOR} [0-9-]*\).*/\1/p" \
             | head -1)
         if [ -n "$entity" ]; then
+            if [ "$SENSOR" = imx219 ] && [ "$QUALITY" = 960p30 ]; then
+                configure_binned_imx219 "$m" "$entity"
+                exit $?
+            fi
             if media-ctl -d "$m" --set-v4l2 "\"${entity}\":0[fmt:SRGGB10_1X10/${WANT}]"; then
                 echo "pinned ${entity} to ${WANT} on ${m}"
             else
@@ -328,12 +372,8 @@ cat > "${DROP_IN_DIR}/robot.conf" <<DROPIN
 # LD_PRELOAD is what keeps the engine from segfaulting on this kernel, and the pin is what keeps it
 # from programming the ISP with the sensor's boot resolution.
 #
-# **The third is an ordering invariant, and it was learned the hard way.** The engine attaches to the
-# ISP and then waits for a *stream start* event — and it misses one that already happened. Restart it
-# while \`mediad\` is streaming (which every \`robotctl update apply\` did, because the pre-install hook
-# runs this script) and it sits on "wait stream start event..." for ever: no stats loop, no auto
-# exposure, no white balance, and a green picture that a reboot fixes only because the reboot happens
-# to order the two correctly. So whenever the engine starts, the camera stream is bounced behind it.
+# Restarting the engine during capture loses the stream-start event. Restart the running
+# camera service after the engine so it can attach to the ISP before the next stream starts.
 #
 # \`try-restart\`, so a board with no \`mediad\` running is left alone, and \`--no-block\`, because a unit
 # waiting on another unit's job inside its own start transaction is how you deadlock systemd.
