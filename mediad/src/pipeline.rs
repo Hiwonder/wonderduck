@@ -728,6 +728,31 @@ pub fn start(
         consumers.clone(),
     )?;
 
+    #[cfg(target_os = "linux")]
+    if sensor_mode() == Some(crate::camera::SensorMode::BINNED) {
+        let verified = std::sync::OnceLock::new();
+        let pad = capsfilter
+            .static_pad("src")
+            .context("capture caps have no src pad")?;
+        pad.add_probe(gst::PadProbeType::BUFFER, move |_, _| {
+            // Check after STREAMON, when the hardware is using the crop. A slow
+            // first frame must not stop negotiation or delay starting the server.
+            if *verified.get_or_init(|| match verify_binned_isp_crop() {
+                Ok(()) => true,
+                Err(error) => {
+                    tracing::error!(%error, "rejecting camera frames with an invalid ISP crop");
+                    false
+                }
+            }) {
+                gst::PadProbeReturn::Remove
+            } else {
+                // The camera supervisor reopens a stream that produces no valid frames.
+                gst::PadProbeReturn::Drop
+            }
+        })
+        .context("could not install the ISP crop verification probe")?;
+    }
+
     match flip.as_ref() {
         Some(flip) => gst::Element::link_many([&src, &capsfilter, flip, &tee]),
         None => gst::Element::link_many([&src, &capsfilter, &tee]),
@@ -770,14 +795,6 @@ pub fn start(
     pipeline
         .set_state(gst::State::Playing)
         .context("the pipeline would not start")?;
-
-    #[cfg(target_os = "linux")]
-    if sensor_mode() == Some(crate::camera::SensorMode::BINNED)
-        && let Err(error) = verify_binned_isp_crop(&frames)
-    {
-        let _ = pipeline.set_state(gst::State::Null);
-        return Err(error);
-    }
 
     tracing::info!(
         host,
@@ -1866,11 +1883,7 @@ pub fn sensor_mode() -> Option<crate::camera::SensorMode> {
 }
 
 #[cfg(target_os = "linux")]
-fn verify_binned_isp_crop(frames: &Frames) -> Result<()> {
-    // A readback before STREAMON can miss a late format write from the 3A engine.
-    if !(0..4).any(|_| frames.next_frame().is_some()) {
-        return Err(anyhow!("no camera frame arrived for the binned ISP crop check"));
-    }
+fn verify_binned_isp_crop() -> Result<()> {
     let (media, _) = find_sensor()?;
     let output = std::process::Command::new("media-ctl")
         .args(["-d", &media, "--get-v4l2", "\"rkisp-isp-subdev\":0"])
