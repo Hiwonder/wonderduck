@@ -5,6 +5,7 @@ import argparse
 import contextlib
 import fcntl
 import hashlib
+from http.client import HTTPException
 from html.parser import HTMLParser
 import json
 import os
@@ -12,6 +13,7 @@ from pathlib import Path, PurePosixPath
 import posixpath
 import re
 import shutil
+import ssl
 import stat
 import subprocess
 import sys
@@ -19,7 +21,8 @@ import tarfile
 import tempfile
 import time
 from urllib.parse import quote, unquote, urlsplit
-from urllib.request import urlopen
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -363,12 +366,13 @@ def verify_signature(public_key, manifest, signature):
         raise ValueError('发布清单签名校验失败')
 
 
-def download(url, destination, limit, expected_size=None, progress=False, progress_callback=None):
+def download(url, destination, limit, expected_size=None, progress=False, progress_callback=None,
+             retry_callback=None):
     if progress and (expected_size is None or expected_size <= 0):
         raise ValueError('下载进度需要有效的文件大小')
     total = 0
     terminal = progress and sys.stdout.isatty()
-    last_report = time.monotonic()
+    interval = 0.25 if terminal else 2.0
 
     def report(final=False):
         if progress_callback:
@@ -381,22 +385,64 @@ def download(url, destination, limit, expected_size=None, progress=False, progre
     if progress:
         report()
     try:
-        with urlopen(url, timeout=60) as response, destination.open('xb') as stream:
-            while True:
-                chunk = response.read(1024 * 1024)
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > limit:
-                    raise ValueError('下载文件超过允许大小')
-                stream.write(chunk)
-                if progress and total < expected_size:
-                    now = time.monotonic()
-                    if now - last_report >= (0.25 if terminal else 2.0):
-                        report()
-                        last_report = now
-        if expected_size is not None and total != expected_size:
-            raise ValueError('运行包大小与发布清单不一致')
+        # The signed size bounds all writes. The caller verifies SHA-256 before use.
+        attempts = 3 if expected_size is not None and urlsplit(url).scheme == 'https' else 1
+        with destination.open('xb') as stream:
+            for attempt in range(1, attempts + 1):
+                last_report = time.monotonic()
+                headers = {'Range': f'bytes={total}-'} if total else {}
+                retry_error = None
+                try:
+                    response = urlopen(Request(url, headers=headers), timeout=60)
+                except HTTPError as error:
+                    error.close()
+                    if error.code not in (408, 429, 500, 502, 503, 504):
+                        raise
+                    retry_error = error
+                except (URLError, TimeoutError, ConnectionError, HTTPException) as error:
+                    retry_error = error
+                else:
+                    with response:
+                        status = getattr(response, 'status', None)
+                        if total and status == 200:
+                            # Some release hosts ignore Range and send the entire file.
+                            stream.seek(0)
+                            stream.truncate()
+                            total = 0
+                            if progress:
+                                report()
+                        elif status == 206:
+                            if not headers or response.headers.get('Content-Range') != (
+                                    f'bytes {total}-{expected_size - 1}/{expected_size}'):
+                                raise ValueError('续传响应与发布清单不一致')
+                        elif total:
+                            raise ValueError('续传响应与发布清单不一致')
+                        read = getattr(response, 'read1', response.read)
+                        while True:
+                            try:
+                                chunk = read(1024 * 1024)
+                            except (TimeoutError, ConnectionError, HTTPException, ssl.SSLEOFError) as error:
+                                retry_error = error
+                                break
+                            if not chunk:
+                                break
+                            total += len(chunk)
+                            if total > limit:
+                                raise ValueError('下载文件超过允许大小')
+                            stream.write(chunk)
+                            now = time.monotonic()
+                            if progress and total < expected_size and now - last_report >= interval:
+                                report()
+                                last_report = now
+                    if retry_error is None and (expected_size is None or total == expected_size):
+                        break
+                if attempt == attempts:
+                    if retry_error is not None:
+                        raise retry_error
+                    raise ValueError(f'运行包大小与发布清单不一致（已下载 {total} / {expected_size} 字节）')
+                if retry_callback is not None:
+                    retry_callback(total, expected_size, attempt + 1)
+                time.sleep(attempt)
     except BaseException:
         if terminal:
             print(flush=True)

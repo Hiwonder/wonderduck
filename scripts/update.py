@@ -187,6 +187,7 @@ UPDATE_DIAGNOSTICS = {
     '下载进度需要有效的文件大小': 'Download progress requires a valid file size',
     '下载进度': 'Download progress',
     '下载文件超过允许大小': 'The download exceeded the allowed file size',
+    '续传响应与发布清单不一致': 'The resumed download does not match the release manifest',
     '运行包大小与发布清单不一致': 'The runtime bundle size does not match the manifest',
     '运行包 SHA-256 不匹配': 'The runtime bundle SHA-256 checksum does not match',
     '发布构建已变化，请重新检查更新': 'The published build has changed. Check for updates again.',
@@ -285,6 +286,8 @@ UPDATE_DIAGNOSTIC_PATTERNS = (
     (r'上次安装未完成，请先重新安装版本 (.+)', r'Reinstall version \1 to complete the previous installation'),
     (r'(.+?) 正在运行，请先按现有方式停止程序', r'Stop \1 before installing the update'),
     (r'正在下载运行包（(\d+) 字节）', r'Downloading the runtime bundle (\1 bytes)'),
+    (r'运行包大小与发布清单不一致（已下载 (\d+) / (\d+) 字节）',
+     r'The runtime bundle size does not match the release manifest (\1 / \2 bytes received)'),
     (r'运行包 (.+?) 安装完成；请按现有方式启动机器人。',
      r'Runtime bundle \1 installed. Start the robot service when ready.'),
     (r'安装未完成，请重新安装版本 (.+)', r'Installation did not finish. Reinstall version \1'),
@@ -464,15 +467,39 @@ def prepare_release(runtime, source, version, directory, report, text, expected_
         if runtime.version(device[key]) < runtime.version(data['min_' + key]):
             raise ValueError('设备版本低于运行包要求')
     archive = release / data['archive']
-    report('download', progress=0)
+    total_bytes = data['size']
+    received_before = 0
+    sampled_at = time.monotonic()
+    speed = None
+
+    def download_status(received, size, retry_attempt=None):
+        nonlocal received_before, sampled_at, speed
+        now = time.monotonic()
+        elapsed = now - sampled_at
+        if retry_attempt is not None or received <= received_before:
+            speed = None
+        elif elapsed > 0:
+            measured = (received - received_before) / elapsed
+            speed = measured if speed is None else (speed + measured) / 2
+        received_before, sampled_at = received, now
+        details = dict(source=source[0].lower(), progress=received * 100 // size,
+                       received_bytes=received, total_bytes=size, bytes_per_second=speed,
+                       remaining_seconds=(size - received) / speed if speed else None)
+        if retry_attempt is not None:
+            details['retry_attempt'] = retry_attempt
+        report('download', **details)
+
+    download_status(0, total_bytes)
     parameters = inspect.signature(runtime.download).parameters
     options = {'progress': True} if 'progress' in parameters else {}
     if 'progress_callback' in parameters:
-        options['progress_callback'] = lambda received, size: report('download', progress=received * 100 // size)
+        options['progress_callback'] = download_status
+    if 'retry_callback' in parameters:
+        options['retry_callback'] = download_status
     with redirect_stdout(DownloadProgressOutput(sys.stdout, text)):
         runtime.download(base + archive.name, archive, data['size'], data['size'], **options)
     if 'progress_callback' not in parameters:
-        report('download', progress=100)
+        download_status(total_bytes, total_bytes)
     report('verify')
     if runtime.digest_file(archive) != data['sha256']:
         raise ValueError('运行包 SHA-256 不匹配')

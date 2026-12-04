@@ -771,6 +771,14 @@ pub fn start(
         .set_state(gst::State::Playing)
         .context("the pipeline would not start")?;
 
+    #[cfg(target_os = "linux")]
+    if sensor_mode() == Some(crate::camera::SensorMode::BINNED)
+        && let Err(error) = verify_binned_isp_crop(&frames)
+    {
+        let _ = pipeline.set_state(gst::State::Null);
+        return Err(error);
+    }
+
     tracing::info!(
         host,
         port,
@@ -1855,6 +1863,29 @@ static SENSOR_MODE: std::sync::OnceLock<Option<crate::camera::SensorMode>> =
 /// The sensor mode in force, or `None` when there is no camera or the switch did not take.
 pub fn sensor_mode() -> Option<crate::camera::SensorMode> {
     *SENSOR_MODE.get().unwrap_or(&None)
+}
+
+#[cfg(target_os = "linux")]
+fn verify_binned_isp_crop(frames: &Frames) -> Result<()> {
+    // A readback before STREAMON can miss a late format write from the 3A engine.
+    if !(0..4).any(|_| frames.next_frame().is_some()) {
+        return Err(anyhow!("no camera frame arrived for the binned ISP crop check"));
+    }
+    let (media, _) = find_sensor()?;
+    let output = std::process::Command::new("media-ctl")
+        .args(["-d", &media, "--get-v4l2", "\"rkisp-isp-subdev\":0"])
+        .output()
+        .context("could not read the active ISP sink crop")?;
+    let [left, top, width, height] = crate::camera::SensorMode::BINNED.isp_crop();
+    let expected = format!("crop:({left},{top})/{width}x{height}");
+    let actual = String::from_utf8_lossy(&output.stdout);
+    let applied = actual.split_whitespace().find(|token| token.starts_with("crop:"));
+    if !output.status.success() || applied.map(|crop| crop.trim_end_matches(']')) != Some(expected.as_str()) {
+        return Err(anyhow!("active ISP crop did not match {expected}: {} {}",
+            actual.trim(), String::from_utf8_lossy(&output.stderr).trim()));
+    }
+    tracing::info!(crop = %expected, "verified active ISP sink crop");
+    Ok(())
 }
 
 /// Select the readout for the current preview profile.

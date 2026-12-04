@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 from tf_image_sanitize import sanitize
@@ -78,6 +79,64 @@ rm -f /var/lib/wonderduck/ssh-keys-pending
 """
 
 
+class Progress:
+    """Report completed steps and byte progress without estimating unknown work."""
+
+    def __init__(self, steps):
+        self.steps = steps
+        self.started = time.monotonic()
+        self.step_started = self.started
+        self.number = 0
+        self.label = ""
+        self.fraction = None
+        self.lock = threading.Lock()
+        self.stop = threading.Event()
+        self.thread = threading.Thread(target=self._heartbeat, daemon=True)
+        self.thread.start()
+
+    @staticmethod
+    def _duration(seconds):
+        seconds = int(seconds)
+        hours, remainder = divmod(seconds, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        return "{:02d}:{:02d}:{:02d}".format(hours, minutes, seconds)
+
+    def _report(self):
+        now = time.monotonic()
+        fraction = self.fraction or 0.0
+        overall = min(100, int(((self.number - 1) + fraction) * 100 / self.steps))
+        detail = "进行中" if self.fraction is None else "{}%".format(int(fraction * 100))
+        print("[步骤 {}/{}] {} | 当前 {} | 总进度约 {}%（按步骤估算） | 本步骤 {} | 已用 {}".format(
+            self.number, self.steps, self.label, detail, overall,
+            self._duration(now - self.step_started), self._duration(now - self.started)), flush=True)
+
+    def begin(self, number, label):
+        with self.lock:
+            self.number = number
+            self.label = label
+            self.fraction = None
+            self.step_started = time.monotonic()
+            self._report()
+
+    def update(self, completed, total):
+        with self.lock:
+            self.fraction = min(0.99, max(0.0, completed / total)) if total else None
+
+    def _heartbeat(self):
+        while not self.stop.wait(5):
+            with self.lock:
+                if self.number:
+                    self._report()
+
+    def finish(self):
+        self.close()
+        print("总进度 100% | 总耗时 {}".format(self._duration(time.monotonic() - self.started)), flush=True)
+
+    def close(self):
+        self.stop.set()
+        self.thread.join()
+
+
 def run(args, *, capture=False, input_text=None, allowed=(0,)):
     result = subprocess.run([str(arg) for arg in args], input=input_text, text=True,
                             stdout=subprocess.PIPE if capture else None,
@@ -88,6 +147,40 @@ def run(args, *, capture=False, input_text=None, allowed=(0,)):
         raise RuntimeError("命令执行失败：{}{}".format(" ".join(map(str, args)),
                                                   "\n" + detail if detail else ""))
     return result
+
+
+def clone_filesystem(args, progress):
+    """Read e2image's block count while retaining its diagnostic output."""
+    command = [str(arg) for arg in args]
+    process = subprocess.Popen(command, stderr=subprocess.PIPE, env=dict(os.environ, LC_ALL="C"))
+    line = bytearray()
+
+    def report():
+        message = line.decode("utf-8", errors="replace").strip()
+        line.clear()
+        match = re.match(r"(?:Copying|Copied)\s+(\d+)\s*/\s*(\d+)\s+blocks", message)
+        if match:
+            progress.update(int(match.group(1)), int(match.group(2)))
+        elif message:
+            print(message, file=sys.stderr, flush=True)
+
+    try:
+        while True:
+            character = process.stderr.read(1)
+            if not character:
+                break
+            if character in (b"\r", b"\n"):
+                report()
+            else:
+                line.extend(character)
+        report()
+        if process.wait() != 0:
+            raise RuntimeError("命令执行失败：" + " ".join(command))
+    finally:
+        process.stderr.close()
+        if process.poll() is None:
+            process.terminate()
+            process.wait()
 
 
 def find_source():
@@ -402,7 +495,7 @@ def output_path(directory):
     raise RuntimeError("当天的备份文件名已用完")
 
 
-def copy_sparse(source, destination, offset, size):
+def copy_sparse(source, destination, offset, size, progress=None):
     with open(source, "rb", buffering=0) as src, open(destination, "r+b", buffering=0) as dst:
         position = 0
         while position < size:
@@ -413,6 +506,8 @@ def copy_sparse(source, destination, offset, size):
                     break
                 raise
             end = min(os.lseek(src.fileno(), start, os.SEEK_HOLE), size)
+            if progress:
+                progress.update(start, size)
             src.seek(start)
             dst.seek(offset + start)
             remaining = end - start
@@ -422,14 +517,19 @@ def copy_sparse(source, destination, offset, size):
                     raise RuntimeError("读取临时根文件系统时意外结束")
                 dst.write(data)
                 remaining -= len(data)
+                if progress:
+                    progress.update(end - remaining, size)
             position = end
+        if progress:
+            progress.update(size, size)
         dst.flush()
         os.fsync(dst.fileno())
 
 
-def verify_and_hash(image, root_image, offset, size):
+def verify_and_hash(image, root_image, offset, size, progress=None):
     image_hash, actual_root, expected_root = hashlib.sha256(), hashlib.sha256(), hashlib.sha256()
     with open(image, "rb") as disk, open(root_image, "rb") as root:
+        total = os.fstat(disk.fileno()).st_size + os.fstat(root.fileno()).st_size
         position = 0
         while True:
             data = disk.read(4 * MIB)
@@ -441,17 +541,22 @@ def verify_and_hash(image, root_image, offset, size):
             if start < end:
                 actual_root.update(data[start:end])
             position += len(data)
+            if progress:
+                progress.update(position, total)
         while True:
             data = root.read(4 * MIB)
             if not data:
                 break
             expected_root.update(data)
+            position += len(data)
+            if progress:
+                progress.update(position, total)
     if actual_root.digest() != expected_root.digest():
         raise RuntimeError("镜像根分区校验失败，备份未完成")
     return image_hash.hexdigest()
 
 
-def compress_image(image, expected_hash, compressor, owner):
+def compress_image(image, expected_hash, compressor, owner, progress=None):
     """Create and verify an additional gzip image without replacing existing files."""
     destination = Path(str(image) + ".gz")
     checksum = Path(str(destination) + ".sha256")
@@ -469,7 +574,10 @@ def compress_image(image, expected_hash, compressor, owner):
     published = False
     try:
         compressed_hash = hashlib.sha256()
-        print("正在压缩镜像……", flush=True)
+        if progress:
+            progress.begin(8, "压缩镜像（按读取量）")
+        else:
+            print("正在压缩镜像……", flush=True)
         with os.fdopen(fd, "wb") as output, image.open("rb", buffering=0) as source:
             process = subprocess.Popen(command, stdin=source, stdout=subprocess.PIPE)
             last_progress = time.monotonic()
@@ -480,8 +588,11 @@ def compress_image(image, expected_hash, compressor, owner):
                         break
                     output.write(data)
                     compressed_hash.update(data)
+                    if progress:
+                        # The compressor can read ahead while it still has output to write.
+                        progress.update(min(size - 1, source.tell()), size)
                     now = time.monotonic()
-                    if now - last_progress >= 5:
+                    if not progress and now - last_progress >= 5:
                         print("压缩进度：{}%".format(min(99, source.tell() * 100 // size)), flush=True)
                         last_progress = now
                 process.stdout.close()
@@ -500,7 +611,10 @@ def compress_image(image, expected_hash, compressor, owner):
                 process.stdout.close()
             output.flush()
             os.fsync(output.fileno())
-        print("压缩进度：100%；正在校验解压后的镜像……", flush=True)
+        if progress:
+            progress.begin(9, "校验压缩镜像")
+        else:
+            print("压缩进度：100%；正在校验解压后的镜像……", flush=True)
         restored_hash = hashlib.sha256()
         restored_size = 0
         last_progress = time.monotonic()
@@ -515,8 +629,10 @@ def compress_image(image, expected_hash, compressor, owner):
                     if restored_size > size:
                         raise RuntimeError("压缩镜像解压后超过原始大小")
                     restored_hash.update(data)
+                    if progress:
+                        progress.update(restored_size, size)
                     now = time.monotonic()
-                    if now - last_progress >= 5:
+                    if not progress and now - last_progress >= 5:
                         print("校验进度：{}%".format(min(99, restored_size * 100 // size)), flush=True)
                         last_progress = now
                 process.stdout.close()
@@ -535,7 +651,8 @@ def compress_image(image, expected_hash, compressor, owner):
                 process.stdout.close()
         if restored_size != size or restored_hash.hexdigest() != expected_hash:
             raise RuntimeError("压缩镜像解压后与原始镜像不一致")
-        print("校验进度：100%", flush=True)
+        if not progress:
+            print("校验进度：100%", flush=True)
         if all(value and value.isdigit() for value in owner):
             os.chown(partial, int(owner[0]), int(owner[1]))
         with checksum.open("x", encoding="ascii") as stream:
@@ -576,7 +693,7 @@ def save_table(image, table, root, root_sectors):
     run(["sfdisk", "--verify", image])
 
 
-def main():
+def run_backup(progress):
     parser = argparse.ArgumentParser(description="备份离线 GPT/ext4 TF 卡，输出可直接烧录的小镜像")
     parser.add_argument("source", nargs="?", help="TF 整盘设备或现有磁盘镜像；省略时自动检测可移动磁盘")
     parser.add_argument("--output-dir", default=".", help="输出目录，默认为当前目录")
@@ -593,6 +710,7 @@ def main():
     output_dir = Path(args.output_dir).resolve(strict=True)
     if not output_dir.is_dir():
         raise RuntimeError("输出路径不是目录")
+    progress.begin(1, "检查备份源和分区")
     source, block_device = prepare_source(Path(args.source) if args.source else find_source(), output_dir)
     table, root = partition_table(source, block_device)
     destination = output_path(output_dir)
@@ -602,13 +720,15 @@ def main():
         with tempfile.TemporaryDirectory(prefix="tf-image-backup-") as temp:
             tempdir = Path(temp)
             filesystem = tempdir / "rootfs.img"
+            progress.begin(2, "复制源卡根文件系统")
             print("复制已使用的 ext4 数据块，不修改源卡……", flush=True)
             clone = ["e2image", "-r", "-a", "-p"]
             clone += [root["node"], filesystem] if block_device else ["-o", root["start"] * SECTOR, source, filesystem]
-            run(clone)
+            clone_filesystem(clone, progress)
             blocks, block_size = filesystem_geometry(filesystem)
             os.truncate(filesystem, blocks * block_size)
             run(["e2fsck", "-f", "-p", filesystem], allowed=(0, 1))
+            progress.begin(3, "清理个人数据并准备镜像")
             print("清理镜像副本中的私人网络、蓝牙配对和 SSH 身份……", flush=True)
             sanitize(filesystem, tempdir, debugfs, write_file)
             install_expand_once(filesystem, tempdir)
@@ -622,6 +742,7 @@ def main():
             os.truncate(cleaned, blocks * block_size)
             filesystem.unlink()
             filesystem = cleaned
+            progress.begin(4, "检查并缩小根文件系统")
             run(["e2fsck", "-f", "-n", filesystem])
             previous_target = None
             for _ in range(8):
@@ -648,6 +769,7 @@ def main():
             needed = total_sectors * SECTOR
             if shutil.disk_usage(output_dir).free < needed:
                 raise RuntimeError("输出目录可用空间不足，至少需要 {:.2f} GiB".format(needed / 2**30))
+            progress.begin(5, "创建镜像及分区表")
             fd, path = tempfile.mkstemp(prefix="." + destination.name + ".", suffix=".partial", dir=output_dir)
             partial = Path(path)
             with os.fdopen(fd, "wb") as out, open(source, "rb") as original:
@@ -658,11 +780,14 @@ def main():
                         raise RuntimeError("读取源磁盘启动区域时意外结束")
                     out.write(data)
                     remaining -= len(data)
+                    progress.update(offset - remaining, offset)
                 out.truncate(needed)
             save_table(partial, table, root, size // SECTOR)
             print("写入缩小后的根分区并校验……", flush=True)
-            copy_sparse(filesystem, partial, offset, size)
-            digest = verify_and_hash(partial, filesystem, offset, size)
+            progress.begin(6, "写入根分区（按逻辑位置）")
+            copy_sparse(filesystem, partial, offset, size, progress)
+            progress.begin(7, "校验原始镜像和根分区")
+            digest = verify_and_hash(partial, filesystem, offset, size, progress)
             owner = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
             if all(value and value.isdigit() for value in owner):
                 os.chown(partial, int(owner[0]), int(owner[1]))
@@ -677,14 +802,23 @@ def main():
             print("原始镜像：{}（{:.2f} GiB）".format(destination, needed / 2**30), flush=True)
             print("校验文件：{}".format(checksum), flush=True)
             try:
-                compress_image(destination, digest, compressor, owner)
+                compress_image(destination, digest, compressor, owner, progress)
             except BaseException:
                 print("压缩未完成，原始镜像仍已保留：{}".format(destination), file=sys.stderr, flush=True)
                 raise
             print("备份完成。", flush=True)
+            progress.finish()
     finally:
         if partial and partial.exists():
             partial.unlink()
+
+
+def main():
+    progress = Progress(9)
+    try:
+        run_backup(progress)
+    finally:
+        progress.close()
 
 
 if __name__ == "__main__":

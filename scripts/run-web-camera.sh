@@ -88,6 +88,33 @@ if [ -z "$rotation_set" ]; then
   set -- --rotate 0 "$@"
 fi
 
+# The Rockchip 3A engine sets the ISP format and crop during its first prepare.
+# Let it finish before mediad applies the camera profile's crop. Type=simple
+# reports the unit active before the engine is ready to receive STREAMON.
+quality=$(awk '
+  /^[[:space:]]*\[/ { media = $0 ~ /^[[:space:]]*\[media\]/ }
+  media && /^[[:space:]]*quality[[:space:]]*=/ { split($0, fields, "\""); print fields[2]; exit }
+' /etc/robot/robotd.toml)
+if [ "$quality" = 960p30 ] && systemctl is-enabled --quiet rkaiq_3A.service 2>/dev/null; then
+  ready=0
+  attempt=0
+  while [ "$attempt" -lt 16 ]; do
+    pid=$(systemctl show -p MainPID --value rkaiq_3A.service) || break
+    if [ "${pid:-0}" -gt 0 ] && journalctl -b -u rkaiq_3A.service "_PID=$pid" \
+        --grep='wait stream start event\.\.\.$' -n 1 -o cat --no-pager 2>/dev/null | grep -q .; then
+      ready=1
+      break
+    fi
+    attempt=$((attempt + 1))
+    sleep 0.25
+  done
+  if [ "$ready" -eq 1 ]; then
+    printf '%s\n' 'RKISP 3A prepared; applying the camera crop' >&2
+  else
+    printf '%s\n' 'RKISP 3A readiness was not reported; starting camera capture' >&2
+  fi
+fi
+
 : "${WEBRTCSINK_SIGNALLING_SERVER_LOG:=info,gst_plugin_webrtc_signalling::server=warn}"
 export WEBRTCSINK_SIGNALLING_SERVER_LOG
 

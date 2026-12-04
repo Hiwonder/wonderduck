@@ -353,7 +353,40 @@ class SoftwareUpdateTests(unittest.TestCase):
             actual = UPDATE.prepare_release(runtime, UPDATE.SOURCES['1'], '0.1.6', self.stage,
                                             report, UPDATE.TEXT['en'])
         self.assertEqual(actual, manifest)
-        self.assertEqual(report.call_args_list[1].kwargs, {'progress': 100})
+        finished = report.call_args_list[1].kwargs
+        self.assertEqual(finished['progress'], 100)
+        self.assertEqual(finished['source'], 'github')
+        self.assertEqual(finished['received_bytes'], finished['total_bytes'])
+
+    def test_archive_retries_truncated_transfers(self):
+        runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))
+
+        class Response(io.BytesIO):
+            def __init__(self, body, status, content_range=None):
+                super().__init__(body)
+                self.status = status
+                self.headers = {'Content-Range': content_range}
+
+        for name, second, success in (
+            ('resume', Response(b'def', 206, 'bytes 3-5/6'), True),
+            ('restart', Response(b'abcdef', 200), True),
+            ('wrong offset', Response(b'def', 206, 'bytes 2-4/6'), False),
+        ):
+            with self.subTest(name=name):
+                output = self.stage / name
+                retry = Mock()
+                with patch.object(runtime, 'urlopen', side_effect=[Response(b'abc', 200), second]) as request, \
+                        patch.object(runtime.time, 'sleep'), redirect_stdout(io.StringIO()):
+                    if success:
+                        runtime.download('https://example.com/release', output, 6, 6, progress=True,
+                                         retry_callback=retry)
+                        self.assertEqual(output.read_bytes(), b'abcdef')
+                    else:
+                        with self.assertRaisesRegex(ValueError, '续传响应与发布清单不一致'):
+                            runtime.download('https://example.com/release', output, 6, 6,
+                                             retry_callback=retry)
+                retry.assert_called_once_with(3, 6, 2)
+                self.assertEqual(request.call_args.args[0].get_header('Range'), 'bytes=3-')
 
     def test_web_check_returns_notes_for_the_verified_release(self):
         (self.root / '.git').mkdir()

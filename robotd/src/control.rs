@@ -697,9 +697,7 @@ impl Controller {
         }
     }
 
-    /// Start a one-shot ground pick. The prototype gates the trigger on nothing but the
-    /// network existing and the move not already running — a pick can even preempt a kick's
-    /// tail, and that stays as it was.
+    /// Start a one-shot ground pick from the standing posture.
     pub fn start_ground_pick(&mut self) -> Result<(), &'static str> {
         if self.skill_recovering() {
             return Err("recovering after a skill timed out");
@@ -709,6 +707,9 @@ impl Controller {
         }
         if self.seat_transition_active() {
             return Err("a sit or stand transition is running");
+        }
+        if self.sit != Sit::Up {
+            return Err("stand up before starting this skill");
         }
         if !self.policy.has_ground_pick() {
             return Err("no ground-pick policy loaded");
@@ -1444,7 +1445,12 @@ mod skill_tests {
         controller.observe_seat(Some(&sensors), PERIOD);
         assert!(controller.is_seated());
         assert_eq!(controller.active_skill_name(), None);
+        assert_eq!(controller.start_ground_pick(), Err("stand up before starting this skill"));
+        assert_eq!(controller.active_skill_name(), None);
         assert_eq!(controller.sit_toggle(), Ok("stand"));
+        assert_eq!(controller.start_ground_pick(), Err("a sit or stand transition is running"));
+        controller.sit = Sit::Up;
+        assert_eq!(controller.start_ground_pick(), Ok(()));
     }
 
     #[test]
