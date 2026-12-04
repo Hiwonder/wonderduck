@@ -23,9 +23,9 @@
 
 ## Product Philosophy
 
-**Unlike consumer entertainment robots with fixed features and locked-down software, WonderDuck is a full-stack open-source bipedal robotics platform built for embodied AI research, university teaching, and custom engineering.** True embodied AI shouldn't stay locked inside closed black-box hardware or fragile lab prototypes. **WonderDuck** was engineered around a single conviction: **developers, researchers, and students deserve a bipedal robot that works out of the box yet opens every layer of its engineering stack.**
+**Unlike consumer entertainment robots with fixed features and closed-source software, WonderDuck is a full-stack open-source bipedal robotics platform built for embodied AI learning and research.** Embodied AI and bipedal reinforcement learning (RL) shouldn't stay locked behind closed black-box hardware or steep research barriers. From day one, **WonderDuck** was built around one conviction: **ship fully assembled and ready out of the box, while genuinely open-sourcing every layer from mechanics, hardware, and firmware to the RL training stack.**
 
-Rather than toy kits that hide firmware or research platforms that cost tens of thousands of dollars, WonderDuck ships **fully assembled and factory-calibrated** while open-sourcing its **3D mechanical CAD, PCB schematics, onboard Rust real-time runtime, web debugging console, and GPU-accelerated MuJoCo Warp reinforcement learning pipeline**. You can unbox it in minutes, try built-in policies in your browser, train new behaviors on a GPU, validate in **WonderRL**, and deploy ONNX models straight to the physical robot at 50 Hz.
+We are not selling a mass-market consumer toy, nor a DIY kit that takes days to assemble — WonderDuck ships **fully assembled and factory-calibrated with built-in motions**, while fully open-sourcing its **3D mechanical CAD, PCB schematics, onboard Rust real-time runtime, web debugging console, and GPU-accelerated MuJoCo Warp reinforcement learning pipeline**. Developers can unbox it in minutes, try built-in policies in their browser, train brand-new gaits and behaviors, and seamlessly deploy `.onnx` policies straight to the real robot. And because the 3D mechanical design is completely open source, you can 3D-print your own custom shells, styling, and colorways to build an embodied AI robot that is truly yours!
 
 ---
 
