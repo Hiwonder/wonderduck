@@ -254,9 +254,12 @@ This Rust workspace contains the robot's onboard services, hardware drivers, and
 
 ## TODO
 
-- [ ] 
-- [ ] 
-- [ ] 
+- [ ] Autonomous soccer kicking
+- [ ] Autonomous pickup
+- [ ] Roller-skating mode
+- [ ] Unlock more motions
+- [ ] Advanced edition with movable wings and a PS3 controller, planned for December 10
+- [ ] Large AI model integration
 
 ---
 
