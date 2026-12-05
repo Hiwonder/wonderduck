@@ -1747,7 +1747,7 @@ async fn run_robotd() -> ExitCode {
         state.wing_flap_enabled.store(
             device_version::supports_wing_flap(Path::new(device_version::PATH)), Ordering::Release);
     }
-    state.obstacle = Arc::new(obstacle::Shared::new(tof_enabled));
+    state.obstacle = Arc::new(obstacle::Shared::new(tof_enabled, &params_path));
     state.status_bus_fault.store(status_fault_at_startup, Ordering::Release);
     state.low_voltage_lock = low_voltage_lock;
     state.low_voltage.use_prompt_marker = physical_status_bus;
@@ -9120,6 +9120,24 @@ async fn handle_session(
                 }
                 continue;
             }
+        }
+
+        if let Ok(proto::Call::RobotCalibrateTof(params)) = &call {
+            if let Some(id) = request.id.clone() {
+                let shared = Arc::clone(&state.obstacle);
+                let reference_mm = params.reference_mm;
+                let result = tokio::task::spawn_blocking(move || shared.calibrate(reference_mm)).await;
+                let result = match result {
+                    Ok(Ok(())) => proto::IntentResult::accepted(),
+                    Ok(Err(reason)) => proto::IntentResult::refused(reason),
+                    Err(error) => {
+                        tracing::warn!(%error, "ToF calibration task failed");
+                        proto::IntentResult::refused("无法保存 ToF 校准")
+                    }
+                };
+                write_line(&mut write_half, &proto::Response::ok(Some(id), &result)).await?;
+            }
+            continue;
         }
 
         if let Ok(proto::Call::RobotLowVoltageRearm) = &call {

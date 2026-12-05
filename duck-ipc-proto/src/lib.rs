@@ -125,6 +125,8 @@ pub mod method {
     pub const ROBOT_PRECISION_MOVE: &str = "robot.precisionMove";
     /// Current single-zone distance and obstacle-assistance state.
     pub const ROBOT_OBSTACLE_STATUS: &str = "robot.obstacleStatus";
+    /// Calibrate the single-zone distance against a known target distance.
+    pub const ROBOT_CALIBRATE_TOF: &str = "robot.calibrateTof";
     /// Set the robot-wide obstacle-assistance setting.
     pub const ROBOT_SET_OBSTACLE: &str = "robot.setObstacle";
     /// Read the low-voltage protection settings.
@@ -362,6 +364,7 @@ pub enum Call {
     /// Start or cancel a precision movement. Discrete; send as a request.
     RobotPrecisionMove(PrecisionMoveParams),
     RobotObstacleStatus,
+    RobotCalibrateTof(TofCalibrationParams),
     RobotSetObstacle(ObstacleParams),
     RobotLowVoltageStatus,
     RobotLowVoltageRearm,
@@ -468,6 +471,7 @@ impl Call {
             Call::RobotManualSpeed(_) => method::ROBOT_MANUAL_SPEED,
             Call::RobotPrecisionMove(_) => method::ROBOT_PRECISION_MOVE,
             Call::RobotObstacleStatus => method::ROBOT_OBSTACLE_STATUS,
+            Call::RobotCalibrateTof(_) => method::ROBOT_CALIBRATE_TOF,
             Call::RobotSetObstacle(_) => method::ROBOT_SET_OBSTACLE,
             Call::RobotLowVoltageStatus => method::ROBOT_LOW_VOLTAGE_STATUS,
             Call::RobotLowVoltageRearm => method::ROBOT_LOW_VOLTAGE_REARM,
@@ -532,6 +536,7 @@ impl Call {
             | Call::RobotMode
             | Call::RobotManualSpeed(_)
             | Call::RobotObstacleStatus
+            | Call::RobotCalibrateTof(_)
             | Call::RobotLowVoltageStatus
             | Call::RobotLowVoltageRearm => (Robot, Prompt),
 
@@ -591,6 +596,7 @@ impl Call {
             Call::RobotHumanControl(p) => encode(p),
             Call::RobotMaintenance(p) => encode(p),
             Call::RobotSetObstacle(p) => encode(p),
+            Call::RobotCalibrateTof(p) => encode(p),
             Call::RobotSetLowVoltage(p) => encode(p),
             Call::RobotHead(p) => encode(p),
             Call::RobotHeadTracking(p) => encode(p),
@@ -662,6 +668,7 @@ impl Call {
             method::ROBOT_MANUAL_SPEED => Call::RobotManualSpeed(decode(params)?),
             method::ROBOT_PRECISION_MOVE => Call::RobotPrecisionMove(decode(params)?),
             method::ROBOT_OBSTACLE_STATUS => Call::RobotObstacleStatus,
+            method::ROBOT_CALIBRATE_TOF => Call::RobotCalibrateTof(decode(params)?),
             method::ROBOT_SET_OBSTACLE => Call::RobotSetObstacle(decode(params)?),
             method::ROBOT_LOW_VOLTAGE_STATUS => Call::RobotLowVoltageStatus,
             method::ROBOT_LOW_VOLTAGE_REARM => Call::RobotLowVoltageRearm,
@@ -1215,6 +1222,12 @@ pub struct ObstacleStatus {
     pub threshold_mm: u32,
     pub clear_delay_ms: u32,
     pub active: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TofCalibrationParams {
+    pub reference_mm: u32,
 }
 
 pub const LOW_VOLTAGE_MIN_THRESHOLD_V: f64 = 5.0;

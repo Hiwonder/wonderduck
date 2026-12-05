@@ -1,10 +1,11 @@
 //! Single-zone range input and robot-wide walking assistance.
 
-use std::io;
-use std::path::Path;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use duck_ipc_proto as proto;
@@ -14,6 +15,7 @@ use tokio::task::JoinHandle;
 
 const MIN_DISTANCE_MM: u32 = 20;
 const MAX_DISTANCE_MM: u32 = 2500;
+const MAX_OFFSET_MM: i32 = (MAX_DISTANCE_MM - MIN_DISTANCE_MM) as i32;
 const READING_MAX_AGE_NS: u64 = 800_000_000;
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -44,6 +46,8 @@ pub struct Shared {
     setting: ArcSwap<proto::ObstacleParams>,
     reading: ArcSwapOption<Reading>,
     active: AtomicBool,
+    offset_mm: AtomicI32,
+    calibration_path: Mutex<Option<PathBuf>>,
 }
 
 impl Default for Shared {
@@ -53,13 +57,34 @@ impl Default for Shared {
             setting: ArcSwap::from_pointee(proto::ObstacleParams::default()),
             reading: ArcSwapOption::empty(),
             active: AtomicBool::new(false),
+            offset_mm: AtomicI32::new(0),
+            calibration_path: Mutex::new(None),
         }
     }
 }
 
 impl Shared {
-    pub fn new(sensor_enabled: bool) -> Self {
-        Self { sensor_enabled, ..Self::default() }
+    pub fn new(sensor_enabled: bool, params_path: &Path) -> Self {
+        let path = params_path.with_extension("tof-offset-mm");
+        let offset_mm = fs::read_to_string(&path)
+            .and_then(|text| text.trim().parse::<i32>().ok()
+                .filter(|offset| (-MAX_OFFSET_MM..=MAX_OFFSET_MM).contains(offset))
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid ToF offset")));
+        let offset_mm = match offset_mm {
+            Ok(offset) => offset,
+            Err(error) => {
+                if error.kind() != io::ErrorKind::NotFound {
+                    tracing::warn!(%error, path = %path.display(), "could not load ToF calibration");
+                }
+                0
+            }
+        };
+        Self {
+            sensor_enabled,
+            offset_mm: AtomicI32::new(offset_mm),
+            calibration_path: Mutex::new(Some(path)),
+            ..Self::default()
+        }
     }
 
     pub fn sensor_enabled(&self) -> bool {
@@ -92,7 +117,44 @@ impl Shared {
     /// Keep fresh invalid frames distinct from absent/stale frames for scan timing.
     pub fn frame(&self, now_ns: u64) -> Option<(Option<u32>, u64)> {
         let reading = self.reading.load();
-        Self::reading_frame(reading.as_deref()?, now_ns)
+        self.corrected_frame(reading.as_deref()?, now_ns)
+    }
+
+    fn corrected_frame(&self, reading: &Reading, now_ns: u64) -> Option<(Option<u32>, u64)> {
+        let (distance, stamp) = Self::reading_frame(reading, now_ns)?;
+        let offset = self.offset_mm.load(Ordering::Relaxed);
+        Some((distance.map(|mm| (mm as i32 + offset)
+            .clamp(MIN_DISTANCE_MM as i32, MAX_DISTANCE_MM as i32) as u32), stamp))
+    }
+
+    pub fn calibrate(&self, reference_mm: u32) -> Result<(), &'static str> {
+        if !(MIN_DISTANCE_MM..=MAX_DISTANCE_MM).contains(&reference_mm) {
+            return Err("实际距离须在 2 至 250 cm 之间");
+        }
+        let path = self.calibration_path.lock().map_err(|_| "无法保存 ToF 校准")?;
+        let Some(path) = path.as_deref() else {
+            return Err("无法保存 ToF 校准");
+        };
+        let reading = self.reading.load();
+        let distance = reading.as_deref().filter(|_| self.sensor_enabled)
+            .and_then(|reading| Self::reading_frame(reading, proto::clock::monotonic_ns()))
+            .and_then(|(distance, _)| distance)
+            .ok_or("当前没有有效的 ToF 距离，请放好物体后重试")?;
+        let offset = reference_mm as i32 - distance as i32;
+        let pending = path.with_extension("tof-offset-mm.tmp");
+        let write = || -> io::Result<()> {
+            let mut file = fs::File::create(&pending)?;
+            writeln!(file, "{offset}")?;
+            file.sync_all()?;
+            fs::rename(&pending, path)
+        };
+        if let Err(error) = write() {
+            tracing::warn!(%error, path = %path.display(), "could not save ToF calibration");
+            let _ = fs::remove_file(&pending);
+            return Err("无法保存 ToF 校准");
+        }
+        self.offset_mm.store(offset, Ordering::Relaxed);
+        Ok(())
     }
 
     fn reading_frame(reading: &Reading, now_ns: u64) -> Option<(Option<u32>, u64)> {
@@ -102,8 +164,10 @@ impl Shared {
         {
             return None;
         }
-        Some((reading.distance_mm
-            .filter(|distance| (MIN_DISTANCE_MM..=MAX_DISTANCE_MM).contains(distance)),
+        Some((reading.distance_mm.filter(|distance| {
+            reading.sensor_status == proto::DistanceSensorStatus::Valid
+                && (MIN_DISTANCE_MM..=MAX_DISTANCE_MM).contains(distance)
+        }),
             reading.sampled_monotonic_ns))
     }
 
@@ -141,7 +205,7 @@ impl Shared {
         let reading = reading.as_deref();
         proto::ObstacleStatus {
             distance_mm: reading
-                .and_then(|reading| Self::reading_frame(reading, now_ns))
+                .and_then(|reading| self.corrected_frame(reading, now_ns))
                 .and_then(|(distance, _)| distance),
             sensor_status: if self.sensor_enabled {
                 Self::sensor_status(reading, now_ns)
@@ -293,4 +357,40 @@ async fn run_sensor_at(shared: Arc<Shared>, launcher: &Path, config: SensorConfi
         tracing::warn!(%error, "single-zone sensor diagnostic task failed");
     }
     Err(io::Error::other(format!("sensor process exited: {status}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto::DistanceSensorStatus;
+
+    #[test]
+    fn calibration_uses_fresh_unadjusted_distance_and_is_restored_from_disk() {
+        let now = proto::clock::monotonic_ns();
+        let config = std::env::temp_dir().join(format!("robotd-tof-{}-{now}.toml", std::process::id()));
+        let shared = Shared::new(true, &config);
+        let set_reading = |status, stamp| {
+            shared.reading.store(Some(Arc::new(Reading {
+                distance_mm: Some(183),
+                sensor_status: status,
+                sampled_monotonic_ns: stamp,
+                _raw_distance_mm: None,
+            })));
+        };
+        assert!(shared.calibrate(200).is_err());
+        set_reading(DistanceSensorStatus::Valid, now);
+        shared.calibrate(200).unwrap();
+        assert_eq!(shared.status(now).distance_mm, Some(200));
+        set_reading(DistanceSensorStatus::Valid, proto::clock::monotonic_ns());
+        shared.calibrate(210).unwrap();
+        assert_eq!(shared.distance(proto::clock::monotonic_ns()), Some(210));
+        set_reading(DistanceSensorStatus::Invalid, proto::clock::monotonic_ns());
+        assert!(shared.calibrate(200).is_err());
+        assert_eq!(shared.distance(proto::clock::monotonic_ns()), None);
+        set_reading(DistanceSensorStatus::Valid, 1);
+        assert!(shared.calibrate(200).is_err());
+        let restarted = Shared::new(true, &config);
+        assert_eq!(restarted.offset_mm.load(Ordering::Relaxed), 27);
+        fs::remove_file(config.with_extension("tof-offset-mm")).unwrap();
+    }
 }
