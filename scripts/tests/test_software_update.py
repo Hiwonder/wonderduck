@@ -1,3 +1,4 @@
+import builtins
 import errno
 import fcntl
 import hashlib
@@ -56,6 +57,37 @@ class SoftwareUpdateTests(unittest.TestCase):
             return replace(source, target)
 
         return patch.object(UPDATE.os, 'replace', side_effect=replace_file)
+
+    def test_previous_version_uses_legacy_install_marker(self):
+        original_import = builtins.__import__
+
+        def legacy_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == 'app.system.runtime_config' and 'software_version' in fromlist:
+                raise ImportError('legacy Studio has no software_version')
+            return original_import(name, globals, locals, fromlist, level)
+
+        marker = self.root / '.runtime-release.json'
+        with patch('builtins.__import__', side_effect=legacy_import):
+            self.assertIsNone(UPDATE.previous_version())
+            marker.write_text(json.dumps({'install_status': 'installed', 'tag': 'v0.1.4', 'version': '0.1.4'}))
+            self.assertEqual(UPDATE.previous_version(), '0.1.4')
+            marker.write_text(json.dumps({'install_status': 'installing', 'tag': 'v0.1.4', 'version': '0.1.4'}))
+            self.assertIsNone(UPDATE.previous_version())
+            marker.write_text(json.dumps({'install_status': 'installed', 'tag': 'v0.1.5', 'version': '0.1.4'}))
+            self.assertIsNone(UPDATE.previous_version())
+
+    def test_source_without_version_installs_latest_from_that_source(self):
+        (self.root / '.git').mkdir()
+        for name, source in (('gitee', UPDATE.SOURCES['2']), ('github', UPDATE.SOURCES['1'])):
+            with self.subTest(source=name), \
+                    patch.object(sys, 'argv', ['update.py', '--source', name, '--lang', 'zh']), \
+                    patch.object(UPDATE, 'latest_release', return_value='0.1.6') as latest, \
+                    patch.object(UPDATE, 'install', return_value=0) as install, \
+                    patch('builtins.input', side_effect=AssertionError('unexpected prompt')), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(UPDATE.main(), 0)
+                latest.assert_called_once_with(source, 'main')
+                self.assertEqual(install.call_args.args[:4], (source, '0.1.6', UPDATE.TEXT['zh'], 'main'))
 
     def boot(self):
         return UPDATE.recover_at_start()

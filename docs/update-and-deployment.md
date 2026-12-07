@@ -22,31 +22,13 @@ On a device with offline updates installed, you can also pass both local file pa
 python3 ~/wonderduck/scripts/update.py --lang en --offline /path/to/wonderduck-source.tar /path/to/wonderduck-build.tar
 ```
 
-### Manage multiple devices
-
-Run the standalone [WonderDuck Device Manager](http://192.168.35.236:3000/wonderduck/wonderduck_ota) on a Windows or Linux computer. The page discovers WD devices on the LAN and reads their software versions. With a Wi-Fi adapter it also lists nearby WD hotspots. Wi-Fi setup runs one device at a time, and devices on the LAN can update in parallel.
-
-For devices on another routed subnet, enter a device IP address or subnet (for example `192.168.36.0/24`) in **Scan ranges**, then select **Scan devices**. The manager remembers the range.
-
-Under **Device data**, choose **Motion policy model** or **Other settings** and select one device to export a package. Load the package and select multiple devices to apply it. Settings packages contain Studio settings, action groups, and IMU and ToF calibration; devices rest before applying calibration. The page shows each device's result and the number of items applied if an operation fails.
-
 ### Studio versions earlier than 0.2.0
 
-Update from the device terminal. Select **Rest** in Studio and wait for it to finish.
-
-For **WonderDuck 0.1.4**, run the following command to update to **0.1.6**.
+Update from the device terminal. Select **Rest** in Studio, wait for it to finish, then run the command below. It uses an updater compatible with older images and automatically installs the latest stable release from GitHub.
 
 ```bash
-python3 <(curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/Hiwonder/wonderduck/v0.1.5/scripts/update.py) --lang en --source github --version 0.1.6
+printf '1\n\n' | python3 <(curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/Hiwonder/wonderduck/fd193ff1996cc9f55b68902184aae66e29f17674/scripts/update.py) --lang en
 ```
-
-For other versions, run the interactive command.
-
-```bash
-python3 <(curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/Hiwonder/wonderduck/main/scripts/update.py) --lang en
-```
-
-Select **1 (GitHub)**. Enter a version or press Enter for the latest stable release.
 
 Installation updates the startup configuration and preserves device calibration, models, and action groups. If a local file conflicts with the new version, the update stops and keeps the original file. Resolve the conflict and run the commands again.
 
