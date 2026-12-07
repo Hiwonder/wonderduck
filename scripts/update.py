@@ -826,9 +826,23 @@ def previous_version():
     sys.path.insert(0, str(ROOT / 'extensions/wonderduck_studio/console'))
     try:
         from app.system.runtime_config import software_version
+    except ImportError:
+        software_version = None
     finally:
         sys.path.pop(0)
-    return software_version(ROOT)
+    if software_version is not None:
+        return software_version(ROOT)
+    try:
+        marker = json.loads((ROOT / '.runtime-release.json').read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not isinstance(marker, dict) or marker.get('install_status') != 'installed':
+        return None
+    version = marker.get('version')
+    if (not isinstance(version, str) or marker.get('tag') != 'v' + version
+            or not any(pattern.fullmatch(version) for pattern in VERSION_PATTERNS.values())):
+        return None
+    return version
 
 
 def discard_backup(record, text):
@@ -1317,7 +1331,7 @@ def main():
         finally:
             if cleanup_upload:
                 finish_offline_upload(uploaded, result == 0)
-    if args.check or args.version or args.preflight:
+    if args.check or args.version is not None or args.preflight or args.source:
         if not args.source:
             parser.error('--source is required for non-interactive updates')
         source = SOURCES['1' if args.source == 'github' else '2']
@@ -1337,9 +1351,14 @@ def main():
             if args.preflight:
                 check_worktrees(text)
                 return 0
-            version = parse_version(args.version, args.channel)
-            if not version:
-                raise ValueError(text[prefix + 'version_invalid'])
+            if args.version is not None:
+                version = parse_version(args.version, args.channel)
+                if not version:
+                    raise ValueError(text[prefix + 'version_invalid'])
+            else:
+                print(text[prefix + 'latest_search'], flush=True)
+                version = latest_release(source, args.channel)
+                print(text['version_selected'].format(version), flush=True)
             if args.job_id and not re.fullmatch(r'[0-9a-f]{16}', args.job_id):
                 raise ValueError('更新任务编号无效')
             if args.expected_sha256 is not None and not re.fullmatch(r'[0-9a-f]{64}', args.expected_sha256):

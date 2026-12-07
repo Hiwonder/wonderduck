@@ -22,31 +22,13 @@
 python3 ~/wonderduck/scripts/update.py --lang zh --offline /path/to/wonderduck-source.tar /path/to/wonderduck-build.tar
 ```
 
-### 多设备管理
-
-在 Windows 或 Linux 电脑上运行独立的 [WonderDuck 设备管理](http://192.168.35.236:3000/wonderduck/wonderduck_ota) 程序。页面扫描局域网上的 WD 设备并读取软件版本。电脑有 Wi-Fi 网卡时，也会列出附近的 WD 热点。批量配网逐台执行，加入局域网后可并行离线更新。
-
-设备位于其他可路由网段时，在「扫描网段」中填写设备 IP 或网段（例如 `192.168.36.0/24`），再点击「扫描设备」。页面会记住填写的网段。
-
-在「设备文件更新」中选择「策略模型」或「其他参数」，选中一台设备导出数据包。加载数据包后，可选中多台设备批量应用。参数包包含 Studio 设置、动作组、IMU 和 ToF 标定；应用标定时设备会先休息。页面会显示每台设备的处理结果，失败时显示已应用的数量。
-
 ### Studio 0.2.0 之前的版本
 
-通过设备终端更新。先在 Studio 点击「休息」并等待完成，然后打开设备终端。
-
-软件版本为 **WonderDuck 0.1.4** 时，运行以下命令升级到 **0.1.6**。
+通过设备终端更新。先在 Studio 点击「休息」并等待完成，然后运行以下命令。命令使用兼容旧镜像的更新程序，自动从 Gitee 安装最新正式版。
 
 ```bash
-python3 <(curl -fsSL --connect-timeout 10 https://gitee.com/hiwonder_official/wonderduck/raw/v0.1.5/scripts/update.py) --lang zh --source gitee --version 0.1.6
+printf '2\n\n' | python3 <(curl -fsSL --connect-timeout 10 https://gitee.com/hiwonder_official/wonderduck/raw/v0.1.5/scripts/update.py) --lang zh
 ```
-
-其他版本可以使用以下交互式命令。
-
-```bash
-python3 <(curl -fsSL --connect-timeout 10 https://gitee.com/hiwonder_official/wonderduck/raw/main/scripts/update.py) --lang zh
-```
-
-选择 **2（Gitee）**。输入版本号，或直接回车安装最新正式版。
 
 安装时会覆盖开机启动配置，保留设备标定、模型和动作组。如果本地文件与新版本冲突，更新会停止并提示，原文件会保留。处理问题后可重新执行更新命令。
 
