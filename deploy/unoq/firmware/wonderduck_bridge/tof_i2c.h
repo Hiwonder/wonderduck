@@ -117,6 +117,16 @@ public:
         bus().begin();
     }
 
+    static bool transfer_channel(uint8_t channel, const uint8_t *output, size_t written,
+                                 uint8_t *input, size_t read) {
+        if (channel >= 4) {
+            return false;
+        }
+        const uint8_t selection = 1u << channel;
+        return bus().transfer(0x71, &selection, 1, nullptr, 0) &&
+               bus().transfer(0x29, output, written, input, read);
+    }
+
     static bool transfer(const uint8_t *output, size_t written, uint8_t *input, size_t read) {
         constexpr uint8_t mux = 0x71;
         constexpr uint32_t probe_interval_ms = 1000;

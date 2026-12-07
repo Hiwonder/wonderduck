@@ -6,6 +6,9 @@ root=$(CDPATH= cd -- "$board/../.." && pwd)
 cd "$root"
 set -a
 . "$board/board.env"
+if [ -r /etc/robot/unoq-expansion.env ]; then
+    . /etc/robot/unoq-expansion.env
+fi
 set +a
 
 export PYTHONPATH="$board:$board/python${PYTHONPATH:+:$PYTHONPATH}"

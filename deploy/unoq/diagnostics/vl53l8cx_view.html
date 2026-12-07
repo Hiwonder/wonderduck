@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VL53L8CX 距离视图</title>
+<style>
+  :root { color-scheme: dark; font-family: "Inter", system-ui, sans-serif; color: #e4edf8; background: #0b1321; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: clamp(16px, 4vw, 48px); }
+  main { max-width: 1180px; margin: auto; }
+  header, .panel-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+  h1 { font-size: clamp(22px, 4vw, 32px); margin: 0; letter-spacing: -.03em; }
+  h2 { font-size: 16px; margin: 0; }
+  .subtitle { color: #a5b8cf; margin: 6px 0 0; font-size: 14px; }
+  #status { color: #8ed4fb; text-align: right; font-size: 14px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(216px, 1fr); gap: 16px; margin-top: 24px; }
+  .panel { min-width: 0; border: 1px solid #263750; border-radius: 14px; padding: 18px; background: #111d2e; }
+  button { font: inherit; font-size: 13px; background: #20324b; color: #e4edf8; padding: 7px 11px; border: 1px solid #3a516f; border-radius: 7px; cursor: pointer; }
+  canvas { display: block; width: 100%; height: clamp(290px, 54vh, 570px); margin: 14px 0 10px; border-radius: 9px; background: #0b1526; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  .hint { color: #a5b8cf; font-size: 13px; margin: 0; }
+  #zones { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 2px; margin: 14px 0; }
+  #zones span { display: grid; place-items: center; aspect-ratio: 1; border-radius: 3px; font-size: clamp(8px, 1.04vw, 11px); font-variant-numeric: tabular-nums; }
+  .legend { height: 8px; margin-top: 20px; border-radius: 5px; background: linear-gradient(90deg, hsl(177 75% 54%), hsl(236 75% 63%), hsl(295 75% 63%)); }
+  .legend-label { display: flex; justify-content: space-between; font-size: 12px; color: #a5b8cf; margin-top: 6px; }
+  @media (max-width: 740px) { .layout { grid-template-columns: 1fr; } }
+</style>
+<main>
+  <header>
+    <div><h1>VL53L8CX 距离视图</h1><p class="subtitle">8 × 8 测距区 · 毫米</p></div>
+    <output id="status" aria-live="polite">等待距离数据</output>
+  </header>
+  <div class="layout">
+    <section class="panel">
+      <div class="panel-header"><h2>3D 点云</h2><button id="reset" type="button">重置视角</button></div>
+      <canvas id="cloud" aria-label="用 64 个测距区绘制的三维点云"></canvas>
+      <p class="hint">拖动旋转，滚轮缩放。点的位置根据传感器视野估算。</p>
+    </section>
+    <section class="panel">
+      <h2>分区读数</h2>
+      <div id="zones" aria-label="8 乘 8 距离读数"></div>
+      <div class="legend" aria-hidden="true"></div>
+      <div class="legend-label"><span>近</span><span>远</span></div>
+    </section>
+  </div>
+</main>
+<script>
+  const canvas = document.querySelector('#cloud');
+  const ctx = canvas.getContext('2d');
+  const status = document.querySelector('#status');
+  const zones = document.querySelector('#zones');
+  const cells = Array.from({length: 64}, () => zones.appendChild(document.createElement('span')));
+  const defaultView = { yaw: -.38, pitch: .24, zoom: 1 };
+  let view = { ...defaultView };
+  let distances = Array(64).fill(null);
+  let pointer = null;
+  let lastFrame = -1;
+
+  function color(mm) {
+    const hue = Math.min(mm / 4000, 1) * 118 + 177;
+    return 'hsl(' + hue + ' 75% 63%)';
+  }
+
+  function draw() {
+    const box = canvas.getBoundingClientRect();
+    const ratio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(box.width * ratio);
+    canvas.height = Math.round(box.height * ratio);
+    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    const valid = distances.filter(Number.isFinite);
+    const extent = Math.max(350, ...valid);
+    const scale = Math.min(box.width, box.height) * .74 / extent * view.zoom;
+    const yawCos = Math.cos(view.yaw), yawSin = Math.sin(view.yaw);
+    const pitchCos = Math.cos(view.pitch), pitchSin = Math.sin(view.pitch);
+    const centerZ = extent * .48;
+
+    function project(x, y, z) {
+      const horizontal = x * yawCos + (z - centerZ) * yawSin;
+      const depth = (z - centerZ) * yawCos - x * yawSin;
+      return {
+        x: box.width / 2 + horizontal * scale,
+        y: box.height / 2 - (y * pitchCos - depth * pitchSin) * scale,
+        depth: y * pitchSin + depth * pitchCos,
+      };
+    }
+
+    function line(from, to, stroke) {
+      const a = project(...from), b = project(...to);
+      ctx.strokeStyle = stroke;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+
+    const edge = extent * .48;
+    for (let step = 0; step <= 8; step++) {
+      const x = edge * (step / 4 - 1);
+      const z = extent * step / 8;
+      line([x, -edge, 0], [x, -edge, extent], '#243650');
+      line([-edge, -edge, z], [edge, -edge, z], '#243650');
+    }
+    line([0, 0, 0], [0, 0, extent], '#3e6681');
+    const origin = project(0, 0, 0);
+    ctx.fillStyle = '#a5b8cf';
+    ctx.font = '12px Inter, system-ui, sans-serif';
+    ctx.fillText('传感器', origin.x + 8, origin.y - 8);
+
+    // Split the nominal 65° diagonal field of view evenly across the two axes.
+    const slope = Math.tan(32.5 * Math.PI / 180) / Math.SQRT2;
+    const points = distances.flatMap((mm, index) => {
+      if (mm === null) return [];
+      const rayX = (index % 8 - 3.5) * slope / 4;
+      const rayY = (3.5 - Math.floor(index / 8)) * slope / 4;
+      const z = mm / Math.hypot(rayX, rayY, 1);
+      return [{ ...project(rayX * z, rayY * z, z), mm }];
+    }).sort((left, right) => right.depth - left.depth);
+    for (const point of points) {
+      ctx.fillStyle = color(point.mm);
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  canvas.addEventListener('pointerdown', event => {
+    pointer = {id: event.pointerId, x: event.clientX, y: event.clientY};
+    canvas.setPointerCapture(event.pointerId);
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (!pointer || pointer.id !== event.pointerId) return;
+    view.yaw += (event.clientX - pointer.x) * .009;
+    view.pitch = Math.max(-1.45, Math.min(1.45, view.pitch + (event.clientY - pointer.y) * .009));
+    pointer = {id: event.pointerId, x: event.clientX, y: event.clientY};
+    draw();
+  });
+  canvas.addEventListener('lostpointercapture', () => { pointer = null; });
+  canvas.addEventListener('wheel', event => {
+    event.preventDefault();
+    view.zoom = Math.max(.35, Math.min(5, view.zoom * Math.exp(-event.deltaY * .001)));
+    draw();
+  }, {passive: false});
+  document.querySelector('#reset').addEventListener('click', () => {
+    view = { ...defaultView };
+    draw();
+  });
+  new ResizeObserver(draw).observe(canvas);
+
+  async function refresh() {
+    try {
+      const response = await fetch('/frame', {cache: 'no-store', signal: AbortSignal.timeout(1500)});
+      if (!response.ok) throw new Error('frame');
+      const frame = await response.json();
+      if (frame.sequence !== lastFrame) {
+        distances = frame.distances;
+        lastFrame = frame.sequence;
+        for (const [index, value] of distances.entries()) {
+          cells[index].textContent = value ?? '–';
+          cells[index].style.backgroundColor = value === null ? '#203048' : color(value);
+          cells[index].style.color = value === null ? '#a5b8cf' : '#0b1321';
+        }
+        draw();
+      }
+      const label = frame.demo ? '演示数据 · ' : '';
+      const valid = distances.filter(Number.isFinite).length;
+      status.textContent = label + (frame.sequence ? valid + '/64 有效 · 第 ' + frame.sequence + ' 帧' : '初始化中');
+    } catch {
+      status.textContent = '连接中断';
+    } finally {
+      window.setTimeout(refresh, 180);
+    }
+  }
+
+  refresh();
+</script>
+</html>
