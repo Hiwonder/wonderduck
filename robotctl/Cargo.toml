@@ -3,19 +3,10 @@ name = "robotctl"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Local CLI for the robot — currently the `update` namespace only"
+description = "Local robot control, configuration and diagnostics"
 
-# Its own crate rather than a binary of `updater`, because its role is broader:
-# it will front `robotd` and other services too. Today it only implements
-# `robotctl update …`.
-#
-# Depends on `duck-ipc-proto` alone, not on `updater`. That was the point of extracting the
-# protocol: a support tool on the recovery path should not link the update engine's
-# http/tar/zstd/crypto tree, and structurally cannot now reach into engine internals
-# instead of going through the socket.
 [dependencies]
 duck-ipc-proto = { path = "../duck-ipc-proto" }
-semver.workspace = true
 clap = { version = "4.6.4", features = ["derive"] }
 # Shell completions, generated from the same `Cli` the parser uses, so they cannot
 # describe commands this binary does not have. Pure codegen over clap's own model —
@@ -36,18 +27,7 @@ pad-imu = { path = "../pad-imu" }
 # its config with, which is what makes the editor unable to disagree with the daemon. Pure
 # serde + toml, so the recovery-path rule above still holds.
 robotd-params = { path = "../robotd-params" }
-toml = "0.9"
-# Edits `robotd.toml` losslessly: comments, ordering and unknown keys survive. The plain
-# `toml` crate would re-serialize the file and destroy every comment in it.
-toml_edit = "0.23"
-# `robotctl monitor`'s live view, and nothing else. Terminal only — no http, no crypto, no
-# async runtime, so the rule this file opens with still holds: none of the update engine's
-# tree comes in with it. Default features off because the widget set we do not draw (calendar,
-# canvas) is not worth compiling, and `crossterm` is the one backend that matters.
-#
-# Not hand-rolled escape codes: the parts that go wrong are the parts a crate has already
-# solved — restoring the terminal when the process panics mid-frame, a resize during a
-# redraw, and clipping a line to a width nobody checked.
+# Terminal rendering for the live monitor.
 ratatui = { version = "0.30.2", default-features = false, features = [
     "crossterm",
     "layout-cache",

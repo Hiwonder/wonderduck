@@ -23,9 +23,7 @@
 //!
 //! Two things differ from the prototype, both because `mediad` is a better place to do this:
 //!
-//! * **Luma comes off the tee's raw branch**, which already exists for the duck detector and the
-//!   `get_frame` surface. The prototype decoded one of its own JPEGs; here the frame is UYVY and
-//!   the luma is every other byte, so a mean costs a subsampled walk and no decode.
+//! * The raw frame branch provides UYVY. The exposure meter samples every other byte for luma.
 //! * **Nothing opens the camera a second time to measure.** The prototype's first version sampled
 //!   the ISP self path with a parallel `v4l2-ctl`, which contended with the capture at the driver
 //!   level and killed the pipeline intermittently. Reading the frames we already have cannot.

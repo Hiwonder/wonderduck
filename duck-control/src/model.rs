@@ -11,12 +11,17 @@
 /// Left leg (5) · neck/head/mouth (5) · right leg (5).
 pub const NUM_JOINTS: usize = 15;
 
-/// Dynamixel IDs, indexed as [`JOINT_NAMES`].
+/// HX servo IDs, indexed as [`JOINT_NAMES`].
 pub const JOINT_IDS: [u8; NUM_JOINTS] = [
     20, 21, 22, 23, 24, // left leg
     30, 31, 32, 33, 34, // neck, head, mouth
     10, 11, 12, 13, 14, // right leg
 ];
+
+/// Optional HX wing servos and their raw position limits in action files.
+pub const ACCESSORY_SERVO_IDS: [u8; 2] = [35, 36];
+pub const ACCESSORY_SERVO_LIMITS: [(u16, u16); ACCESSORY_SERVO_IDS.len()] =
+    [(683, 2048), (2048, 3413)];
 
 /// Joint names, from the protocol crate — the wire indexes `joints` and `targets`
 /// positionally, so that order and this one cannot be allowed to drift apart. The
@@ -186,58 +191,10 @@ pub fn mouth_target(open: f64) -> f64 {
     MOUTH_CLOSED + open * (MOUTH_OPEN - MOUTH_CLOSED)
 }
 
-/// The `imu_to_dxl` v2 board's Dynamixel ID. It rides the motor bus and is read in the
-/// same transaction as the servos ([`crate::bus`]).
+/// Shared IMU address on the HX motor bus.
 pub const IMU_DXL_ID: u8 = 200;
 
 pub const BAUD_RATE: u32 = 1_000_000;
-
-/// What a servo answers as out of the box: ID 1 at 57 600 baud. Both are deliberately unused
-/// on this bus — no joint is ID 1 and nothing runs at that speed — which is what lets a
-/// replacement be told apart from every servo already fitted ([`crate::bus`]).
-pub const FACTORY_ID: u8 = 1;
-pub const FACTORY_BAUD_RATE: u32 = 57_600;
-
-/// EEPROM registers asserted (and corrected) at startup.
-///
-/// `return_delay_time` is the load-bearing one: the XL330 ships at 250, which is 500 µs of
-/// turnaround *per device*. Across 16 devices that is 8 ms per tick — 40% of a 20 ms budget
-/// — spent waiting for servos to get around to answering. The rest are here because the
-/// runtime found them worth pinning.
-///
-/// `shutdown = 52` is `0b110100` — overload, electrical shock, overheating — with the
-/// input-voltage bit **clear**, where the factory's 53 sets it. That bit is what clears torque
-/// once the supply passes the servo's `Max Voltage Limit`, which nothing here writes and which
-/// therefore stays at its default 7.0 V. A charged 2S pack sits above that, so the clear bit is
-/// the reason fifteen servos do not latch themselves off a fully charged battery. Read as
-/// "latches on input-voltage faults" it says the opposite of what it does.
-pub const EXPECTED_REGISTERS: &[(&str, u8)] = &[
-    ("return_delay_time", 0),
-    ("baud_rate", 3), // 3 = 1 Mbps, must agree with BAUD_RATE
-    ("pwm_slope", 255),
-    ("shutdown", 52),
-];
-
-/// `homing_offset` on the knees, in raw position counts (0.088° each, so −45°).
-///
-/// Every other joint is at 0. The value is `microduck_runtime`'s `setup_motor_rpi.py`, the
-/// flashing rig every servo on a built robot went through, so [`DEFAULT_POSITION`] and every
-/// policy assume it. A servo straight from the box arrives at 0, so a knee adopted without this
-/// reads and drives 45° off, with nothing in the journal to say why.
-pub const KNEE_HOMING_OFFSET: i32 = -512;
-
-/// Right and left knee: the only joints whose `homing_offset` is not 0.
-pub const KNEE_IDS: [u8; 2] = [13, 23];
-
-/// The `homing_offset` a servo should hold, asserted alongside [`EXPECTED_REGISTERS`]. It is
-/// kept apart from them because it is an `i32` and differs per joint.
-pub fn homing_offset(id: u8) -> i32 {
-    if KNEE_IDS.contains(&id) {
-        KNEE_HOMING_OFFSET
-    } else {
-        0
-    }
-}
 
 /// Index of a joint by name. Linear scan over 15 entries, used at startup and in tests.
 pub fn joint_index(name: &str) -> Option<usize> {
@@ -247,7 +204,7 @@ pub fn joint_index(name: &str) -> Option<usize> {
 // ── battery ──────────────────────────────────────────────────────────────────
 //
 // There is no fuel gauge and no ADC. The only measurement available is what the servos
-// report as their own supply (`crate::bus::DynamixelIo::bus_voltage`), which is the pack
+// report as their own supply, which is the pack
 // seen through the bus — so it sags under load and recovers when the robot stands still.
 // That is why the span below is *usable-under-load*, not the cell chemistry's range.
 //

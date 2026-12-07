@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::io::{DeviceObservation, ImuObservation, ServoObservation};
+use duck_ipc_proto::ServoObservationError;
 
 const STATUS_IMU_INTERVAL: Duration = Duration::from_millis(55);
 const ABSENT_SERVO_RETRY: Duration = Duration::from_secs(3);
@@ -98,7 +99,7 @@ impl HxIo {
 
     /// A status reply is accepted only as the exact matching complete frame.
     /// Unlike the regular stream parser, this never skips damaged or extra bytes.
-    fn read_status_one(&mut self, id: u8, address: u8, length: u8) -> Result<Option<StatusFrame>> {
+    pub(super) fn read_status_one(&mut self, id: u8, address: u8, length: u8) -> Result<Option<StatusFrame>> {
         if self.status_unconfirmed {
             return Err(IoError::Bus("status reply unconfirmed; motor bus is quarantined".into()));
         }
@@ -268,6 +269,7 @@ impl HxIo {
                     scan.latest.servos[joint] = ServoObservation {
                         id, observed_t_ns: Some(stamp), valid: false,
                         error: Some(format!("舵机返回错误 0x{:02X}", frame.error)),
+                        error_code: Some(ServoObservationError::Communication),
                         ..Default::default()
                     };
                     return Ok(Some(scan.latest.clone()));
@@ -276,15 +278,18 @@ impl HxIo {
                 Ok(Some(scan.latest.clone()))
             }
             Ok(None) => {
-                let error = match scan.latest.servos[joint].error.as_deref() {
-                    Some("读取超时" | "未连接") => "未连接",
-                    _ => "读取超时",
+                let disconnected = matches!(scan.latest.servos[joint].error_code,
+                    Some(ServoObservationError::Timeout | ServoObservationError::NotConnected));
+                let (error_code, error) = if disconnected {
+                    (ServoObservationError::NotConnected, "未连接")
+                } else {
+                    (ServoObservationError::Timeout, "读取超时")
                 };
                 scan.latest.servos[joint] = ServoObservation {
                     id, observed_t_ns: Some(stamp), valid: false,
-                    error: Some(error.into()), ..Default::default()
+                    error: Some(error.into()), error_code: Some(error_code), ..Default::default()
                 };
-                if error == "未连接" {
+                if disconnected {
                     scan.absent_servo_retry[joint] = Some(Instant::now() + ABSENT_SERVO_RETRY);
                 }
                 Ok(Some(scan.latest.clone()))
@@ -292,7 +297,7 @@ impl HxIo {
             Err(error) => {
                 scan.latest.servos[joint] = ServoObservation {
                     id, observed_t_ns: Some(stamp), valid: false, error: Some(error.to_string()),
-                    ..Default::default()
+                    error_code: Some(ServoObservationError::Communication), ..Default::default()
                 };
                 Err(error)
             }
@@ -327,7 +332,7 @@ impl HxIo {
             raw: Some(raw), speed_rad_s: Some(f64::from(direction) * f64::from(speed) * HX_RAD_PER_SPEED_COUNT),
             load_percent: Some(f64::from(load) / 10.0), voltage: Some(f64::from(b[62]) * 0.1),
             temperature: Some(f64::from(b[63])), torque: Some(b[40]), packet_status: Some(frame.error),
-            register_status: Some(b[65]), moving: Some(b[66] != 0), error: None,
+            register_status: Some(b[65]), moving: Some(b[66] != 0), error: None, error_code: None,
             configuration: Some(duck_ipc_proto::ServoConfiguration {
                 firmware_version: [b[0], b[1]], servo_version: [b[3], b[4]],
                 position_pid: [b[21], b[23], b[22]], overtemperature_c: b[13],
@@ -528,7 +533,7 @@ impl HxIo {
                 voltage: Some(f64::from(block[VOLTAGE_OFFSET]) * 0.1),
                 temperature: Some(f64::from(block[TEMPERATURE_OFFSET])), torque: None,
                 packet_status: Some(frame.error), register_status: Some(block[9]),
-                moving: Some(block[10] != 0), error: None, configuration, configuration_error,
+                moving: Some(block[10] != 0), error: None, error_code: None, configuration, configuration_error,
             };
         } else if selected_imu {
             let block: &[u8; 12] = frame.data[offset..offset + 12].try_into().expect("validated control length");

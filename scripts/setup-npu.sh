@@ -1,12 +1,12 @@
 #!/bin/sh
-# Install Rockchip's NPU runtime, so the duck detector can run on the board's NPU.
+# Install Rockchip's NPU runtime, for RKNN inference on the RK3566.
 #
 # The RK3566 has a small (0.8 TOPS) INT8 NPU. Using it needs two halves that arrive from different
 # places: the **driver**, which is part of the vendor kernel and is either there or is not, and the
 # **runtime** `librknnrt.so`, which is a vendor blob in no Debian suite. This installs the second and
 # reports on the first.
 #
-#   sudo sh /tmp/setup-npu.sh
+#   sudo sh scripts/setup-npu.sh
 #   sudo /usr/local/sbin/robot-setup-npu          # later, to re-check
 #
 # Full paths, because this advice gets copy-pasted and /tmp does not survive a reboot. The first run
@@ -26,16 +26,9 @@
 #
 # Idempotent: the runtime is only downloaded when it is missing or a different version is asked for.
 #
-# **Run by `hooks/preinstall` on every update**, beside `setup-gstreamer.sh` and `setup-rkaiq.sh`
-# and on the same terms: never fatally, with its report in the update log. That is what the split
-# between provisioning and updating is for — a board provisioned before the NPU existed is fixed by
-# an ordinary update rather than by somebody remembering a command, and a release that ships a model
-# should not also ship a manual step before the model can run.
-#
-# Running it by hand is then a retry, not the mechanism.
 set -e
 
-# Keep in step with `[workspace.metadata.rknpu]` in Cargo.toml — a test asserts they agree.
+# Version of the board runtime from Rockchip’s rknn-toolkit2 release.
 RUNTIME="v2.3.2"
 
 # **On by default, because the node is disabled on every board this will ever run on.** Off, this

@@ -3,14 +3,16 @@
 //! Everything between [`RobotIo::read`] and [`RobotIo::write`] is pure computation over
 //! plain data, which is what makes the loop testable without a robot.
 //!
-//! [`Sensors`] combines joints and a valid IMU sample at the backend boundary. Dynamixel
-//! reads them together; HX combines its servo transaction with the latest independent I2C sample.
+//! Sensors combine motor feedback with a board IMU measurement.
 
 use std::time::Instant;
 
 use crate::imu::ImuData;
-use crate::model::NUM_JOINTS;
+use crate::model::{ACCESSORY_SERVO_IDS, NUM_JOINTS};
 pub use duck_ipc_proto::{DeviceObservation, ImuObservation, ServoObservation};
+
+/// Raw targets for optional timed HX wing movements.
+pub type AccessoryPositions = [Option<u16>; ACCESSORY_SERVO_IDS.len()];
 
 /// One control observation of the robot, assembled by the backend.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -19,10 +21,7 @@ pub struct Sensors {
     pub positions: [f64; NUM_JOINTS],
     /// Joint velocities, rad/s.
     pub velocities: [f64; NUM_JOINTS],
-    /// Present current magnitude, mA. The sign is dropped by whichever driver fills this —
-    /// [`crate::bus`] takes the absolute value as it unpacks the word — because what every
-    /// consumer so far wants is load. It is not recoverable from `velocities`: a joint holding
-    /// a squat or a foot taking weight is near-zero velocity at non-zero current.
+    /// Present current magnitude in mA, including load while a joint holds still.
     pub currents_ma: [f64; NUM_JOINTS],
     /// Exact HX status registers from the control read; absent for other backends.
     pub servo_status: Option<[duck_ipc_proto::ServoStatus; NUM_JOINTS]>,
@@ -161,6 +160,9 @@ pub struct ImuSampleTiming {
     pub age_us: u64,
     /// Consecutive identical ID200 payloads; equality alone cannot establish sensor staleness.
     pub payload_unchanged_run: u64,
+    /// Earliest and latest host-clock times for the start of a cached UNO Q scan.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unoq_feedback_scan_start_ns: Option<[u64; 2]>,
     /// Present only when the actual consumed data carries matching MCU timestamps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mcu: Option<crate::imu_timing::McuTiming>,
@@ -263,7 +265,7 @@ pub struct SlowSensors {
     pub temps_c: [f64; NUM_JOINTS],
 }
 
-/// Repeated IMU observations: identical payloads on Dynamixel, unchanged device clocks on I2C.
+/// Repeated IMU observations from the serial bus or an unchanged I2C device clock.
 ///
 /// Two numbers, because they answer two different questions and only one of them is worth
 /// waking someone for. The *total* says how often the board has repeated itself over the whole
@@ -281,6 +283,12 @@ pub struct ImuStale {
     pub total: u64,
     /// Length of the current unbroken run of stale reads. Any fresh block resets it to zero.
     pub run: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum AccessoryMotionInput {
+    Trigger(u8),
+    WingFlap(duck_ipc_proto::WingFlapParams),
 }
 
 pub trait RobotIo {
@@ -320,7 +328,12 @@ pub trait RobotIo {
     fn write(&mut self, targets: &JointTargets) -> Result<()>;
 
     /// Dispatch a timed frame to the servos. Returns false if the backend has no native timing.
-    fn write_timed_positions(&mut self, _positions: &[Option<f64>; NUM_JOINTS], _duration_ms: u16) -> Result<bool> {
+    fn write_timed_positions(
+        &mut self,
+        _positions: &[Option<f64>; NUM_JOINTS],
+        _accessories: &AccessoryPositions,
+        _duration_ms: u16,
+    ) -> Result<bool> {
         Ok(false)
     }
 
@@ -363,7 +376,7 @@ pub trait RobotIo {
     /// a running value of 200.
     fn set_gain(&mut self, kp: u16) -> Result<()>;
 
-    /// Set a temporary native position P byte, independently of the Dynamixel gain scale.
+    /// Set the temporary native HX position P byte.
     /// Unsupported backends must refuse instead of pretending that a fall softened them.
     fn set_position_p_gain(&mut self, _kp: u8) -> Result<()> {
         Err(IoError::Bus(
@@ -402,8 +415,8 @@ pub trait RobotIo {
         Ok(())
     }
 
-    /// Apply the optional accessory servos' gamepad pressure.
-    fn write_accessory_trigger(&mut self, _pressure: u8) -> Result<()> {
+    /// Apply the optional accessory servos' current input.
+    fn write_accessory_motion(&mut self, _input: AccessoryMotionInput) -> Result<()> {
         Ok(())
     }
 
@@ -416,7 +429,6 @@ pub trait RobotIo {
     fn reboot(&mut self, id: u8) -> Result<()>;
 
     /// Supply voltage and case temperatures. HX reuses its complete control-read cache;
-    /// Dynamixel needs another transaction because its registers are outside the main block.
     fn slow_sensors(&mut self) -> Result<SlowSensors>;
 
     /// Optional backend diagnostics within the remaining control-cycle budget.

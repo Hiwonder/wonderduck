@@ -125,14 +125,6 @@ def acquire_speaker(path):
         raise
 
 
-def speaker_available(path):
-    descriptor = acquire_speaker(path)
-    if descriptor is None:
-        return False
-    os.close(descriptor)
-    return True
-
-
 def robot_result(path, method):
     request = (json.dumps(dict(jsonrpc="2.0", id=1, method=method)) + "\n").encode()
     try:

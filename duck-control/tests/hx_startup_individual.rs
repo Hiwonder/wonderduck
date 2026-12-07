@@ -88,6 +88,14 @@ fn run_bus<T>(
     failed_verification: Option<u8>,
     run: impl FnOnce(&mut HxIo) -> T,
 ) -> (T, Bus) {
+    run_bus_with_state(missing, failed_verification, |io, _| run(io))
+}
+
+fn run_bus_with_state<T>(
+    missing: Option<u8>,
+    failed_verification: Option<u8>,
+    run: impl FnOnce(&mut HxIo, &Mutex<Bus>) -> T,
+) -> (T, Bus) {
     let mut master = -1;
     let mut slave = -1;
     assert_eq!(unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(),
@@ -110,6 +118,7 @@ fn run_bus<T>(
         block[44] = 23;
         block[46] = 5;
         block[55] = 1;
+        block[62] = 79;
         (id, block)
     }).collect();
     let bus = Arc::new(Mutex::new(Bus { registers, requests: Vec::new(), missing, failed_verification }));
@@ -136,11 +145,35 @@ fn run_bus<T>(
             thread::sleep(Duration::from_millis(1));
         }
     });
-    let result = run(&mut io);
+    let result = run(&mut io, &bus);
     running.store(false, Ordering::Relaxed);
     worker.join().unwrap();
     drop(io);
     (result, Arc::try_unwrap(bus).ok().unwrap().into_inner().unwrap())
+}
+
+#[test]
+fn startup_accessory_detection_confirms_either_id_without_writing() {
+    for (devices, expected) in [
+        (&[][..], None),
+        (&[(35, 35)][..], Some(35)),
+        (&[(36, 36)][..], Some(36)),
+        (&[(35, 36), (36, 36)][..], Some(36)),
+    ] {
+        let (detected, bus) = run_bus_with_state(None, None, |io, bus| {
+            {
+                let mut bus = bus.lock().unwrap();
+                for &(reply_id, register_id) in devices {
+                    let mut registers = vec![0; 71];
+                    registers[5] = register_id;
+                    bus.registers.insert(reply_id, registers);
+                }
+            }
+            io.detect_startup_accessory_servo()
+        });
+        assert_eq!(detected, expected);
+        assert!(bus.requests.iter().all(|frame| frame[4..7] == [0x02, 5, 1]));
+    }
 }
 
 fn assert_corrected(bus: &Bus, id: u8) {
@@ -180,16 +213,81 @@ fn healthy_servos_are_configured_before_the_control_stream_probe() {
 }
 
 #[test]
+fn early_startup_configuration_checks_each_joint_voltage_and_torque() {
+    let (_, bus) = run_bus(Some(21), None, |io| {
+        let mut remaining = 3;
+        assert!(io.check_servo_at_startup(20, 8.0, &mut remaining).is_err());
+        assert!(io.check_servo_at_startup(21, 7.2, &mut remaining).is_err());
+        assert_eq!(remaining, 3);
+        assert!(io.check_servo_at_startup(22, 7.2, &mut remaining).unwrap() > 0);
+        assert_eq!(remaining, 2);
+    });
+    assert_eq!(&bus.registers[&20][21..24], &[9, 7, 2]);
+    assert_eq!(&bus.registers[&21][21..24], &[9, 7, 2]);
+    assert_corrected(&bus, 22);
+    assert!(!bus.requests.iter().any(|frame| matches!(frame[4], 0x03 | 0x83) && [40, 42].contains(&frame[5])));
+}
+
+#[test]
+fn powered_servo_with_verified_settings_passes_startup_without_register_writes() {
+    let (_, bus) = run_bus_with_state(None, None, |io, bus| {
+        {
+            let mut bus = bus.lock().unwrap();
+            let block = bus.registers.get_mut(&20).unwrap();
+            block[13] = 120;
+            block[21..26].copy_from_slice(&[15, 0, 0, 0, 0]);
+            block[40] = 1;
+            block[41] = 0;
+            block[44..48].fill(0);
+            bus.registers.get_mut(&22).unwrap()[40] = 1;
+        }
+        let mut remaining = 3;
+        assert_eq!(io.check_servo_at_startup(20, 7.2, &mut remaining).unwrap(), 0);
+        assert!(io.check_servo_at_startup(20, 8.0, &mut remaining).is_err());
+        let mismatch = io.check_servo_at_startup(22, 7.2, &mut remaining).unwrap_err();
+        assert!(mismatch.to_string().contains("写入参数前需要卸力"), "{mismatch}");
+        assert_eq!(remaining, 3);
+        assert!(io.read_maintenance_readiness(7.2).unwrap().is_some());
+    });
+    assert_eq!(bus.registers[&20][40], 1);
+    assert_eq!(bus.registers[&22][40], 1);
+    assert!(bus.requests.iter().all(|frame| frame[4] == 0x02));
+}
+
+#[test]
+fn recovered_startup_servo_is_verified_without_further_writes() {
+    let (first_recheck, bus) = run_bus_with_state(Some(10), None, |io, bus| {
+        let mut remaining = 1;
+        for _ in 0..3 {
+            assert!(io.check_servo_at_startup(10, 7.2, &mut remaining).is_err());
+        }
+        assert_eq!(remaining, 1);
+        bus.lock().unwrap().missing = None;
+        assert!(io.check_servo_at_startup(10, 7.2, &mut remaining).unwrap() > 0);
+        assert_eq!(remaining, 0);
+        let first_recheck = bus.lock().unwrap().requests.len();
+        assert_eq!(io.check_servo_at_startup(10, 7.2, &mut remaining).unwrap(), 0);
+
+        bus.lock().unwrap().registers.get_mut(&10).unwrap()[21] = 9;
+        let error = io.check_servo_at_startup(10, 7.2, &mut remaining).unwrap_err();
+        assert!(error.to_string().contains("寄存器 21"), "{error}");
+        first_recheck
+    });
+    assert_eq!(bus.registers[&10][21], 9);
+    assert!(bus.requests[first_recheck..].iter().all(|frame| frame[4] == 0x02));
+}
+
+#[test]
 fn timed_frames_send_goal_and_duration_together_and_restore_policy_timing() {
     let (_, bus) = run_bus(None, None, |io| {
         io.set_torque(true).unwrap();
         let mut positions = [None; IDS.len()];
         positions[5] = Some(decode_position(5, &2691u16.to_le_bytes()).unwrap());
         positions[6] = Some(decode_position(6, &1336u16.to_le_bytes()).unwrap());
-        assert!(io.write_timed_positions(&positions, 4000).unwrap());
+        assert!(io.write_timed_positions(&positions, &[Some(2040), Some(2051)], 4000).unwrap());
         positions.fill(None);
         positions[6] = Some(decode_position(6, &1820u16.to_le_bytes()).unwrap());
-        assert!(io.write_timed_positions(&positions, 2000).unwrap());
+        assert!(io.write_timed_positions(&positions, &[None; 2], 2000).unwrap());
         io.set_torque(false).unwrap();
         let targets = JointTargets::new([0.0; IDS.len()]);
         io.write(&targets).unwrap();
@@ -197,14 +295,17 @@ fn timed_frames_send_goal_and_duration_together_and_restore_policy_timing() {
         io.write(&targets).unwrap();
     });
     let writes: Vec<_> = bus.requests.iter().filter(|frame| frame[4] == 0x83).collect();
-    assert_eq!(writes.len(), 3);
+    assert_eq!(writes.len(), 4);
     assert_eq!(&writes[0][5..writes[0].len() - 1], &[
-        41, 7, 30, 0, 0x83, 0x0a, 0xa0, 0x0f, 0, 0,
-        31, 0, 0x38, 0x05, 0xa0, 0x0f, 0, 0,
+        40, 8, 30, 1, 0, 0x83, 0x0a, 0xa0, 0x0f, 0, 0,
+        31, 1, 0, 0x38, 0x05, 0xa0, 0x0f, 0, 0,
+        35, 1, 0, 0xf8, 0x07, 0xa0, 0x0f, 0, 0,
+        36, 1, 0, 0x03, 0x08, 0xa0, 0x0f, 0, 0,
     ]);
     assert_eq!(&writes[1][5..writes[1].len() - 1], &[
         41, 7, 31, 0, 0x1c, 0x07, 0xd0, 0x07, 0, 0,
     ]);
+    assert_eq!(&writes[2][5..writes[2].len() - 1], &[40, 1, 35, 0, 36, 0]);
     assert_eq!(bus.registers[&30][44..48], [0; 4]);
     assert_eq!(bus.registers[&31][44..48], [0; 4]);
 }

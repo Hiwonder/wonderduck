@@ -4,20 +4,6 @@ use super::*;
 use crate::servo_diagnostics::{self as runtime, Capture};
 
 impl HxIo {
-    /// The recording broadcast without startup configuration writes or motor commands.
-    pub fn diagnostic_read_feedback(&mut self) -> Result<ServoFeedback> {
-        let mut feedback = ServoFeedback {
-            read_start_t_ns: duck_ipc_proto::clock::monotonic_ns(),
-            ..ServoFeedback::default()
-        };
-        let blocks = self.read_control_blocks(RECORD_FEEDBACK_ADDRESS, RECORD_FEEDBACK_LENGTH)?;
-        feedback.read_end_t_ns = duck_ipc_proto::clock::monotonic_ns();
-        for (joint, block) in blocks.iter().take(NUM_JOINTS).enumerate() {
-            decode_record_feedback(&mut feedback, joint, block)?;
-        }
-        Ok(feedback)
-    }
-
     pub fn set_servo_diagnostics_ids(&mut self, ids: Vec<u8>) -> Result<()> {
         runtime::validate_ids(&ids)?;
         self.servo_diagnostics_ids = ids;

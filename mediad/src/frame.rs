@@ -161,15 +161,7 @@ async fn handle(stream: UnixStream, frames: Frames, video: &Video) -> Result<()>
         if request.method == proto::method::HELLO {
             write_response(
                 &mut write,
-                proto::Response::ok(
-                    request.id,
-                    &proto::HelloResult {
-                        api_version: proto::API_VERSION,
-                        daemon_version: proto::semver::Version::parse(env!("CARGO_PKG_VERSION"))
-                            .ok(),
-                        revision: proto::build_info!().revision.map(str::to_owned),
-                    },
-                ),
+                proto::Response::ok(request.id, &crate::hello_result()),
             )
             .await?;
             continue;
@@ -197,15 +189,15 @@ async fn handle(stream: UnixStream, frames: Frames, video: &Video) -> Result<()>
         let capture = frames.clone();
         let frame = tokio::task::spawn_blocking(move || capture.next_frame()).await?;
         let Some(frame) = frame else {
+            // Keep the legacy code and message for older frame clients.
+            let mut error = proto::Error::new(
+                proto::code::INTERNAL_ERROR,
+                "no frame arrived within the capture timeout",
+            );
+            error.data = Some(serde_json::json!({"code": proto::MEDIA_FRAME_TIMEOUT}));
             write_response(
                 &mut write,
-                proto::Response::err(
-                    request.id,
-                    proto::Error::new(
-                        proto::code::INTERNAL_ERROR,
-                        "no frame arrived within the capture timeout",
-                    ),
-                ),
+                proto::Response::err(request.id, error),
             )
             .await?;
             return Ok(());

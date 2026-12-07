@@ -2,7 +2,7 @@
 
 use std::collections::VecDeque;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use duck_ipc_proto::{CoordinatedTrackingParams, TrackingCamera, VisualTrackingTarget};
 use kinematics::visual_tracking::{CameraModel, VisualKinematics, VisualTrackingError};
@@ -87,6 +87,7 @@ mod tests {
             SEARCH_WAYPOINT_SECONDS + PERSON_SEARCH_TURN_PAUSE_SECONDS, limits).unwrap();
         assert!(tracker.confirm_person_search_turn());
 
+        let mut call = PersonFollowCall::default();
         for stamp in [10, 30] {
             history.push_with_orientation(stamp, joints, [1.0, 0.0, 0.0, 0.0]);
             params.target = Some(VisualTrackingTarget {
@@ -99,11 +100,12 @@ mod tests {
             };
             assert_ne!(twist, [0.0; 3]);
             assert!(tracker.search.is_none());
-            assert!(!tracker.confirm_person_follow_motion(twist, twist));
+            let now = Instant::now();
+            assert!(!call.update(now, tracker.person_follow_at_range(), true, false));
             let arrival_stamp = stamp + 10;
             history.push_with_orientation(arrival_stamp, joints, [1.0, 0.0, 0.0, 0.0]);
             params.target = Some(VisualTrackingTarget {
-                point: [0.0; 2], area: 0.02, area_px: Some(20000), captured_at_unix_us: arrival_stamp,
+                point: [0.0, 0.4], area: 0.02, area_px: Some(20000), captured_at_unix_us: arrival_stamp,
             });
             let Step::Following { twist: stopped, .. } = tracker
                 .step(geometry, &history, joints, params.clone(), 0.02, limits).unwrap()
@@ -111,9 +113,16 @@ mod tests {
                 panic!("expected following to continue at the target distance");
             };
             assert_eq!(stopped, [0.0; 3]);
-            assert!(!tracker.confirm_person_follow_motion(stopped, twist));
-            assert!(tracker.confirm_person_follow_motion(stopped, stopped));
-            assert!(!tracker.confirm_person_follow_motion(stopped, stopped));
+            assert!(tracker.person_follow_at_range());
+            assert!(!call.update(now, true, false, true));
+            let interrupted = now + Duration::from_secs(1);
+            assert!(!call.update(interrupted, true, false, false));
+            assert!(!call.update(interrupted, true, false, true));
+            let due = interrupted + Duration::from_secs(2);
+            assert!(!call.update(due - Duration::from_millis(1), true, false, true));
+            assert!(call.update(due, true, false, true));
+            call.confirm();
+            assert!(!call.update(due + Duration::from_secs(2), true, false, true));
 
             params.target = None;
             tracker.step(geometry, &history, joints, params.clone(), SEARCH_WAIT - 0.01, limits).unwrap();
@@ -426,7 +435,6 @@ pub struct Tracker {
     body_phase: Option<BodyPhase>,
     follow_stopped: bool,
     follow_settled: bool,
-    person_follow_moved: bool,
     follow_restart: Option<FollowRestart>,
     follow_area: Option<FollowArea>,
     final_point_filter: Option<FinalPointFilter>,
@@ -481,11 +489,39 @@ impl Default for Tracker {
             target_rotation_since_capture_rad: None,
             last_twist: [0.0; 3], last_deadzone: [false; 3], search: None, body_phase: None,
             follow_stopped: false, follow_settled: false, follow_restart: None, follow_area: None,
-            person_follow_moved: false,
             final_point_filter: None,
             confirmation: None, target_motion_settled: true,
             home: [home[6], home[7]], arrival: None,
         }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct PersonFollowCall {
+    since: Option<Instant>,
+    called: bool,
+}
+
+impl PersonFollowCall {
+    pub(crate) fn update(&mut self, now: Instant, at_range: bool, moved: bool, still: bool) -> bool {
+        if moved {
+            self.called = false;
+        }
+        if !at_range || moved || !still {
+            self.interrupt();
+            return false;
+        }
+        !self.called && now.saturating_duration_since(*self.since.get_or_insert(now))
+            >= Duration::from_secs(2)
+    }
+
+    pub(crate) fn interrupt(&mut self) {
+        self.since = None;
+    }
+
+    pub(crate) fn confirm(&mut self) {
+        self.called = true;
+        self.interrupt();
     }
 }
 
@@ -1100,16 +1136,9 @@ impl Tracker {
         true
     }
 
-    /// Acknowledge one stop at the desired range after physically commanding a follow movement.
-    pub fn confirm_person_follow_motion(&mut self, requested: [f64; 3], applied: [f64; 3]) -> bool {
-        if self.frame.is_none() || self.search.is_some() {
-            return false;
-        }
-        if !self.follow_stopped && requested != [0.0; 3] && applied != [0.0; 3] {
-            self.person_follow_moved = true;
-        }
-        self.follow_settled && self.follow_stopped && self.follow_restart.is_none()
-            && applied == [0.0; 3] && std::mem::take(&mut self.person_follow_moved)
+    pub fn person_follow_at_range(&self) -> bool {
+        self.frame.is_some() && self.search.is_none() && self.follow_settled
+            && self.follow_stopped && self.follow_restart.is_none()
     }
 
     pub fn linear_limits(&self, params: &CoordinatedTrackingParams) -> [Option<f64>; 2] {
@@ -1342,7 +1371,6 @@ impl Tracker {
     fn search(&mut self, joints: [f64; 4], dt: f64, limits: MotionLimits, fixed_head: bool) -> Result<Step, Error> {
         self.confirmation = None;
         self.follow_stopped = false;
-        self.person_follow_moved = false;
         let elapsed = self.search.map_or(0.0, |search| search.elapsed) + dt;
         if !elapsed.is_finite() { return Err(Error::InvalidParameters); }
         let measured = [
@@ -1519,7 +1547,9 @@ impl Tracker {
             let head = next.head_target.ok_or(Error::InvalidParameters)?;
             if let Some((reached, error)) = next.follow_range(&params, frame) {
                 let window = FinalWindow::new(params.final_point, params.final_tolerance);
-                if reached && window.contains(frame.target.point) {
+                // Area sets range and yaw corrects horizontal error. The head is held
+                // at its configured pitch, so vertical position cannot gate arrival.
+                if reached && window.contains_axis(frame.target.point[0], 0) {
                     let step = next.hold_following(joints);
                     *self = next;
                     return Ok(step);
@@ -1557,7 +1587,7 @@ impl Tracker {
             let head = next.head_target.unwrap_or(measured);
             next.head_target = Some(head);
             next.body_phase = Some(BodyPhase::Approach);
-            if reached && window.contains(frame.target.point) {
+            if reached && window.contains_axis(frame.target.point[0], 0) {
                 let step = next.hold_following(joints);
                 *self = next;
                 return Ok(step);

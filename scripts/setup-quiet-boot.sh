@@ -9,20 +9,8 @@
 # number it produces is read by nothing on a robot: the daemon does not update through apt, and
 # the operator does not `apt upgrade` a robot from the motd.
 #
-# The same reasoning removes the stock `apt-daily` and `apt-daily-upgrade` timers, which are the
-# other unattended apt work a board does: a real `apt-get update` shortly after every boot, and —
-# with `unattended-upgrades` present, which it is on the Ubuntu-based images — package upgrades
-# nobody asked for. A kernel or a userspace library swapping under a robot between two reboots is
-# how `setup-rkaiq.sh`'s shim stops matching, and it is not something a fleet of ducks should do on
-# its own. Releases reach a robot through `updaterd`; apt is for a human at a shell.
-#
-# Nothing here touches `apt` itself. `apt-get update`/`install` by hand keep working, and so does
-# `setup-board.sh`, which calls them.
-#
-# Idempotent, never fatal, and run on every install and every update, so a board provisioned
-# before this was written gets it at its next update.
-# `install.sh` and `hooks/postinstall` both call it; a failure there is a warning, because a
-# noisy boot is not worth rolling an update back for.
+# This image-maintenance helper also disables unattended apt timers. Run it manually
+# on the Armbian image when package upgrades are managed separately.
 set -eu
 
 say() { printf 'setup-quiet-boot: %s\n' "$*"; }
@@ -49,12 +37,11 @@ disable_armbian_update_check() {
     fi
     say "disabling Armbian's boot-time update count in ${ARMBIAN_CRON}"
     cat > "$ARMBIAN_CRON" <<'EOF'
-# Emptied by the robot daemon installer (scripts/setup-quiet-boot.sh).
+# Configured by scripts/setup-quiet-boot.sh.
 #
 # Armbian ships two lines here that run /usr/lib/armbian/armbian-apt-updates at every boot and
 # once a day. That is a simulated `apt-get upgrade` whose only reader is the login banner, and it
-# holds one core for several seconds during boot on this board. The robot updates through
-# updaterd, not apt, so the count it produces is read by nothing here.
+# holds one core for several seconds during boot on this board.
 #
 # Kept as a file, rather than deleted, so the package that owns it does not put its version back.
 EOF

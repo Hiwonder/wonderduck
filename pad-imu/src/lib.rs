@@ -2,17 +2,13 @@
 //!
 //! Some pads carry a six-axis IMU. The "Pro Controller" Switch clones do, and `padd`'s tap hands
 //! its samples out as [`proto::PadReport::Imu`] — raw kernel units at several hundred a second.
-//! This crate turns that stream into an orientation two programs need the same way: `padd`, to
-//! pose the robot's head from the pad in your hands, and `robotctl monitor`, to draw the pad
-//! tilting on screen. One filter, so the head and the picture cannot disagree.
+//! `robotctl monitor` uses this filter to draw the pad orientation from that stream.
 //!
 //! ## What it computes
 //!
 //! **Orientation**, as a quaternion from the pad's body frame to the world, by integrating the
 //! gyro and pulling the result back toward the accelerometer's gravity — the smallest useful
-//! complementary filter. Gravity fixes pitch and roll; yaw comes from the gyro alone and drifts,
-//! which is honest: nothing on a pad can observe heading. Whoever uses yaw has to re-zero it now
-//! and then, and [`relative`] is how.
+//! complementary filter. Gravity fixes pitch and roll. Yaw comes from the gyro alone and drifts.
 //!
 //! **Gyro bias**, because the clone's gyro is not calibrated. At rest on a table its Z rate reads
 //! about 12 °/s, and integrated as-is the attitude would turn a full circle every thirty seconds
@@ -305,13 +301,6 @@ impl Imu {
 }
 
 // ── quaternion arithmetic, w first ───────────────────────────────────────────────────────
-
-/// The rotation from `reference` to `now`, in the body frame of `reference`: what a pad has done
-/// since the moment `reference` was taken. This is how a consumer of yaw beats the drift — take a
-/// fresh reference when the person says "this is centre", and read everything after it relative.
-pub fn relative(reference: [f32; 4], now: [f32; 4]) -> [f32; 4] {
-    normalized4(mul(conj(reference), now))
-}
 
 /// Pitch, roll and yaw of a body → world rotation, degrees.
 ///

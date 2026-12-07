@@ -1,7 +1,6 @@
 //! HX bus backend.
 //!
-//! HX-30HM uses the same compact `0xFF 0xFF` frame shape as the bench driver, but its
-//! production control path is deliberately kept separate from the Dynamixel implementation.
+//! HX-30HM uses compact frames starting with 0xFF 0xFF.
 //! Each control tick reads all model joints with one broadcast `SYNC_READ`;
 //! the IMU either joins it as ID200 or supplies an independent I2C sample.
 //! targets use one broadcast `SYNC_WRITE`.
@@ -36,10 +35,14 @@ pub use calibration_recovery::CalibrationRestoreAttempts;
 
 
 use crate::io::{
-    ImuStale, IoError, JointTargets, ReadFeedback, Result, RobotIo, Sensors, SentGoals,
+    AccessoryMotionInput, AccessoryPositions, ImuStale, IoError, JointTargets, ReadFeedback, Result, RobotIo, Sensors, SentGoals,
     ServoFeedback, SlowSensors,
 };
-use crate::model::{BAUD_RATE, DEFAULT_POSITION, IMU_DXL_ID, JOINT_IDS, MOUTH_INDEX, NUM_JOINTS};
+use duck_ipc_proto::WingFlapParams;
+use crate::model::{
+    ACCESSORY_SERVO_IDS, ACCESSORY_SERVO_LIMITS, BAUD_RATE, DEFAULT_POSITION, IMU_DXL_ID, JOINT_IDS,
+    JOINT_LIMITS, MOUTH_INDEX, NUM_JOINTS,
+};
 use crate::read_diagnostic::{ReadFailure, ReadFailureReason};
 
 const BROADCAST_ID: u8 = 0xfe;
@@ -50,6 +53,8 @@ const SYNC_WRITE: u8 = 0x83;
 // Local UNO Q PTY instruction; the bridge translates it to STM32 cached feedback.
 const UNOQ_FEEDBACK_READ: u8 = 0x93;
 const UNOQ_FEEDBACK_METADATA_ID: u8 = 0xfd;
+const UNOQ_FEEDBACK_TIMING_ID: u8 = 0xfc;
+const UNOQ_FEEDBACK_TIMING_LENGTH: usize = 16;
 const UNOQ_FEEDBACK_MAX_AGE_US: u32 = 40_000;
 const UNOQ_FEEDBACK_MAX_AGE_NS: u64 = 50_000_000;
 
@@ -57,12 +62,30 @@ const UNOQ_FEEDBACK_MAX_AGE_NS: u64 = 50_000_000;
 const PRESENT_POSITION: u8 = 56;
 const PRESENT_POSITION_LEN: u8 = 12;
 const GOAL_POSITION: u8 = 42;
-const ACCESSORY_SERVO_IDS: [u8; 2] = [35, 36];
 const TORQUE_ENABLE: u8 = 40;
 const VOLTAGE_OFFSET: usize = 62 - PRESENT_POSITION as usize;
 const TEMPERATURE_OFFSET: usize = 63 - PRESENT_POSITION as usize;
 const RECORD_FEEDBACK_ADDRESS: u8 = TORQUE_ENABLE;
 const RECORD_FEEDBACK_LENGTH: u8 = PRESENT_POSITION + PRESENT_POSITION_LEN - RECORD_FEEDBACK_ADDRESS;
+const UNOQ_FEEDBACK_MAX_REPLY_BYTES: usize =
+    (8 + 6) + (UNOQ_FEEDBACK_TIMING_LENGTH + 6)
+        + (NUM_JOINTS + 1) * (RECORD_FEEDBACK_LENGTH as usize + 6);
+
+fn decode_unoq_feedback_exchange(frame: &StatusFrame) -> Option<[u64; 2]> {
+    if frame.error != 0 || frame.data.len() != UNOQ_FEEDBACK_TIMING_LENGTH {
+        return None;
+    }
+    let start_ns = u64::from_le_bytes(frame.data[..8].try_into().unwrap());
+    let end_ns = u64::from_le_bytes(frame.data[8..].try_into().unwrap());
+    (start_ns <= end_ns).then_some([start_ns, end_ns])
+}
+
+enum ServoRelease {
+    NoReply,
+    Unverified(String),
+    TorqueEnabled,
+    Verified,
+}
 
 /// How long a move takes, as `(address, width, wanted)` — asserted at startup.
 ///
@@ -71,8 +94,7 @@ const RECORD_FEEDBACK_LENGTH: u8 = PRESENT_POSITION + PRESENT_POSITION_LEN - REC
 /// whole robot into slow motion whatever the policy asks for: measured on ours, 14 joints
 /// read 1000 while the mouth read 5, and a 200-count step that settles in 40 ms elsewhere
 /// took the full window and stopped 100 counts short. Nothing in this runtime writes these
-/// registers, so a board that powers up that way stays that way until somebody reads them —
-/// which is the same reason the Dynamixel backend asserts its EEPROM registers.
+/// registers during motion, so startup checks them.
 ///
 /// Zero means "no limit" in all three; the policy owns the timing.
 const MOTION_REGISTERS: &[(u8, u8, u16)] = &[
@@ -207,9 +229,7 @@ pub struct HxIo {
     /// The last all-joint torque state confirmed from the servos.
     ///
     /// HX servos resume holding when they receive goal-position traffic after torque has been
-    /// disabled. Keep the bus silent after a verified relax so that its physical result matches
-    /// the torque-off request rather than relying on the Dynamixel-specific behavior of ignoring
-    /// goals while torque is disabled.
+    /// disabled. Keep the bus silent after a verified relax.
     torque_enabled: Option<bool>,
     limp_mouth_goal: Option<u16>,
     accessory_motion: AccessoryMotion,
@@ -221,6 +241,7 @@ pub struct HxIo {
     unoq_feedback_sequence: Option<u32>,
     unoq_feedback_request_ns: u64,
     unoq_feedback_started_ns: Option<u64>,
+    unoq_feedback_scan_start_ns: Option<[u64; 2]>,
     last_sent_goals: Option<SentGoals>,
     servo_diagnostics_ids: Vec<u8>,
 }
@@ -253,6 +274,7 @@ impl HxIo {
             unoq_feedback_sequence: None,
             unoq_feedback_request_ns: 0,
             unoq_feedback_started_ns: None,
+            unoq_feedback_scan_start_ns: None,
             last_sent_goals: None,
             servo_diagnostics_ids: Vec::new(),
         })
@@ -297,30 +319,17 @@ impl HxIo {
 
     /// Probe the selected control devices and verify their startup registers.
     pub fn check_registers(&mut self) -> Result<usize> {
-        self.begin_control_observation();
         // Check each servo before probing the combined control stream. A missing
         // device must not prevent healthy joints from receiving their settings.
         let fixed = self.check_servo_startup_configuration()?;
-        self.read_control_blocks(PRESENT_POSITION, PRESENT_POSITION_LEN)?;
+        self.check_control_stream()?;
         Ok(fixed)
     }
 
-    /// Verify servo motion shaping without querying the IMU.
-    pub fn check_servo_motion_registers(&mut self) -> Result<usize> {
-        let mut fixed = 0;
-        let mut failed = Vec::new();
-        for id in HX_BUS_JOINT_IDS {
-            let result = self.read_register_block(id, ACCELERATION, 7)
-                .and_then(|block| self.check_servo_motion_registers_of(id, &block));
-            match result {
-                Ok(count) => fixed += count,
-                Err(error) => {
-                    failed.push(startup_config::servo_failure(id, &error));
-                    if self.status_unconfirmed { break; }
-                }
-            }
-        }
-        startup_config::startup_check_result(fixed, failed)
+    /// Verify the combined feedback stream without writing startup parameters.
+    pub fn check_control_stream(&mut self) -> Result<()> {
+        self.begin_control_observation();
+        self.read_control_blocks(PRESENT_POSITION, PRESENT_POSITION_LEN).map(|_| ())
     }
 
     fn check_servo_motion_registers_of(&mut self, id: u8, block: &[u8]) -> Result<usize> {
@@ -348,16 +357,20 @@ impl HxIo {
 
     fn verify_servo_motion_registers(&mut self) -> Result<()> {
         let blocks = self.sync_read_ids(&HX_BUS_JOINT_IDS, ACCELERATION, 7)?;
-        for (index, block) in blocks.iter().enumerate() {
-            for &(address, width, want) in MOTION_REGISTERS {
-                let start = usize::from(address - ACCELERATION);
-                let got = decode_register(&block[start..start + usize::from(width)], width)?;
-                if got != want {
-                    return Err(IoError::Bus(format!(
-                        "HX motion register did not restore: ID {}, address {address}, got {got}, want {want}",
-                        HX_BUS_JOINT_IDS[index]
-                    )));
-                }
+        for (&id, block) in HX_BUS_JOINT_IDS.iter().zip(&blocks) {
+            Self::verify_servo_motion_register_block(id, block)?;
+        }
+        Ok(())
+    }
+
+    fn verify_servo_motion_register_block(id: u8, block: &[u8]) -> Result<()> {
+        for &(address, width, want) in MOTION_REGISTERS {
+            let start = usize::from(address - ACCELERATION);
+            let got = decode_register(&block[start..start + usize::from(width)], width)?;
+            if got != want {
+                return Err(IoError::Bus(format!(
+                    "HX motion register did not restore: ID {id}, address {address}, got {got}, want {want}"
+                )));
             }
         }
         Ok(())
@@ -481,26 +494,38 @@ impl HxIo {
         self.sync_read_ids(ids, PRESENT_POSITION, PRESENT_POSITION_LEN)
     }
 
-    /// Encode the configured home pose for an explicit diagnostic ID list.
-    ///
-    /// The caller may omit joints, such as the mouth, or order IDs for a physical bus. Each ID
-    /// is looked up in `JOINT_IDS` before using the matching home angle and direction. Unknown
-    /// IDs have no defined home pose and are rejected before any serial I/O is attempted.
-    pub fn diagnostic_home_positions(ids: &[u8]) -> Result<Vec<u16>> {
-        let home = home_target();
-        ids.iter()
-            .map(|id| {
-                let index = JOINT_IDS
-                    .iter()
-                    .position(|configured| configured == id)
-                    .ok_or_else(|| {
-                        IoError::Bus(format!(
-                            "HX diagnostic home has no configured joint for ID {id}"
-                        ))
-                    })?;
-                encode_position(index, home[index])
-            })
-            .collect()
+    /// Check power and torque under exclusive ownership without changing any register.
+    pub fn read_maintenance_readiness(&mut self, minimum_voltage: f64) -> Result<Option<String>> {
+        for id in JOINT_IDS.into_iter().chain(ACCESSORY_SERVO_IDS) {
+            match self.read_released_servo(id, minimum_voltage)? {
+                ServoRelease::Unverified(reason) => return Ok(Some(reason)),
+                ServoRelease::TorqueEnabled => return Ok(Some(format!("ID {id} 尚未确认卸力"))),
+                ServoRelease::NoReply if !ACCESSORY_SERVO_IDS.contains(&id) => {
+                    return Err(IoError::Bus(format!("ID {id} 无回复，需逐个确认可维护的舵机")));
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    fn read_released_servo(&mut self, id: u8, minimum_voltage: f64) -> Result<ServoRelease> {
+        const VOLTAGE_INDEX: usize = 62 - TORQUE_ENABLE as usize;
+        const LENGTH: u8 = (VOLTAGE_INDEX + 1) as u8;
+        let Some(reply) = self.read_status_one(id, TORQUE_ENABLE, LENGTH)? else {
+            return Ok(ServoRelease::NoReply);
+        };
+        let Some(voltage) = reply.data.get(VOLTAGE_INDEX).map(|value| f64::from(*value) / 10.0) else {
+            return Ok(ServoRelease::Unverified(format!("ID {id} 的电压和扭矩回读未确认")));
+        };
+        if voltage < minimum_voltage {
+            return Ok(ServoRelease::Unverified(format!("ID {id} 电压 {voltage:.1} V，要求至少 {minimum_voltage:.1} V")));
+        }
+        Ok(match reply.data[0] {
+            0 => ServoRelease::Verified,
+            1 => ServoRelease::TorqueEnabled,
+            value => ServoRelease::Unverified(format!("ID {id} 扭矩使能寄存器值异常：{value}")),
+        })
     }
 
     /// Write raw position registers for a diagnostic probe.
@@ -561,17 +586,8 @@ impl HxIo {
         Ok(())
     }
 
-    /// Set torque on an explicit diagnostic servo list and verify each servo's register.
-    ///
-    /// HX uses addressed `WRITE` for torque changes. A broadcast `SYNC_WRITE` never returns a
-    /// status frame, so a serial write alone cannot establish that a servo actually released.
-    /// ID 200 is an IMU and is never part of a torque list.
-    pub fn diagnostic_set_torque(&mut self, ids: &[u8], on: bool) -> Result<()> {
-        self.set_torque_ids(ids, on)
-    }
-
     pub fn set_gain(&mut self, kp: u16) -> Result<()> {
-        // The shared safety layer passes the Dynamixel kP value here. HX has a different
+        // The shared policy uses a legacy kP scale. HX has a different
         // PID register contract, so treating that number as an HX P byte would silently
         // retune every actuator. Walking uses the motor's configured PID instead.
         tracing::debug!(kp, "HX backend ignores incompatible runtime position gain");
@@ -764,8 +780,10 @@ impl HxIo {
         deadline: Instant,
     ) -> Result<Vec<StatusFrame>> {
         self.unoq_feedback_started_ns = None;
+        self.unoq_feedback_scan_start_ns = None;
         if self.unoq_feedback && !self.read_only && tx.len() == 24 &&
-            tx[4..7] == [SYNC_READ, PRESENT_POSITION, PRESENT_POSITION_LEN] &&
+            matches!(&tx[4..7], [SYNC_READ, PRESENT_POSITION, PRESENT_POSITION_LEN]
+                | [SYNC_READ, RECORD_FEEDBACK_ADDRESS, RECORD_FEEDBACK_LENGTH]) &&
             expected.len() == NUM_JOINTS + 1 && expected[..NUM_JOINTS] == HX_BUS_JOINT_IDS &&
             expected[NUM_JOINTS] == IMU_DXL_ID
         {
@@ -817,7 +835,10 @@ impl HxIo {
             && expected == self.control_ids();
         let mut parser = Frames::default();
         let mut found: Vec<StatusFrame> = Vec::with_capacity(expected.len());
-        let mut buffer = [0u8; 256];
+        let mut cached_age_ns = None;
+        // The UNO Q bridge writes the full snapshot to the PTY at once. Leave
+        // room for the metadata and every joint/IMU frame in one read.
+        let mut buffer = [0u8; UNOQ_FEEDBACK_MAX_REPLY_BYTES];
         let mut cycle_overdue_logged = false;
         while Instant::now() < deadline {
             if let Some(cycle_end) = cycle_deadline
@@ -875,8 +896,21 @@ impl HxIo {
                             "stale UNO Q feedback".into()), tx, &parser, &found, started.elapsed()));
                     }
                     self.unoq_feedback_sequence = Some(sequence);
+                    let age_ns = u64::from(age_us) * 1000;
+                    cached_age_ns = Some(age_ns);
                     self.unoq_feedback_started_ns = Some(
-                        self.unoq_feedback_request_ns.saturating_sub(u64::from(age_us) * 1000));
+                        self.unoq_feedback_request_ns.saturating_sub(age_ns));
+                    continue;
+                }
+                if cached && frame.id == UNOQ_FEEDBACK_TIMING_ID {
+                    if let Some(age_ns) = cached_age_ns
+                        && let Some([start_ns, end_ns]) = decode_unoq_feedback_exchange(&frame)
+                        && self.unoq_feedback_request_ns <= start_ns
+                        && end_ns <= duck_ipc_proto::clock::monotonic_ns()
+                    {
+                        self.unoq_feedback_scan_start_ns =
+                            Some([start_ns, end_ns].map(|timestamp| timestamp.saturating_sub(age_ns)));
+                    }
                     continue;
                 }
                 if self.read_only {
@@ -963,7 +997,7 @@ impl HxIo {
         error
     }
 
-    /// Match the official Dynamixel transport: discard only unexpected input, then enqueue
+    /// Discard unexpected input, then enqueue
     /// the packet without a transmit drain. The physical half-duplex interface switches
     /// direction below this process; `write_all` must not be followed by `tcdrain`, whose
     /// current RK3568 UART driver turns a sub-millisecond wire transmission into ~12 ms.
@@ -1155,6 +1189,23 @@ pub fn encode_position(index: usize, radians: f64) -> Result<u16> {
     Ok(raw.clamp(f64::from(POSITION_MIN), f64::from(POSITION_MAX)) as u16)
 }
 
+/// Inclusive HX encoder counts inside this model joint's control limits.
+pub fn joint_position_bounds(index: usize) -> Result<[u16; 2]> {
+    let &(lower, upper) = JOINT_LIMITS
+        .get(index)
+        .ok_or_else(|| IoError::Bus(format!("invalid HX joint index {index}")))?;
+    let mut counts = [encode_position(index, lower)?, encode_position(index, upper)?];
+    counts.sort_unstable();
+    let range = lower..=upper;
+    if !range.contains(&decode_position(index, &counts[0].to_le_bytes())?) {
+        counts[0] += 1;
+    }
+    if !range.contains(&decode_position(index, &counts[1].to_le_bytes())?) {
+        counts[1] -= 1;
+    }
+    Ok(counts)
+}
+
 fn decode_record_feedback(feedback: &mut ServoFeedback, joint: usize, block: &[u8]) -> Result<()> {
     if block.len() != usize::from(RECORD_FEEDBACK_LENGTH) {
         return Err(IoError::ShortRead {
@@ -1287,7 +1338,22 @@ impl RobotIo for HxIo {
             // accept an individually verified release.
             self.port = Some(open_serial(&self.port_path)?);
             self.torque_enabled = None;
-            self.set_torque(false)?;
+            // A wing can still be holding torque from Studio or the previous
+            // process. The in-memory accessory flag cannot establish its state.
+            self.sync_write_ids(TORQUE_ENABLE, 1, &ACCESSORY_SERVO_IDS, &[vec![0], vec![0]])?;
+            self.accessory_torque = false;
+            self.accessory_motion = AccessoryMotion::default();
+            let joint_release = self.set_torque(false);
+            for id in ACCESSORY_SERVO_IDS {
+                if let Some(reply) = self.read_status_one(id, TORQUE_ENABLE, 1)?
+                    && reply.data.as_slice() != [0]
+                {
+                    return Err(IoError::Bus(format!(
+                        "HX torque state did not verify for accessory ID {id}: {:?}", reply.data,
+                    )));
+                }
+            }
+            joint_release?;
             // Bus recovery is complete once every servo confirms torque off.
             // Calibration is a separate prerequisite for later motion; making
             // it part of this result prevents a blank MCU from being restored.
@@ -1347,20 +1413,36 @@ impl RobotIo for HxIo {
         Ok(())
     }
 
-    fn write_timed_positions(&mut self, positions: &[Option<f64>; NUM_JOINTS], duration_ms: u16) -> Result<bool> {
+    fn write_timed_positions(
+        &mut self,
+        positions: &[Option<f64>; NUM_JOINTS],
+        accessories: &AccessoryPositions,
+        duration_ms: u16,
+    ) -> Result<bool> {
         if self.recovery_imu_pending || self.torque_enabled != Some(true) {
             return Err(IoError::Bus("cannot play a timed HX frame without confirmed torque and bus readiness".into()));
+        }
+        if accessories.iter().zip(ACCESSORY_SERVO_LIMITS).any(
+            |(position, (lower, upper))| position.is_some_and(|raw| !(lower..=upper).contains(&raw)),
+        ) {
+            return Err(IoError::Bus("invalid timed wing position".into()));
         }
         let mut ids = Vec::new();
         let mut data = Vec::new();
         let duration = duration_ms.to_le_bytes();
+        let has_accessories = accessories.iter().any(Option::is_some);
+        let (address, width) = if has_accessories { (TORQUE_ENABLE, 8) } else { (ACCELERATION, 7) };
+        let encode_goal = |raw: u16| {
+            let goal = raw.to_le_bytes();
+            let frame = [1, 0, goal[0], goal[1], duration[0], duration[1], 0, 0];
+            frame[usize::from(!has_accessories)..].to_vec()
+        };
         let mut counts = self.last_sent_goals.map(|goals| goals.position_counts);
         for (index, position) in positions.iter().enumerate() {
             let Some(position) = position else { continue };
             let raw = encode_position(index, *position)?;
-            let goal = raw.to_le_bytes();
             ids.push(JOINT_IDS[index]);
-            data.push(vec![0, goal[0], goal[1], duration[0], duration[1], 0, 0]);
+            data.push(encode_goal(raw));
             if let Some(counts) = counts.as_mut() {
                 counts[index] = raw;
             }
@@ -1368,7 +1450,17 @@ impl RobotIo for HxIo {
         if !ids.is_empty() {
             // Restore ordinary untimed motion with the next control-loop target.
             self.motion_restore_pending = true;
-            self.sync_write_ids(ACCELERATION, 7, &ids, &data)?;
+        }
+        for (id, position) in ACCESSORY_SERVO_IDS.into_iter().zip(accessories) {
+            if let Some(raw) = position {
+                ids.push(id);
+                data.push(encode_goal(*raw));
+            }
+        }
+        if !ids.is_empty() {
+            // A broadcast does not wait for replies from optional wings.
+            self.accessory_torque |= has_accessories;
+            self.sync_write_ids(address, width, &ids, &data)?;
             if self.record_feedback {
                 self.last_sent_goals = counts.map(|position_counts| SentGoals {
                     position_counts,
@@ -1431,12 +1523,17 @@ impl RobotIo for HxIo {
         result
     }
 
-    fn write_accessory_trigger(&mut self, pressure: u8) -> Result<()> {
+    fn write_accessory_motion(&mut self, input: AccessoryMotionInput) -> Result<()> {
         if self.torque_enabled != Some(true) || self.recovery_imu_pending {
             return Ok(());
         }
         let mut next_motion = self.accessory_motion;
-        if let Some((positions, duration_ms)) = next_motion.update(pressure, Instant::now()) {
+        let now = Instant::now();
+        let target = match input {
+            AccessoryMotionInput::Trigger(pressure) => next_motion.update(pressure, now),
+            AccessoryMotionInput::WingFlap(params) => next_motion.flap(params, now),
+        };
+        if let Some((positions, duration_ms)) = target {
             let duration = duration_ms.to_le_bytes();
             let data = positions.map(|position| {
                 let goal = position.to_le_bytes();
@@ -1489,17 +1586,48 @@ struct AccessoryMotion {
     opening: bool,
     repeating: bool,
     next_toggle: Option<Instant>,
+    flap_duration_ms: Option<u16>,
 }
 
 impl AccessoryMotion {
+    fn close(&mut self) -> Option<([u16; 2], u16)> {
+        let previous = std::mem::take(self);
+        previous.opening.then(|| {
+            previous.flap_duration_ms
+                .map_or_else(|| accessory_trigger_target(0, previous.pressure),
+                    |duration| ([2048; 2], duration))
+        })
+    }
+
+    fn flap(&mut self, params: WingFlapParams, now: Instant) -> Option<([u16; 2], u16)> {
+        let Some(duration) = params.travel_time_ms() else {
+            return self.close();
+        };
+        if self.flap_duration_ms.is_none() {
+            *self = Self::default();
+            self.opening = true;
+        } else {
+            if self.next_toggle.is_some_and(|deadline| now < deadline) {
+                return None;
+            }
+            self.opening = !self.opening;
+        }
+        self.flap_duration_ms = Some(duration);
+        self.next_toggle = Some(now + Duration::from_millis(u64::from(duration)));
+        let positions = if self.opening { accessory_trigger_target(100, 0).0 } else { [2048; 2] };
+        Some((positions, duration))
+    }
+
     fn update(&mut self, pressure: u8, now: Instant) -> Option<([u16; 2], u16)> {
         const HOLD_TO_REPEAT: Duration = Duration::from_secs(1);
         const PRESSURE_TOLERANCE: u8 = 2;
 
         let pressure = pressure.min(100);
         if pressure == 0 {
-            let previous = std::mem::take(self);
-            return previous.opening.then(|| accessory_trigger_target(0, previous.pressure));
+            return self.close();
+        }
+        if self.flap_duration_ms.is_some() {
+            *self = Self::default();
         }
         if !self.repeating && (self.pressure == 0 || self.pressure.abs_diff(pressure) > PRESSURE_TOLERANCE) {
             self.pressure = pressure;
@@ -1529,6 +1657,27 @@ fn accessory_trigger_target(pressure: u8, previous_pressure: u8) -> ([u16; 2], u
     let travel = ((1365 * pressure + 50) / 100) as u16;
     let duration = 800 - ((650 * timing_pressure + 50) / 100) as u16;
     ([2048 - travel, 2048 + travel], duration)
+}
+
+#[cfg(test)]
+#[test]
+fn wing_flap_switches_speed_at_the_next_endpoint_and_stops_at_center() {
+    use duck_ipc_proto::WingFlapMode::{Fast, Off, Slow};
+
+    let mut motion = AccessoryMotion::default();
+    let start = Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let preset = |mode| WingFlapParams { mode, duration_ms: None };
+    let custom = WingFlapParams { mode: Fast, duration_ms: Some(240) };
+    assert_eq!(motion.flap(preset(Slow), at(0)), Some(([683, 3413], 300)));
+    assert_eq!(motion.flap(preset(Fast), at(299)), None);
+    assert_eq!(motion.flap(preset(Fast), at(300)), Some(([2048; 2], 100)));
+    assert_eq!(motion.flap(custom, at(399)), None);
+    assert_eq!(motion.flap(custom, at(400)), Some(([683, 3413], 240)));
+    assert_eq!(motion.flap(preset(Fast), at(639)), None);
+    assert_eq!(motion.flap(preset(Off), at(639)), Some(([2048; 2], 240)));
+    assert_eq!(motion.flap(preset(Off), at(1350)), None);
+    assert_eq!(motion.update(50, at(1400)), Some(([1365, 2731], 475)));
 }
 
 #[cfg(test)]

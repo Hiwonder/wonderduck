@@ -73,8 +73,47 @@ pub struct FallRecovery {
 }
 
 #[cfg(test)]
-mod recovery_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn clearance_finishes_the_configured_turn_when_tof_has_no_distance() {
+        let settings = Settings {
+            threshold_mm: 500,
+            settle: Duration::ZERO,
+            sample: Duration::ZERO,
+            restore: Duration::ZERO,
+            turn_initial: Duration::from_millis(20),
+            turn_final: Duration::from_millis(40),
+            linear_speed: 0.15,
+            angular_speed: 0.5,
+            head_step_deg: 2.0,
+        };
+        let now = Instant::now();
+        let invalid = Reading { distance_mm: None, stamp: 2 };
+        let blocked = Reading { distance_mm: Some(100), stamp: 1 };
+
+        let out_of_order = Reading { distance_mm: Some(100), stamp: 0 };
+        for reading in [None, Some(invalid), Some(out_of_order)] {
+            let mut maze = Maze::new(0.0);
+            maze.phase = Phase::TurnClearance(Turn::Left);
+            assert_eq!(maze.tick(now, &settings, Some(blocked), 0.0, false).twist,
+                       [0.0, 0.0, settings.angular_speed]);
+            assert_eq!(maze.phase(), "turn_clearance");
+
+            let output = maze.tick(now, &settings, reading, 0.0, false);
+            assert_eq!(output.twist, [0.0, 0.0, settings.angular_speed]);
+            assert_eq!(maze.phase(), "turn_final");
+
+            let stop_at = now + settings.turn_final;
+            let output = maze.tick(stop_at, &settings, reading, 0.0, false);
+            assert_eq!(output.twist, [0.0; 3]);
+            assert_eq!(maze.phase(), "turn_stopping");
+            maze.tick(stop_at, &settings, reading, 0.0, true);
+            assert_eq!(maze.tick(stop_at, &settings, reading, 0.0, true).twist,
+                       [settings.linear_speed, 0.0, 0.0]);
+        }
+    }
 
     #[test]
     fn recovery_waits_for_a_full_second_of_fresh_upright_samples() {
@@ -334,9 +373,7 @@ impl Maze {
         };
         let (distance, new_frame) = if let Some(reading) = reading {
             match self.latest {
-                Some(last) if reading.stamp < last.stamp => {
-                    return self.hold_on_failure(measured_head);
-                }
+                Some(last) if reading.stamp < last.stamp => (None, false),
                 Some(last) if reading.stamp == last.stamp => {
                     if self.missing {
                         return self.hold_on_failure(measured_head);
@@ -521,9 +558,11 @@ impl Maze {
                         }
                     }
                     Phase::TurnClearance(_) => {
-                        if new_frame
-                            && self.forward_frames >= 3
-                            && distance.is_some_and(|distance| distance > settings.threshold_mm)
+                        // As in Forward, a missing distance cannot extend the turn.
+                        if distance.is_none()
+                            || (new_frame
+                                && self.forward_frames >= 3
+                                && distance.is_some_and(|distance| distance > settings.threshold_mm))
                         {
                             self.turn_elapsed = Duration::ZERO;
                             if settings.turn_final.is_zero() {

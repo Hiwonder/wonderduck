@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 pub const ACTIVE_PATH: &str = "/etc/robot/imu-gyro.json";
 pub const PAIR_PATH: &str = "/etc/robot/imu-pair.json";
 // Compensation bound; stationarity and drift are checked during calibration.
-// Keep in sync with scripts/imu-live.py.
+// Keep in sync with scripts/diagnostics/imu-live.py.
 const MAX_GYRO_BIAS_NORM_RAD_S: f64 = 0.30;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

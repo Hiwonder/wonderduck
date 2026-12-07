@@ -19,9 +19,10 @@ export ROBOT_FREEZE_POLICY_IMU=0
 export RUST_LOG=${RUST_LOG:-info}
 
 exec "$root/target/release/robotd" \
+    --studio-user arduino \
     --params "$WONDERDUCK_ROBOT_PARAMS" --port "$WONDERDUCK_SERVO_PORT" \
-    --enable-policies stand,ground_pick,sitstand,velocity,kick_left,kick_right \
+    --enable-policies stand,ground_pick,sitstand,velocity,kick_left,kick_right,velstand \
     --head-lowpass 1 --legs-lowpass 1 --voltage-adapt false --imu-filter false \
-    --max-linear 0.3 --max-lateral 0.25 --max-angular 1 \
+    --max-linear 0.3 --max-lateral 0.3 --max-angular 1 \
     --imu-source id200 --imu-last --with-gamepad \
     --exit-head-30-ms 1000 --exit-head-31-ms 750,500 "$@"

@@ -27,8 +27,13 @@ esac
 
 if [ "${1:-}" = --check ]; then
     lock="$runtime/webpadd-media.sock.lock"
-    if [ -e "$lock" ] && ! flock -n "$lock" true; then
-        exit 3
+    if [ -e "$lock" ]; then
+        flock -n -E 77 "$lock" true || {
+            status=$?
+            [ "$status" -eq 77 ] && exit 3
+            printf 'Cannot inspect camera ownership (flock exit %s)\n' "$status" >&2
+            exit 2
+        }
     fi
     if [ "$backend" != v4l2 ]; then
         cameras=$(cam --list) || exit 2

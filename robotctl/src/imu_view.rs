@@ -1,6 +1,6 @@
 //! The pad's IMU, drawn: a wireframe pad posed like the real one.
 //!
-//! The attitude comes from the `pad-imu` crate — the same filter `padd` poses the head with — and
+//! The attitude comes from the `pad-imu` filter applied to raw samples from `padd`, and
 //! this module only draws it. A dozen line segments rasterised into half-block pixels, redrawn at
 //! the monitor's own pace rather than the IMU's: six hundred samples a second is a rate for a
 //! filter, not for a terminal. The wireframe puts a marker on the front edge so a wrong guess

@@ -8,28 +8,10 @@ use duck_ipc_proto as proto;
 
 use crate::{connection, control, notify, precision_input};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PrecisionMapping {
-    Full { roller: bool },
-}
-
-pub(super) fn precision_axes(
-    roller: bool,
-    left_y: f64,
-    left_x: f64,
-    right_x: f64,
-) -> (PrecisionMapping, Option<[f64; 3]>) {
-    (
-        PrecisionMapping::Full { roller },
-        Some([left_y, if roller { 0.0 } else { -left_x }, -right_x]),
-    )
-}
-
 pub(super) struct PrecisionDrive {
     pub(super) gesture: precision_input::GestureInput,
     pub(super) epoch: Instant,
     pub(super) heartbeat_period: Duration,
-    pub(super) mapping: Option<PrecisionMapping>,
     pub(super) next_deadline: Option<Duration>,
     // A successful start stays uncertain until a status query reports completion.
     pub(super) awaiting_completion: bool,
@@ -53,7 +35,6 @@ impl PrecisionDrive {
             gesture: precision_input::GestureInput::new(),
             epoch: Instant::now(),
             heartbeat_period,
-            mapping: None,
             next_deadline: None,
             awaiting_completion: false,
             next_status_check: None,
@@ -135,7 +116,6 @@ impl PrecisionDrive {
 
     pub(super) fn reset(&mut self) {
         self.gesture.cancel_until_neutral();
-        self.mapping = None;
         self.next_deadline = None;
         self.next_status_check = None;
         self.replay.clear();

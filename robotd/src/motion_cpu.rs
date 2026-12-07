@@ -1,7 +1,7 @@
-//! CPU frequency floor requested by the UNO Q service during physical motion control.
+//! CPU frequency and wake-up latency requests during physical motion control.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -11,26 +11,50 @@ pub(crate) struct MotionCpuFloor {
     saved: PathBuf,
     applied: Option<bool>,
     retry_at: Option<Instant>,
+    latency: Option<MotionCpuLatency>,
 }
 
 impl MotionCpuFloor {
     pub(crate) fn configured() -> Option<Self> {
-        let value = std::env::var("WONDERDUCK_MOTION_CPU_MIN_KHZ").ok()?;
-        let Ok(khz) = value.parse::<u32>() else {
-            tracing::warn!(%value, "invalid motion CPU frequency floor");
-            return None;
-        };
-        (khz > 0).then(|| Self {
+        let khz = std::env::var("WONDERDUCK_MOTION_CPU_MIN_KHZ")
+            .ok()
+            .and_then(|value| match value.parse::<u32>() {
+                Ok(khz) => Some(khz),
+                Err(_) => {
+                    tracing::warn!(%value, "invalid motion CPU frequency floor");
+                    None
+                }
+            })
+            .unwrap_or(0);
+        let latency = std::env::var("WONDERDUCK_MOTION_CPU_DMA_LATENCY_US")
+            .ok()
+            .and_then(|value| match value.parse::<i32>() {
+                Ok(micros) if micros >= 0 => Some(MotionCpuLatency {
+                    micros,
+                    device: "/dev/cpu_dma_latency".into(),
+                    request: None,
+                    retry_at: None,
+                }),
+                _ => {
+                    tracing::warn!(%value, "invalid motion CPU wake-up latency");
+                    None
+                }
+            });
+        (khz > 0 || latency.is_some()).then(|| Self {
             khz,
             minimum: "/sys/devices/system/cpu/cpufreq/policy0/scaling_min_freq".into(),
             saved: "/run/robotd/motion-cpu-min-khz".into(),
             applied: None,
             retry_at: None,
+            latency,
         })
     }
 
-    pub(crate) fn update(&mut self, active: bool, now: Instant) {
-        if self.applied == Some(active) || self.retry_at.is_some_and(|retry| now < retry) {
+    pub(crate) fn update(&mut self, active: bool, low_latency: bool, now: Instant) {
+        if let Some(latency) = &mut self.latency {
+            latency.update(low_latency, now);
+        }
+        if self.khz == 0 || self.applied == Some(active) || self.retry_at.is_some_and(|retry| now < retry) {
             return;
         }
         let result = if active { self.raise() } else { self.restore() };
@@ -83,8 +107,44 @@ impl MotionCpuFloor {
 
 impl Drop for MotionCpuFloor {
     fn drop(&mut self) {
-        if let Err(error) = self.restore() {
+        if self.khz != 0 && let Err(error) = self.restore() {
             tracing::warn!(%error, "cannot restore idle CPU frequency floor");
+        }
+    }
+}
+
+struct MotionCpuLatency {
+    micros: i32,
+    device: PathBuf,
+    request: Option<fs::File>,
+    retry_at: Option<Instant>,
+}
+
+impl MotionCpuLatency {
+    fn update(&mut self, active: bool, now: Instant) {
+        if !active {
+            self.request = None;
+            self.retry_at = None;
+            return;
+        }
+        if self.request.is_some() || self.retry_at.is_some_and(|retry| now < retry) {
+            return;
+        }
+        match fs::OpenOptions::new().write(true).open(&self.device).and_then(|mut file| {
+            file.write_all(&self.micros.to_ne_bytes())?;
+            Ok(file)
+        }) {
+            // The kernel releases this PM QoS request when the descriptor closes.
+            Ok(file) => {
+                self.request = Some(file);
+                self.retry_at = None;
+            }
+            Err(error) => {
+                if self.retry_at.is_none() {
+                    tracing::warn!(%error, "cannot request motion CPU wake-up latency");
+                }
+                self.retry_at = Some(now + Duration::from_secs(1));
+            }
         }
     }
 }
@@ -108,12 +168,13 @@ mod tests {
             saved: dir.join("original"),
             applied: None,
             retry_at: None,
+            latency: None,
         };
         let mut params = Params::default();
         params.policy.enabled = false;
         let config = dir.join("robotd.toml");
         let intents = Arc::new(Intents::new());
-        let state = Arc::new(RobotState::new(&params, &config, Arc::clone(&intents)));
+        let state = Arc::new(RobotState::new(&params, &config, Arc::clone(&intents), None));
         let period = Duration::from_millis(20);
         let controller = crate::control_loop(
             FakeIo::at(DEFAULT_POSITION),
@@ -160,22 +221,23 @@ mod tests {
             saved: saved.clone(),
             applied: None,
             retry_at: None,
+            latency: None,
         };
         let now = Instant::now();
         fs::write(&minimum, "614400\n").unwrap();
         let mut floor = make_floor();
-        floor.update(false, now);
+        floor.update(false, false, now);
         assert!(!saved.exists());
-        floor.update(true, now);
-        floor.update(true, now);
+        floor.update(true, true, now);
+        floor.update(true, true, now);
         assert_eq!(MotionCpuFloor::read_khz(&saved).unwrap(), 614_400);
         assert_eq!(MotionCpuFloor::read_khz(&minimum).unwrap(), 1_612_800);
-        floor.update(false, now);
+        floor.update(false, false, now);
         assert_eq!(MotionCpuFloor::read_khz(&minimum).unwrap(), 614_400);
         assert!(!saved.exists());
 
         fs::write(&minimum, "1804800").unwrap();
-        floor.update(true, now);
+        floor.update(true, true, now);
         assert!(!saved.exists());
         assert_eq!(MotionCpuFloor::read_khz(&minimum).unwrap(), 1_804_800);
         drop(floor);
@@ -183,10 +245,44 @@ mod tests {
         fs::write(&minimum, "1612800").unwrap();
         fs::write(&saved, "300000").unwrap();
         let mut recovered = make_floor();
-        recovered.update(true, now);
+        recovered.update(true, true, now);
         drop(recovered);
         assert_eq!(MotionCpuFloor::read_khz(&minimum).unwrap(), 300_000);
         assert!(!saved.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recording_holds_latency_request_without_raising_frequency() {
+        let dir = std::env::temp_dir().join(format!("robotd-cpu-qos-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let device = dir.join("latency");
+        let minimum = dir.join("scaling_min_freq");
+        fs::write(&device, []).unwrap();
+        fs::write(&minimum, "300000").unwrap();
+        let mut floor = MotionCpuFloor {
+            khz: 1_612_800,
+            minimum: minimum.clone(),
+            saved: dir.join("original"),
+            applied: None,
+            retry_at: None,
+            latency: Some(MotionCpuLatency {
+                micros: 100,
+                device: device.clone(),
+                request: None,
+                retry_at: None,
+            }),
+        };
+        let now = Instant::now();
+        floor.update(false, false, now);
+        assert!(floor.latency.as_ref().unwrap().request.is_none());
+        floor.update(false, true, now);
+        assert!(floor.latency.as_ref().unwrap().request.is_some());
+        assert_eq!(fs::read(&device).unwrap(), 100i32.to_ne_bytes());
+        assert_eq!(MotionCpuFloor::read_khz(&minimum).unwrap(), 300_000);
+        floor.update(false, false, now);
+        assert!(floor.latency.as_ref().unwrap().request.is_none());
+        drop(floor);
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -13,8 +13,22 @@ pub(crate) fn script_path(executable: &Path) -> Option<PathBuf> {
     Some(environment.join("extensions/wonderduck_studio/console/server.py"))
 }
 
+#[cfg(unix)]
+fn studio_uid(name: &str) -> io::Result<u32> {
+    let entry = nix::unistd::User::from_name(name).map_err(|error| {
+        io::Error::new(io::Error::from(error).kind(), format!("cannot look up Studio account {name:?}: {error}"))
+    })?;
+    let user = entry.ok_or_else(|| {
+        io::Error::new(io::ErrorKind::NotFound, format!("Studio account {name:?} does not exist"))
+    })?;
+    if user.uid.is_root() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "Studio requires a non-root account"));
+    }
+    Ok(user.uid.as_raw())
+}
+
 impl StudioProcess {
-    pub fn start(socket: &Path, port: &str) -> io::Result<Option<Self>> {
+    pub fn start(socket: &Path, port: &str, studio_user: Option<&str>) -> io::Result<Option<Self>> {
         let executable = std::env::current_exe()?;
         let root = executable.parent().and_then(Path::parent).and_then(Path::parent)
             .ok_or_else(|| io::Error::other("cannot locate robot runtime directory"))?;
@@ -22,12 +36,13 @@ impl StudioProcess {
         if !script.is_file() { return Ok(None); }
         #[cfg(unix)]
         let mut command = {
-            use std::os::unix::fs::MetadataExt;
-            let owner = script.metadata()?.uid();
-            if unsafe { libc::geteuid() } == 0 && owner != 0 {
-                std::os::unix::fs::chown(socket, Some(owner), None)?;
-                let mut command = Command::new("sudo");
-                command.args(["-n", "-H", "-u", &format!("#{owner}"), "--", "python3"]);
+            if nix::unistd::Uid::effective().is_root() {
+                // Older service units identify the UNO Q by its bridge port.
+                let default_user = if port == "/run/wonderduck-unoq/bus" { "arduino" } else { "wonderduck" };
+                let uid = studio_uid(studio_user.unwrap_or(default_user))?;
+                std::os::unix::fs::chown(socket, Some(uid), None)?;
+                let mut command = Command::new("/usr/bin/sudo");
+                command.args(["-n", "-H", "-u", &format!("#{uid}"), "--", "/usr/bin/python3"]);
                 command
             } else {
                 Command::new("python3")
@@ -79,4 +94,16 @@ pub async fn wait_for_exit(client: &mut Option<StudioProcess>) -> io::Result<std
         return std::future::pending().await;
     };
     client.child.wait().await
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn studio_rejects_root_and_unknown_accounts() {
+        assert_eq!(studio_uid("root").unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        let missing = "wonderduck-test-missing-account";
+        assert!(studio_uid(missing).unwrap_err().to_string().contains(missing));
+    }
 }

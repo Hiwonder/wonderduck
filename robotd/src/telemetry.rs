@@ -97,8 +97,6 @@ pub(crate) struct Snapshot {
     pub odom: proto::OdomState,
     pub publish_velocity: bool,
     pub publish_load: bool,
-    pub theremin: Option<proto::ThereminState>,
-    pub chorale: Option<proto::ChoraleState>,
 }
 
 impl Snapshot {
@@ -119,7 +117,7 @@ impl Snapshot {
             velocities: if self.publish_velocity { self.sensors.velocities.to_vec() } else { Vec::new() },
             currents_ma: if self.publish_load { self.sensors.currents_ma.to_vec() } else { Vec::new() },
             servo_status: self.sensors.servo_status.map_or_else(Vec::new, |status| status.to_vec()),
-            odom: self.odom, theremin: self.theremin, chorale: self.chorale,
+            odom: self.odom,
             imu: Some(proto::ImuState { gyro: self.sensors.imu.gyro, quat: self.sensors.imu.quat }),
             frames: Some(mapping::frames_at(mapping::head_joints_of(&self.sensors.positions))),
             skeleton: mapping::skeleton_at(&self.sensors.positions),
@@ -160,6 +158,11 @@ impl Publisher {
                     }
                     if let Some(enabled) = mouth_setting.as_deref().and_then(crate::sound::mouth_sound_setting) {
                         state.mouth_sound_enabled.store(enabled, Ordering::Relaxed);
+                    }
+                    if let Ok(playlist) = duck_ipc_proto::mouth_audio::Playlist::load()
+                        && **state.mouth_playlist.load() != playlist
+                    {
+                        state.mouth_playlist.store(Arc::new(playlist));
                     }
                     let skipped = worker_skipped.swap(0, Ordering::Relaxed);
                     if skipped > 0 { tracing::warn!(skipped, "state snapshots skipped: output slot busy"); }
