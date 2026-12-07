@@ -8,15 +8,39 @@
 
 ## Update and deployment
 
-Both update methods require a device with the system image installed and configured. Before updating, open **Network → Wi-Fi network** in Studio and connect the robot to a trusted Wi-Fi network with internet access.
+Updates require a device with the system image installed and configured. Before an online update, open **Network → Wi-Fi network** in Studio and connect the robot to a trusted Wi-Fi network with internet access.
 
 ### Studio 0.2.0 and later
 
-In Studio, open **Settings → Software version → Check for updates**. Confirm the version to start the update. Studio shows download progress, installation, and recovery if installation or startup fails.
+In Studio, open **Settings → Software version → Online update**. Confirm the version to start the update. Studio shows download progress, installation, and recovery if installation or startup fails.
+
+When a release provides `wonderduck-source.tar` and `wonderduck-build.tar`, download both files for the same version to your computer. Open **Settings → Software version → Offline update**, load both files and select **Start update**. The computer must be able to reach the robot.
+
+On a device with offline updates installed, you can also pass both local file paths in a terminal.
+
+```bash
+python3 ~/wonderduck/scripts/update.py --lang en --offline /path/to/wonderduck-source.tar /path/to/wonderduck-build.tar
+```
+
+### Manage multiple devices
+
+Run the standalone [WonderDuck Device Manager](http://192.168.35.236:3000/wonderduck/wonderduck_ota) on a Windows or Linux computer. The page discovers WD devices on the LAN and reads their software versions. With a Wi-Fi adapter it also lists nearby WD hotspots. Wi-Fi setup runs one device at a time, and devices on the LAN can update in parallel.
+
+For devices on another routed subnet, enter a device IP address or subnet (for example `192.168.36.0/24`) in **Scan ranges**, then select **Scan devices**. The manager remembers the range.
+
+Under **Device data**, choose **Motion policy model** or **Other settings** and select one device to export a package. Load the package and select multiple devices to apply it. Settings packages contain Studio settings, action groups, and IMU and ToF calibration; devices rest before applying calibration. The page shows each device's result and the number of items applied if an operation fails.
 
 ### Studio versions earlier than 0.2.0
 
-Update from the device terminal. Select **Rest** in Studio, wait for it to finish, then run the following command in the device terminal.
+Update from the device terminal. Select **Rest** in Studio and wait for it to finish.
+
+For **WonderDuck 0.1.4**, run the following command to update to **0.1.6**.
+
+```bash
+python3 <(curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/Hiwonder/wonderduck/v0.1.5/scripts/update.py) --lang en --source github --version 0.1.6
+```
+
+For other versions, run the interactive command.
 
 ```bash
 python3 <(curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/Hiwonder/wonderduck/main/scripts/update.py) --lang en

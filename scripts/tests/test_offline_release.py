@@ -1,0 +1,80 @@
+import hashlib
+from pathlib import Path
+import json
+import runpy
+import subprocess
+import tarfile
+import tempfile
+import unittest
+
+
+SCRIPTS = Path(__file__).resolve().parents[1]
+RUNTIME = runpy.run_path(str(SCRIPTS / 'runtime_release.py'))
+OFFLINE = runpy.run_path(str(SCRIPTS / 'offline_release.py'))
+
+
+class Runtime:
+    def __getattr__(self, name):
+        return RUNTIME[name]
+
+
+def git(repo, *args):
+    return subprocess.check_output([
+        'git', '-C', str(repo), '-c', 'user.name=Release Test',
+        '-c', 'user.email=release@example.test', *args,
+    ], text=True).strip()
+
+
+class OfflineReleaseTests(unittest.TestCase):
+    def test_generated_packages_verify_extract_and_import_from_local_bundles(self):
+        runtime = Runtime()
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            root = directory / 'repo'
+            studio = root / 'extensions/wonderduck_studio'
+            studio.mkdir(parents=True)
+            for repo in (root, studio):
+                git(repo, 'init', '--quiet')
+                git(repo, 'commit', '--quiet', '--allow-empty', '-m', 'Offline test')
+            key = directory / 'private.pem'
+            subprocess.run(['openssl', 'genpkey', '-algorithm', 'EC', '-pkeyopt',
+                            'ec_paramgen_curve:P-256', '-out', str(key)], check=True)
+            public_key = root / runtime.PUBLIC_KEY
+            public_key.parent.mkdir(parents=True)
+            subprocess.run(['openssl', 'pkey', '-in', str(key), '-pubout', '-out', str(public_key)], check=True)
+            output = directory / 'release'
+            output.mkdir()
+            payload = b'test runtime'
+            bundle = output / runtime.ARCHIVE_NAME
+            bundle.write_bytes(payload)
+            manifest = dict(schema=1, tag='v0.1.6', version='0.1.6', architecture='aarch64',
+                            source_revision=git(root, 'rev-parse', 'HEAD'),
+                            studio_revision=git(studio, 'rev-parse', 'HEAD'),
+                            min_hardware_version='1.0.0', min_image_version='1.0.0',
+                            archive=bundle.name, size=len(payload), sha256=hashlib.sha256(payload).hexdigest())
+            manifest_path = output / runtime.MANIFEST_NAME
+            manifest_path.write_text(json.dumps(manifest))
+            subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key),
+                            '-out', str(output / runtime.SIGNATURE_NAME), str(manifest_path)], check=True)
+            OFFLINE['package'](runtime, root, output, key, manifest)
+            source = output / OFFLINE['SOURCE_ASSET']
+            build = output / OFFLINE['BUILD_ASSET']
+            stage = directory / 'staged'
+            stage.mkdir()
+            self.assertEqual(OFFLINE['verify'](runtime, root, source, build, stage), manifest)
+            self.assertEqual((stage / manifest['tag'] / bundle.name).read_bytes(), payload)
+            for file, revision in zip(OFFLINE['BUNDLES'], (manifest['source_revision'], manifest['studio_revision'])):
+                empty = directory / (file + '-clone')
+                empty.mkdir()
+                git(empty, 'init', '--quiet')
+                git(empty, 'fetch', '--quiet', '--no-tags', '--', str(stage / file), 'HEAD')
+                self.assertEqual(git(empty, 'rev-parse', 'FETCH_HEAD^{commit}'), revision)
+            with tarfile.open(build, 'r:') as tar:
+                offset = tar.getmember(bundle.name).offset_data
+            with build.open('r+b') as stream:
+                stream.seek(offset)
+                stream.write(b'x')
+            with self.assertRaisesRegex(ValueError, 'SHA-256'):
+                OFFLINE['verify'](runtime, root, source, build)
+            with self.assertRaisesRegex(ValueError, '请加载源码包'):
+                OFFLINE['verify'](runtime, root, directory / 'missing', build)

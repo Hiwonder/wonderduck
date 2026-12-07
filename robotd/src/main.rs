@@ -9140,6 +9140,29 @@ async fn handle_session(
             continue;
         }
 
+        if let Ok(proto::Call::RobotGetTofOffset) = &call {
+            if let Some(id) = request.id.clone() {
+                let result = proto::TofOffsetParams { offset_mm: state.obstacle.offset() };
+                write_line(&mut write_half, &proto::Response::ok(Some(id), &result)).await?;
+            }
+            continue;
+        }
+
+        if let Ok(proto::Call::RobotSetTofOffset(params)) = &call {
+            if let Some(id) = request.id.clone() {
+                let shared = Arc::clone(&state.obstacle);
+                let offset = params.offset_mm;
+                let result = tokio::task::spawn_blocking(move || shared.set_offset(offset)).await;
+                let result = match result {
+                    Ok(Ok(())) => proto::IntentResult::accepted(),
+                    Ok(Err(reason)) => proto::IntentResult::refused(reason),
+                    Err(_) => proto::IntentResult::refused("无法保存 ToF 校准"),
+                };
+                write_line(&mut write_half, &proto::Response::ok(Some(id), &result)).await?;
+            }
+            continue;
+        }
+
         if let Ok(proto::Call::RobotLowVoltageRearm) = &call {
             if let Some(id) = request.id.clone() {
                 let result = {

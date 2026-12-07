@@ -173,7 +173,7 @@ def studio_repository(root):
     return path, False
 
 
-def update(root, version, channel='main'):
+def update(root, version, channel='main', offline_studio=None):
     pattern = VERSION if channel == 'main' else DEVELOPMENT_VERSION if channel == 'develop' else None
     if pattern is None or not pattern.fullmatch(version):
         raise ValueError('正式版格式为 0.1.0，开发版格式为 0.1.0-dev.1.1')
@@ -187,11 +187,13 @@ def update(root, version, channel='main'):
     fetch_head = Path(output(root, 'rev-parse', '--git-path', 'FETCH_HEAD'))
     if not fetch_head.is_absolute():
         fetch_head = root / fetch_head
-    check_fetch_head(fetch_head.read_text(encoding='utf-8'), tag, main_url)
+    if offline_studio is None:
+        check_fetch_head(fetch_head.read_text(encoding='utf-8'), tag, main_url)
     revision = output(root, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}')
     if not REVISION.fullmatch(revision):
         raise ValueError('发布版本无效')
-    require_release_branch(root, revision, channel)
+    if offline_studio is None:
+        require_release_branch(root, revision, channel)
     # A previous interrupted update can leave the Studio checkout at its old
     # commit; inspect that worktree separately so retry remains possible.
     clean(root, 'WonderDuck 源码', ignore_submodules=True)
@@ -210,6 +212,16 @@ def update(root, version, channel='main'):
         raise ValueError('发布版本的 Studio 地址无效')
 
     studio_path, initialized = studio_repository(root)
+    studio_source = str(Path(offline_studio).resolve()) if offline_studio else studio_url
+
+    def fetch_studio(repo):
+        if offline_studio is not None:
+            git(repo, 'fetch', '--no-tags', '--no-recurse-submodules', '--', studio_source, 'HEAD')
+            if output(repo, 'rev-parse', 'FETCH_HEAD^{commit}') != studio_revision:
+                raise ValueError('离线更新源码包与构建包版本不一致')
+        else:
+            ensure_revision(repo, studio_revision, studio_source)
+
     if initialized:
         clean(studio_path, 'Studio 源码')
         if git(studio_path, 'rev-parse', '--verify', 'HEAD^{commit}', required=False).returncode == 0:
@@ -218,7 +230,7 @@ def update(root, version, channel='main'):
             raise ValueError('Studio 源码状态不完整，请先检查')
         else:
             studio_current = {}
-        ensure_revision(studio_path, studio_revision, studio_url)
+        fetch_studio(studio_path)
         studio_target = tree(studio_path, studio_revision, studio=True)
         protect_existing_data(studio_path, studio_current, studio_target, studio=True)
     else:
@@ -226,7 +238,7 @@ def update(root, version, channel='main'):
         with tempfile.TemporaryDirectory(prefix='wonderduck-studio-check-') as directory:
             temporary = Path(directory)
             git(temporary, 'init', '--bare', '--quiet')
-            ensure_revision(temporary, studio_revision, studio_url)
+            fetch_studio(temporary)
             studio_target = tree(temporary, studio_revision, studio=True)
             protect_existing_data(studio_path, {}, studio_target, studio=True)
 
@@ -245,7 +257,7 @@ def update(root, version, channel='main'):
         studio_path.mkdir(parents=True, exist_ok=True)
         git(studio_path, 'init', '--quiet')
         git(studio_path, 'remote', 'add', 'origin', studio_url)
-        ensure_revision(studio_path, studio_revision, studio_url)
+        fetch_studio(studio_path)
     else:
         remote = git(studio_path, 'remote', 'get-url', 'origin', required=False)
         git(studio_path, 'remote', 'set-url' if remote.returncode == 0 else 'add', 'origin', studio_url)
@@ -260,6 +272,7 @@ def main():
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument('version')
         parser.add_argument('--channel', choices=('main', 'develop'), default='main')
+        parser.add_argument('--offline-studio', type=Path, help=argparse.SUPPRESS)
         args = parser.parse_args()
         root = Path.cwd().resolve()
         source = root / 'scripts/runtime_release.py'
@@ -272,7 +285,7 @@ def main():
         with runtime.exclusive_lock(root / '.runtime-install.lock', create=True):
             with runtime.exclusive_lock(runtime.ROBOT_LOCK):
                 runtime.check_processes()
-                update(root, args.version, args.channel)
+                update(root, args.version, args.channel, args.offline_studio)
         return 0
     except (OSError, ValueError, UnicodeError, ImportError, AttributeError, subprocess.SubprocessError) as error:
         print('源码更新失败：' + str(error), file=sys.stderr)

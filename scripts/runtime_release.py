@@ -22,7 +22,7 @@ import tempfile
 import time
 from urllib.parse import quote, unquote, urlsplit
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request, url2pathname, urlopen
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -330,6 +330,9 @@ def package(args):
     subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key), '-out',
                     str(output / SIGNATURE_NAME), str(path)], check=True)
     verify_signature(root / PUBLIC_KEY, path, output / SIGNATURE_NAME)
+    if not development:
+        import offline_release
+        offline_release.package(sys.modules[__name__], root, output, key, manifest)
     print('发布包：{}（{} 字节）'.format(archive, manifest['size']))
     print('源码：{}，Studio：{}'.format(main_revision, studio_revision))
     print('SHA-256：' + manifest['sha256'])
@@ -463,12 +466,11 @@ def allowed_path(name):
 
 def unpack(archive, stage):
     """Extract regular files and internal symlinks without following archive links."""
-    with tarfile.open(str(archive), 'r:gz') as tar:
-        members = tar.getmembers()
+    with tarfile.open(str(archive), 'r|gz', bufsize=1024 * 1024) as tar:
         seen = set()
-        symlinks = set()
+        symlinks = []
         total = 0
-        for member in members:
+        for member in tar:
             path = PurePosixPath(member.name)
             if (path.is_absolute() or '..' in path.parts or str(path) != member.name
                     or not allowed_path(member.name) or member.name in seen):
@@ -482,19 +484,14 @@ def unpack(archive, stage):
                               if member.name.startswith('payload/' + part + '/')), None)
                 if owner is None or not target.startswith('payload/' + owner + '/'):
                     raise ValueError('运行包链接超出资源目录：' + member.name)
-                symlinks.add(member.name)
+                symlinks.append(member)
             elif member.isfile():
                 total += member.size
                 if member.size < 0 or total > MAX_ARCHIVE * 2:
                     raise ValueError('运行包解压后过大')
             elif not member.isdir():
                 raise ValueError('运行包包含不支持的文件类型：' + member.name)
-        for name in seen:
-            path = PurePosixPath(name)
-            if any(str(parent) in symlinks for parent in path.parents):
-                raise ValueError('运行包文件位于链接目录下：' + name)
-        for member in members:
-            target = stage.joinpath(*PurePosixPath(member.name).parts)
+            target = stage.joinpath(*path.parts)
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
             elif member.isfile():
@@ -504,11 +501,16 @@ def unpack(archive, stage):
                     destination.flush()
                     os.fchmod(destination.fileno(), 0o755 if member.mode & 0o111 else 0o644)
                     os.fsync(destination.fileno())
-        for member in members:
-            if member.issym():
-                target = stage.joinpath(*PurePosixPath(member.name).parts)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.symlink_to(member.linkname)
+        # Never create a symlink until every regular file has been extracted and
+        # every archive path has been checked against the full set of links.
+        link_names = {member.name for member in symlinks}
+        for name in seen:
+            if any(str(parent) in link_names for parent in PurePosixPath(name).parents):
+                raise ValueError('运行包文件位于链接目录下：' + name)
+        for member in symlinks:
+            target = stage.joinpath(*PurePosixPath(member.name).parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(member.linkname)
         payload = stage / 'payload'
         for component in COMPONENTS:
             target = payload / component
@@ -1203,6 +1205,23 @@ def sync_prompt_service():
             raise ValueError('提示音服务安装失败' + (': ' + detail if detail else ''))
 
 
+def staged_update_archive(root, url):
+    location = urlsplit(url)
+    if location.scheme != 'file' or location.netloc not in ('', 'localhost'):
+        return None
+    archive = Path(url2pathname(location.path))
+    transaction = archive.parent.parent
+    # The updater owns this private directory until installation finishes.
+    # Keep copying for callers supplying unrelated local or network URLs.
+    if (transaction.parent != root or not transaction.name.startswith('.software-update-')
+            or transaction.is_symlink() or archive.parent.is_symlink() or archive.is_symlink()):
+        return None
+    info = transaction.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return None
+    return archive
+
+
 def install(args):
     tag = 'v' + args.version
     channel = getattr(args, 'channel', 'main')
@@ -1211,6 +1230,9 @@ def install(args):
     elif channel != 'develop' or not development_release(args.version):
         raise ValueError('开发版格式为 0.1.0-dev.1.1')
     root = args.repo.resolve()
+    offline = getattr(args, 'offline', False)
+    if offline and (channel != 'main' or not args.base_url or urlsplit(args.base_url).scheme != 'file'):
+        raise ValueError('离线更新需要本地正式版构建包')
     if os.uname().machine != 'aarch64':
         raise ValueError('运行包仅支持 ARM64 设备')
     # Schema 1 packages contain the RK3566 services, camera launcher and RKNN runtime.
@@ -1233,7 +1255,8 @@ def install(args):
                     print('已清理上次中断的安装暂存文件')
         check_incomplete_version(root, args.version)
         main_revision, studio_revision = revisions(root)
-        require_release_branch(root, main_revision, channel)
+        if not offline:
+            require_release_branch(root, main_revision, channel)
         check_camera_launcher(root)
         check_obsolete_media_metadata(root)
         check_obsolete_debug_programs(root)
@@ -1274,9 +1297,15 @@ def install(args):
                 raise ValueError('当前硬件版本低于运行包要求')
             if version(device['image_version']) < version(manifest['min_image_version']):
                 raise ValueError('当前镜像版本低于运行包要求')
-            archive = stage / ARCHIVE_NAME
-            print('正在下载运行包（{} 字节）'.format(manifest['size']), flush=True)
-            download(base + ARCHIVE_NAME, archive, manifest['size'], manifest['size'], progress=True)
+            archive_url = base + ARCHIVE_NAME
+            archive = staged_update_archive(root, archive_url)
+            if archive is not None:
+                if not archive.is_file() or archive.stat().st_size != manifest['size']:
+                    raise ValueError('运行包大小与发布清单不一致')
+            else:
+                archive = stage / ARCHIVE_NAME
+                print('正在下载运行包（{} 字节）'.format(manifest['size']), flush=True)
+                download(archive_url, archive, manifest['size'], manifest['size'], progress=True)
             if digest_file(archive) != manifest['sha256']:
                 raise ValueError('运行包 SHA-256 不匹配')
             unpack(archive, stage)
@@ -1343,6 +1372,7 @@ def main():
     apply.add_argument('--version', required=True)
     apply.add_argument('--repo', type=Path, default=ROOT)
     apply.add_argument('--base-url', help='Override the release download base URL')
+    apply.add_argument('--offline', action='store_true', help=argparse.SUPPRESS)
     apply.add_argument('--channel', choices=('main', 'develop'), default='main')
     args = parser.parse_args()
     try:

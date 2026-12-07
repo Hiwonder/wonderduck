@@ -106,6 +106,63 @@ class SoftwareUpdateTests(unittest.TestCase):
         self.assertFalse(self.stage.exists())
         self.assertFalse((self.root / UPDATE.RECOVERY_FILE).exists())
 
+    def test_offline_update_keeps_the_previous_version_without_the_candidate_bundles(self):
+        self.software_backup()
+        (self.root / self.runtime.MARKER).write_text('{"version":"0.1.6","install_status":"installed"}')
+        device = self.root / 'device-version.json'
+        device.write_text('{"hardware_version":"1.0.0","image_version":"1.0.0"}')
+        self.runtime.DEVICE_VERSION = device
+        self.runtime.version = lambda value: tuple(map(int, value.split('.')))
+        manifest = {'version': '0.1.7', 'sha256': 'a' * 64,
+                    'source_revision': '3' * 40, 'studio_revision': '4' * 40,
+                    'min_hardware_version': '1.0.0', 'min_image_version': '1.0.0'}
+        packages = (self.root / 'source.tar', self.root / 'build.tar')
+
+        def verify(runtime, supplied, stage):
+            self.assertEqual(supplied, packages)
+            for name in ('wonderduck.bundle', 'studio.bundle'):
+                (stage / name).write_bytes(b'candidate source')
+            (stage / 'v0.1.7').mkdir()
+            return manifest
+
+        def command(args, **kwargs):
+            if args[:3] == ['git', 'bundle', 'list-heads']:
+                revision = manifest['studio_revision'] if args[3].endswith('studio.bundle') else manifest['source_revision']
+                return SimpleNamespace(stdout=(revision + ' HEAD').encode())
+            return SimpleNamespace(stdout=b'source')
+
+        with ExitStack() as stack:
+            self.mock_install(stack)
+            stack.enter_context(patch.object(UPDATE, 'command', side_effect=command))
+            stack.enter_context(patch.object(UPDATE, 'verify_offline', side_effect=verify))
+            stack.enter_context(patch.object(UPDATE, 'previous_version', return_value='0.1.6'))
+            stack.enter_context(patch.object(UPDATE, 'wait_robot_ready'))
+            stack.enter_context(patch.object(UPDATE, 'git_setting', side_effect=['3' * 40, '4' * 40]))
+            install = stack.enter_context(patch.object(UPDATE, 'install_command'))
+            result = UPDATE.install_release(self.runtime, None, '0.1.7', UPDATE.TEXT['en'], 'main', True,
+                                            expected_sha256='a' * 64, offline=packages)
+        self.assertEqual(result, 0)
+        saved = UPDATE.read_backup()
+        stage = self.root / saved['stage']
+        self.assertEqual(list(stage.iterdir()), [stage / 'previous.tar'])
+        self.assertIn('--offline-studio', install.call_args_list[0].args[0])
+        self.assertIn('--offline', install.call_args_list[1].args[0])
+
+    def test_interrupted_offline_update_retains_packages_until_recovery(self):
+        owner = '.software-update-upload-' + 'a' * 64
+        upload = self.root / ('.software-update-offline-' + 'b' * 16)
+        upload.mkdir()
+        (upload / 'owner').write_text(owner)
+        (upload / 'source.tar').write_bytes(b'source')
+        (upload / 'build.tar').write_bytes(b'build')
+        (self.root / UPDATE.RECOVERY_FILE).write_text('{}')
+        UPDATE.finish_offline_upload(upload, False)
+        self.assertTrue((upload / 'source.tar').exists())
+        (self.root / UPDATE.RECOVERY_FILE).unlink()
+        UPDATE.finish_offline_upload(upload, False)
+        self.assertEqual((self.root / owner / 'source.tar').read_bytes(), b'source')
+        self.assertEqual((self.root / owner / 'build.tar').read_bytes(), b'build')
+
     def test_manual_rollback_uses_the_archive_and_consumes_it_after_success(self):
         backup_id = self.software_backup()
         with ExitStack() as stack:
@@ -357,6 +414,22 @@ class SoftwareUpdateTests(unittest.TestCase):
         self.assertEqual(finished['progress'], 100)
         self.assertEqual(finished['source'], 'github')
         self.assertEqual(finished['received_bytes'], finished['total_bytes'])
+
+    def test_update_status_keeps_timing_and_activity_across_reports(self):
+        with patch.object(UPDATE.time, 'monotonic', side_effect=(5, 10, 12, 20)):
+            UPDATE.report_status('0.1.6', 'prepare', reset=True, job_id='first', activity='preflight')
+            UPDATE.report_status('0.1.6', 'download', job_id='first', activity='download')
+            UPDATE.report_status('0.1.6', 'download', job_id='first', progress=50)
+            path = self.root / UPDATE.STATUS_FILE
+            status = json.loads(path.read_text())
+            self.assertEqual(status['activities'], ['preflight', 'download'])
+            self.assertEqual(status['started_monotonic'], 5)
+            self.assertEqual(status['phase_started_monotonic'], 10)
+            self.assertEqual(status['updated_monotonic'], 12)
+            UPDATE.report_status('0.1.6', 'prepare', job_id='second', activity='manifest')
+            status = json.loads(path.read_text())
+            self.assertEqual(status['started_monotonic'], 20)
+            self.assertEqual(status['activities'], ['manifest'])
 
     def test_archive_retries_truncated_transfers(self):
         runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))

@@ -21,6 +21,8 @@ CLIPS = ROOT / "assets/prompt-sounds/network"
 SOCKET = Path("/run/wonderduck-network-speech.sock")
 MARKER = Path("/run/wonderduck-network-speech.played")
 SETTINGS = ROOT.parent / ".config/wonderduck-studio/network-announcement.json"
+LANGUAGE = SETTINGS.with_name("language.json")
+BOOT_ID_PATH = Path("/proc/sys/kernel/random/boot_id")
 INTERFACE = "wlan0"
 MAX_PENDING = 8
 MAX_REQUEST_BYTES = 512
@@ -112,7 +114,7 @@ def tokens(kind, value):
     return result
 
 
-def render(kind, value, clips=CLIPS):
+def render(kind, value, clips=CLIPS, language="zh"):
     output = io.BytesIO()
     with wave.open(output, "wb") as combined:
         combined.setnchannels(1)
@@ -122,7 +124,8 @@ def render(kind, value, clips=CLIPS):
             if name is None:
                 combined.writeframes(b"\x00\x00" * SEPARATOR_PAUSE_FRAMES)
                 continue
-            with wave.open(str(clips / (name + ".wav")), "rb") as clip:
+            directory = clips / "en" if language == "en" and name.isdigit() else clips
+            with wave.open(str(directory / (name + ".wav")), "rb") as clip:
                 if ((clip.getnchannels(), clip.getsampwidth(), clip.getframerate()) != (1, 2, 24000)
                         or not 0 < clip.getnframes() <= 96000):
                     raise ValueError("invalid network audio clip")
@@ -153,11 +156,12 @@ class NetworkSwitch:
 
 
 class NetworkAnnouncements:
-    def __init__(self, clips=CLIPS, marker=MARKER, socket_path=SOCKET, settings=SETTINGS):
+    def __init__(self, clips=CLIPS, marker=MARKER, socket_path=SOCKET, settings=SETTINGS, language=LANGUAGE):
         self.clips = clips
         self.marker = marker
         self.socket_path = socket_path
         self.settings = settings
+        self.language_path = language
         self.requests = queue.Queue(maxsize=MAX_PENDING)
         self.ready = queue.Queue(maxsize=MAX_PENDING)
         self.stopping = threading.Event()
@@ -201,6 +205,26 @@ class NetworkAnnouncements:
         with self.generation_lock:
             return self.generation
 
+    def studio_language(self):
+        try:
+            data = json.loads(self.language_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                language = data.get("language")
+                default = data.get("default_language")
+                try:
+                    boot_id = BOOT_ID_PATH.read_text(encoding="ascii").strip()
+                except OSError:
+                    boot_id = None
+                if default in ("zh", "en") and boot_id and data.get("boot_id") != boot_id:
+                    language = default
+                if language in ("zh", "en"):
+                    return language
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as error:
+            print("Cannot read Studio language: {}".format(error), file=sys.stderr, flush=True)
+        return "zh"
+
     def queue_switch(self, mode, ssid=None):
         if mode not in ("ap", "station"):
             raise ValueError("invalid network mode")
@@ -209,17 +233,40 @@ class NetworkAnnouncements:
             raise ValueError("invalid wireless network name")
         enabled = self.automatic_enabled()
         with self.generation_lock:
-            self.generation += 1
-            generation = self.generation
             if not enabled:
+                self.generation += 1
                 return False
+            generation = self.generation + 1
             self.requests.put_nowait(("watch", mode, ssid, generation))
+            self.generation = generation
         return True
 
+    def queue_current(self):
+        enabled = self.automatic_enabled()
+        with self.generation_lock:
+            if not enabled:
+                self.generation += 1
+                return False
+            generation = self.generation + 1
+            self.requests.put_nowait(("current", generation))
+            self.generation = generation
+        return generation
+
+    def refresh_language(self, item):
+        """Use the latest language if playback waited behind another prompt."""
+        data, automatic, generation, kind, value, language = item
+        current = self.studio_language()
+        if current != language:
+            data = render(kind, value, self.clips, current)
+        return data, automatic, generation, kind, value, current
+
     def _work(self):
-        automatic = not self.marker.exists() and self.automatic_enabled()
+        # The prompt service requests the first announcement only after robotd
+        # is healthy. Network-switch requests may arrive before that point.
+        automatic = False
         previous = None
         pending = None
+        last_render_error = -60.0
         while not self.stopping.is_set():
             try:
                 request = self.requests.get(timeout=2)
@@ -228,8 +275,15 @@ class NetworkAnnouncements:
             if request is not None and request[0] == "watch":
                 _, mode, ssid, generation = request
                 pending = NetworkSwitch(mode, ssid, generation, time.monotonic())
-                automatic = False
                 previous = None
+                continue
+            if request is not None and request[0] == "current":
+                automatic = True
+                previous = None
+                if pending is not None:
+                    # A network transition already in progress takes priority.
+                    # Keep watching it with the new generation before announcing.
+                    pending.generation = request[1]
                 continue
             if request is None and not (automatic or pending):
                 continue
@@ -263,8 +317,17 @@ class NetworkAnnouncements:
                         continue
                     kind, value = current
                     is_automatic = True
-                data = render(kind, value, self.clips)
-                self._put_ready((data, is_automatic, generation))
+                language = self.studio_language()
+                try:
+                    data = render(kind, value, self.clips, language)
+                except (OSError, ValueError, EOFError, wave.Error) as error:
+                    now = time.monotonic()
+                    if now - last_render_error >= 60.0:
+                        print("Network speech could not be prepared: {}".format(error),
+                              file=sys.stderr, flush=True)
+                        last_render_error = now
+                    continue
+                self._put_ready((data, is_automatic, generation, kind, value, language))
                 if is_automatic:
                     automatic = False
                     pending = None

@@ -8,15 +8,39 @@
 
 ## 更新与部署
 
-以下两种更新方式均适用于已烧录并完成配置的设备。更新前，先在 Studio 的「网络管理 → 局域网模式」中将机器人连接到可访问互联网的可信 Wi-Fi 网络。
+更新适用于已烧录并完成配置的设备。在线更新前，先在 Studio 的「网络管理 → 局域网模式」中将机器人连接到可访问互联网的可信 Wi-Fi 网络。
 
 ### Studio 0.2.0 及以上
 
-在 Studio 打开「系统设置 → 软件版本 → 检查更新」。确认版本后开始更新。页面显示下载进度、安装状态，以及安装或启动失败后的恢复结果。
+在 Studio 打开「系统设置 → 软件版本 → 在线更新」。确认版本后开始更新。页面显示下载进度、安装状态，以及安装或启动失败后的恢复结果。
+
+发布页提供 `wonderduck-source.tar` 和 `wonderduck-build.tar` 时，将同一版本的两个文件下载到电脑。打开「系统设置 → 软件版本 → 离线更新」，加载两个文件后点击「开始更新」。上传时，电脑需要能访问机器人。
+
+已安装离线更新程序的设备也可以在终端传入两个本地文件路径。
+
+```bash
+python3 ~/wonderduck/scripts/update.py --lang zh --offline /path/to/wonderduck-source.tar /path/to/wonderduck-build.tar
+```
+
+### 多设备管理
+
+在 Windows 或 Linux 电脑上运行独立的 [WonderDuck 设备管理](http://192.168.35.236:3000/wonderduck/wonderduck_ota) 程序。页面扫描局域网上的 WD 设备并读取软件版本。电脑有 Wi-Fi 网卡时，也会列出附近的 WD 热点。批量配网逐台执行，加入局域网后可并行离线更新。
+
+设备位于其他可路由网段时，在「扫描网段」中填写设备 IP 或网段（例如 `192.168.36.0/24`），再点击「扫描设备」。页面会记住填写的网段。
+
+在「设备文件更新」中选择「策略模型」或「其他参数」，选中一台设备导出数据包。加载数据包后，可选中多台设备批量应用。参数包包含 Studio 设置、动作组、IMU 和 ToF 标定；应用标定时设备会先休息。页面会显示每台设备的处理结果，失败时显示已应用的数量。
 
 ### Studio 0.2.0 之前的版本
 
-通过设备终端更新。先在 Studio 点击「休息」并等待完成，然后在设备终端执行以下命令。
+通过设备终端更新。先在 Studio 点击「休息」并等待完成，然后打开设备终端。
+
+软件版本为 **WonderDuck 0.1.4** 时，运行以下命令升级到 **0.1.6**。
+
+```bash
+python3 <(curl -fsSL --connect-timeout 10 https://gitee.com/hiwonder_official/wonderduck/raw/v0.1.5/scripts/update.py) --lang zh --source gitee --version 0.1.6
+```
+
+其他版本可以使用以下交互式命令。
 
 ```bash
 python3 <(curl -fsSL --connect-timeout 10 https://gitee.com/hiwonder_official/wonderduck/raw/main/scripts/update.py) --lang zh
