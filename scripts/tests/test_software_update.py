@@ -46,7 +46,9 @@ class SoftwareUpdateTests(unittest.TestCase):
         self.addCleanup(patches.close)
         patches.enter_context(patch.object(UPDATE, 'ROOT', self.root))
         patches.enter_context(patch.object(UPDATE, 'DEVICE_COMPATIBLE', self.compatible))
+        patches.enter_context(patch.object(UPDATE, 'UPDATE_SOURCE_CONFIG', self.root / 'update-source.json'))
         patches.enter_context(patch.object(UPDATE.os, 'uname', return_value=self.system))
+        patches.enter_context(patch.dict(UPDATE.os.environ, {}, clear=False))
 
     def progress_disk_full(self):
         replace = UPDATE.os.replace
@@ -88,6 +90,125 @@ class SoftwareUpdateTests(unittest.TestCase):
                 self.assertEqual(UPDATE.main(), 0)
                 latest.assert_called_once_with(source, 'main')
                 self.assertEqual(install.call_args.args[:4], (source, '0.1.6', UPDATE.TEXT['zh'], 'main'))
+
+    def test_intranet_setting_overrides_both_public_sources_for_terminal_updates(self):
+        (self.root / '.git').mkdir()
+        repository = 'http://192.168.35.236:3000/wonderduck/wonderduck.git'
+        UPDATE.UPDATE_SOURCE_CONFIG.write_text(json.dumps({'source': 'internal', 'repository': repository}))
+        for options in ([], ['--source', 'github'], ['--source', 'gitee']):
+            with self.subTest(options=options), \
+                    patch.object(sys, 'argv', ['update.py', *options]), \
+                    patch.object(UPDATE, 'latest_release', return_value='0.1.7-dev.1.2') as latest, \
+                    patch.object(UPDATE, 'install', return_value=0) as install, \
+                    patch('builtins.input', side_effect=AssertionError('unexpected prompt')), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(UPDATE.main(), 0)
+                selected = install.call_args.args[0]
+                self.assertEqual(selected[1], repository)
+                latest.assert_called_once_with(selected, 'develop')
+                self.assertEqual(install.call_args.args[1:4], ('0.1.7-dev.1.2', UPDATE.TEXT['zh'], 'develop'))
+                self.assertEqual(UPDATE.os.environ['WONDERDUCK_INTERNAL_RELEASE_REPO'], repository)
+
+    def test_source_info_matches_the_internal_setting_and_rejects_invalid_config(self):
+        (self.root / '.git').mkdir()
+        config = UPDATE.UPDATE_SOURCE_CONFIG
+        config.write_text(json.dumps({'source': 'internal', 'repository':
+                                     'http://192.168.35.236:3000/wonderduck/wonderduck.git'}))
+        with patch.object(sys, 'argv', ['update.py', '--source', 'github', '--source-info']), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(UPDATE.main(), 0)
+        self.assertEqual(json.loads(output.getvalue()), {'source': 'internal', 'channel': 'develop',
+                         'host': '192.168.35.236', 'port': 3000, 'scheme': 'http'})
+        for repository in ('https://user@example.com/wonderduck/wonderduck.git',
+                           'file:///wonderduck/wonderduck.git',
+                           'http://example.com/wonderduck/other.git',
+                           'http://example.com/wonderduck/wonderduck.git?extra=1'):
+            with self.subTest(repository=repository):
+                config.write_text(json.dumps({'source': 'internal', 'repository': repository}))
+                with patch.object(sys, 'argv', ['update.py', '--lang', 'en', '--source', 'gitee', '--check']), \
+                        patch.object(UPDATE, 'read_url') as read, redirect_stderr(io.StringIO()) as output:
+                    self.assertEqual(UPDATE.main(), 1)
+                    self.assertIn('Invalid intranet update configuration', output.getvalue())
+                    read.assert_not_called()
+
+    def test_absent_intranet_setting_preserves_public_sources(self):
+        (self.root / '.git').mkdir()
+        for name, host in (('gitee', 'gitee.com'), ('github', 'api.github.com')):
+            with self.subTest(name=name), \
+                    patch.object(sys, 'argv', ['update.py', '--source', name, '--source-info']), \
+                    redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(UPDATE.main(), 0)
+                self.assertEqual(json.loads(output.getvalue()), {'source': name, 'channel': 'main',
+                                 'host': host, 'port': 443, 'scheme': 'https'})
+
+    def test_intranet_terminal_update_does_not_downgrade_a_stable_release(self):
+        (self.root / '.git').mkdir()
+        UPDATE.UPDATE_SOURCE_CONFIG.write_text(json.dumps({'source': 'internal', 'repository':
+                                     'http://192.168.35.236:3000/wonderduck/wonderduck.git'}))
+        with patch.object(sys, 'argv', ['update.py', '--lang', 'en']), \
+                patch.object(UPDATE, 'previous_version', return_value='0.1.6'), \
+                patch.object(UPDATE, 'latest_release', return_value='0.1.6-dev.1.5'), \
+                patch.object(UPDATE, 'install') as install, redirect_stdout(io.StringIO()), \
+                redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(UPDATE.main(), 1)
+            self.assertIn('older than the installed version', output.getvalue())
+            install.assert_not_called()
+
+    def test_intranet_candidate_must_preserve_the_effective_source(self):
+        source = ('Internal', 'http://host/team/wonderduck.git', 'http://host/api/releases/latest',
+                  'http://host/team/wonderduck/releases/download')
+        details = UPDATE.source_details(source, 'develop')
+        for response, accepted in ((details, True), ({**details, 'source': 'gitee'}, False), ({}, False)):
+            with self.subTest(response=response), \
+                    patch.object(UPDATE, 'command', side_effect=[SimpleNamespace(stdout=b'bootstrap'),
+                        SimpleNamespace(stdout=json.dumps(response).encode())]):
+                if accepted:
+                    UPDATE.check_internal_candidate(source)
+                else:
+                    with self.assertRaisesRegex(ValueError, '不支持内网更新'):
+                        UPDATE.check_internal_candidate(source)
+
+    def test_internal_prerelease_offline_install_uses_develop_channel(self):
+        (self.root / '.git').mkdir()
+        UPDATE.UPDATE_SOURCE_CONFIG.write_text(json.dumps({'source': 'internal', 'repository':
+                                     'http://192.168.35.236:3000/wonderduck/wonderduck.git'}))
+        manifest = {'version': '0.1.7-dev.1.1', 'sha256': 'a' * 64}
+        with patch.object(sys, 'argv', ['update.py', '--offline', '/tmp/source.tar', '/tmp/build.tar']), \
+                patch.object(UPDATE, 'check_worktrees'), patch.object(UPDATE, 'load_installer'), \
+                patch.object(UPDATE, 'verify_offline', return_value=manifest), \
+                patch.object(UPDATE, 'install', return_value=0) as install, redirect_stdout(io.StringIO()):
+            self.assertEqual(UPDATE.main(), 0)
+        self.assertEqual(install.call_args.args[1:4], ('0.1.7-dev.1.1', UPDATE.TEXT['zh'], 'develop'))
+        self.assertEqual(UPDATE.os.environ['WONDERDUCK_INTERNAL_RELEASE_REPO'],
+                         'http://192.168.35.236:3000/wonderduck/wonderduck.git')
+
+    def test_offline_uploaded_prerelease_requires_intranet_configuration(self):
+        (self.root / '.git').mkdir()
+        job_id = 'b' * 16
+        upload = self.root / ('.software-update-offline-' + job_id)
+        upload.mkdir()
+        args = ['update.py', '--offline', str(upload / 'source.tar'), str(upload / 'build.tar'),
+                '--version', '0.1.7-dev.1.1', '--expected-sha256', 'a' * 64, '--job-id', job_id]
+        with patch.object(sys, 'argv', args), patch.object(UPDATE, 'install') as install, \
+                patch.object(UPDATE, 'finish_offline_upload'), redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(UPDATE.main(), 1)
+            self.assertIn('启用内网测试更新', output.getvalue())
+            install.assert_not_called()
+
+    def test_intranet_selects_latest_complete_published_development_release(self):
+        assets = [{'name': name} for name in ('manifest.json', 'manifest.json.sig', 'aarch64.tar.gz')]
+        releases = [
+            {'tag_name': 'v0.1.7-dev.1.3', 'body': 'Newest', 'prerelease': True, 'assets': assets},
+            {'tag_name': 'v0.1.7-dev.1.10', 'body': 'Draft', 'draft': True, 'prerelease': True, 'assets': assets},
+            {'tag_name': 'v0.1.7-dev.1.4', 'body': 'Missing assets', 'prerelease': True, 'assets': assets[:2]},
+            {'tag_name': 'v0.1.7-dev.1.2', 'body': 'Older', 'prerelease': True, 'assets': assets},
+            {'tag_name': 'v0.1.8', 'prerelease': False, 'assets': assets},
+        ]
+        source = ('Internal', 'http://host/team/wonderduck.git', 'http://host/api/releases/latest',
+                  'http://host/team/wonderduck/releases/download')
+        with patch.object(UPDATE, 'read_url', return_value=json.dumps(releases).encode()):
+            self.assertEqual(UPDATE.latest_development_for_browser(source), ('0.1.7-dev.1.3', 'Newest'))
+            self.assertEqual(UPDATE.latest_release(source, 'develop'), '0.1.7-dev.1.3')
 
     def boot(self):
         return UPDATE.recover_at_start()

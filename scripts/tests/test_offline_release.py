@@ -78,3 +78,21 @@ class OfflineReleaseTests(unittest.TestCase):
                 OFFLINE['verify'](runtime, root, source, build)
             with self.assertRaisesRegex(ValueError, '请加载源码包'):
                 OFFLINE['verify'](runtime, root, directory / 'missing', build)
+
+            dev_output = directory / 'prerelease'
+            dev_output.mkdir()
+            (dev_output / runtime.ARCHIVE_NAME).write_bytes(payload)
+            dev_manifest = {**manifest, 'tag': 'v0.1.7-dev.1.1', 'version': '0.1.7-dev.1.1'}
+            dev_manifest_path = dev_output / runtime.MANIFEST_NAME
+            dev_manifest_path.write_text(json.dumps(dev_manifest))
+            subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key),
+                            '-out', str(dev_output / runtime.SIGNATURE_NAME), str(dev_manifest_path)], check=True)
+            OFFLINE['package'](runtime, root, dev_output, key, dev_manifest)
+            dev_source = dev_output / OFFLINE['SOURCE_ASSET']
+            dev_build = dev_output / OFFLINE['BUILD_ASSET']
+            with self.assertRaisesRegex(ValueError, '启用内网测试更新'):
+                OFFLINE['verify'](runtime, root, dev_source, dev_build)
+            self.assertEqual(OFFLINE['verify'](runtime, root, dev_source, dev_build,
+                                               allow_development=True), dev_manifest)
+            with self.assertRaisesRegex(ValueError, '版本不一致'):
+                OFFLINE['verify'](runtime, root, source, dev_build, allow_development=True)

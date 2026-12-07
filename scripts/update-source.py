@@ -181,8 +181,15 @@ def update(root, version, channel='main', offline_studio=None):
     if Path(output(root, 'rev-parse', '--show-toplevel')).resolve() != root:
         raise ValueError('请在设备的 WonderDuck 仓库目录中执行')
 
-    _, main_url, studio_url = official_source(
-        output(root, 'remote', 'get-url', 'origin'), allow_internal=channel == 'develop')
+    try:
+        _, main_url, studio_url = official_source(
+            output(root, 'remote', 'get-url', 'origin'),
+            allow_internal=channel == 'develop' or offline_studio is not None)
+    except ValueError:
+        if offline_studio is None:
+            raise
+        # Signed offline bundles do not depend on the previous online remote.
+        main_url, studio_url = MAIN_URL, STUDIO_URL
     tag = 'v' + version
     fetch_head = Path(output(root, 'rev-parse', '--git-path', 'FETCH_HEAD'))
     if not fetch_head.is_absolute():

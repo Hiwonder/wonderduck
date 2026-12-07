@@ -330,9 +330,8 @@ def package(args):
     subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key), '-out',
                     str(output / SIGNATURE_NAME), str(path)], check=True)
     verify_signature(root / PUBLIC_KEY, path, output / SIGNATURE_NAME)
-    if not development:
-        import offline_release
-        offline_release.package(sys.modules[__name__], root, output, key, manifest)
+    import offline_release
+    offline_release.package(sys.modules[__name__], root, output, key, manifest)
     print('发布包：{}（{} 字节）'.format(archive, manifest['size']))
     print('源码：{}，Studio：{}'.format(main_revision, studio_revision))
     print('SHA-256：' + manifest['sha256'])
@@ -1231,8 +1230,8 @@ def install(args):
         raise ValueError('开发版格式为 0.1.0-dev.1.1')
     root = args.repo.resolve()
     offline = getattr(args, 'offline', False)
-    if offline and (channel != 'main' or not args.base_url or urlsplit(args.base_url).scheme != 'file'):
-        raise ValueError('离线更新需要本地正式版构建包')
+    if offline and (not args.base_url or urlsplit(args.base_url).scheme != 'file'):
+        raise ValueError('离线更新需要本地构建包')
     if os.uname().machine != 'aarch64':
         raise ValueError('运行包仅支持 ARM64 设备')
     # Schema 1 packages contain the RK3566 services, camera launcher and RKNN runtime.

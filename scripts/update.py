@@ -20,10 +20,12 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 
 
 ROOT = Path('/home/wonderduck/wonderduck')
 DEVICE_COMPATIBLE = Path('/proc/device-tree/compatible')
+UPDATE_SOURCE_CONFIG = Path('/etc/wonderduck/update-source.json')
 STATUS_FILE = '.software-update-status.json'
 OFFLINE_PROGRESS = {
     'offline_verify': {'zh': '正在校验离线更新包', 'en': 'Verifying the offline update packages'},
@@ -63,6 +65,7 @@ TEXT = {
         'source_prompt': '选择更新来源 [1 GitHub / 2 Gitee，默认 1]：',
         'source_invalid': '请输入 1 或 2。',
         'source_selected': '更新来源：{}',
+        'internal_source': '内网',
         'version_prompt': '输入版本号（例如 0.1.4，直接回车使用最新版本）：',
         'version_invalid': '版本号格式不正确，请输入例如 0.1.4。',
         'latest_search': '正在获取最新正式版本……',
@@ -90,6 +93,7 @@ TEXT = {
         'source_prompt': 'Update source [1 GitHub / 2 Gitee, default 1]: ',
         'source_invalid': 'Enter 1 or 2.',
         'source_selected': 'Update source: {}',
+        'internal_source': 'Intranet',
         'version_prompt': 'Version (for example 0.1.4; press Enter for the latest): ',
         'version_invalid': 'Invalid version. Enter a version such as 0.1.4.',
         'latest_search': 'Finding the latest stable release...',
@@ -118,6 +122,11 @@ TEXT = {
 # The terminal bootstrap also runs with older installed and signed release
 # scripts. Translate their diagnostics here so both CLI and Studio receive them.
 UPDATE_DIAGNOSTICS = {
+    '内网更新配置无效': 'Invalid intranet update configuration',
+    '内网发布版本低于当前版本': 'The intranet release is older than the installed version',
+    '内网发布版本不支持内网更新': 'The intranet release does not support intranet updates',
+    '安装预发布版本前请启用内网测试更新': 'Enable intranet test updates before installing a prerelease',
+    '离线更新需要本地构建包': 'Offline updates require a local build package',
     '版本回退备份格式无效': 'The rollback backup has an invalid format',
     '版本回退备份已变化，请重新确认': 'The rollback backup changed. Check the available version again.',
     '版本回退备份与当前安装不匹配': 'The rollback backup does not match the current installation',
@@ -361,6 +370,52 @@ def parse_version(value, channel):
     return value if VERSION_PATTERNS[channel].fullmatch(value) else None
 
 
+def release_order(version):
+    for channel in ('main', 'develop'):
+        match = VERSION_PATTERNS[channel].fullmatch(version) if isinstance(version, str) else None
+        if match:
+            numbers = tuple(map(int, match.groups()))
+            return numbers[:3] + ((1, 0, 0) if channel == 'main' else (0, *numbers[3:]))
+    return None
+
+
+def configured_internal_source():
+    """Return the explicitly enabled intranet release source, if any."""
+    try:
+        with UPDATE_SOURCE_CONFIG.open('rb') as stream:
+            raw = stream.read(4097)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise ValueError('内网更新配置无效') from error
+    try:
+        if len(raw) > 4096:
+            raise ValueError()
+        config = json.loads(raw.decode('utf-8'))
+        if not isinstance(config, dict) or set(config) != {'source', 'repository'} or config['source'] != 'internal':
+            raise ValueError()
+        repository = config['repository']
+        if not isinstance(repository, str):
+            raise ValueError()
+        url = urlsplit(repository)
+        path = re.fullmatch(r'/([A-Za-z0-9_-][A-Za-z0-9_.-]*)/wonderduck\.git', url.path)
+        if (url.scheme not in ('http', 'https') or not url.hostname or url.username is not None or url.password is not None
+                or url.query or url.fragment or not path or url.port == 0
+                or any(char.isspace() for char in repository)):
+            raise ValueError()
+        host = '{}://{}'.format(url.scheme, url.netloc)
+        api = host + '/api/v1/repos/' + path.group(1) + '/wonderduck/releases/latest'
+        return ('Internal', repository, api, repository[:-4] + '/releases/download')
+    except (UnicodeError, ValueError, TypeError, KeyError) as error:
+        raise ValueError('内网更新配置无效') from error
+
+
+def source_details(source, channel):
+    url = urlsplit(source[2])
+    return {'source': source[0].lower(), 'channel': channel, 'host': url.hostname,
+            'port': url.port or (443 if url.scheme == 'https' else 80), 'scheme': url.scheme}
+
+
 def read_url(url, limit, timeout=15):
     request = urllib.request.Request(url, headers={'User-Agent': 'WonderDuck-Updater', 'Accept': 'application/json'})
     with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -381,6 +436,8 @@ def check_release(source, version):
 
 
 def latest_release(source, channel):
+    if source[0] == 'Internal' and channel == 'develop':
+        return latest_development_for_browser(source)[0]
     if channel == 'main':
         try:
             release = json.loads(read_url(source[2], 256 * 1024))
@@ -434,10 +491,43 @@ def latest_stable_for_browser(source):
     return max(candidates, key=lambda candidate: tuple(map(int, candidate[0].split('.'))))
 
 
+def latest_development_for_browser(source):
+    endpoint = source[2].rsplit('/latest', 1)[0]
+    releases = json.loads(read_url(endpoint + '?limit=100', 4 * 1024 * 1024))
+    if not isinstance(releases, list):
+        raise ValueError('发布列表格式无效')
+    candidates = []
+    for release in releases:
+        if not isinstance(release, dict) or release.get('draft') or not release.get('prerelease'):
+            continue
+        version = parse_version(release.get('tag_name'), 'develop')
+        assets = {asset.get('name') for asset in (release.get('assets') or ()) if isinstance(asset, dict)}
+        if version and {'manifest.json', 'manifest.json.sig', 'aarch64.tar.gz'} <= assets:
+            candidates.append((version, release.get('body')))
+    if not candidates:
+        raise ValueError('找不到完整的软件发布包')
+    return max(candidates, key=lambda candidate: tuple(map(int, VERSION_PATTERNS['develop'].fullmatch(candidate[0]).groups())))
+
+
 def command(args, **kwargs):
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
     kwargs.setdefault('stderr', subprocess.PIPE)
     return subprocess.run(args, cwd=ROOT, env=env, check=True, **kwargs)
+
+
+def check_internal_candidate(source):
+    """Do not install a release that would silently disable the configured source."""
+    try:
+        candidate = command(['git', 'show', 'FETCH_HEAD:scripts/update.py'],
+                            stdout=subprocess.PIPE, timeout=10).stdout
+        result = command([sys.executable, '-', '--source', 'gitee', '--source-info'],
+                         input=candidate, stdout=subprocess.PIPE, timeout=10)
+        details = json.loads(result.stdout)
+        if not isinstance(details, dict) or any(details.get(key) != value
+                                                for key, value in source_details(source, 'develop').items()):
+            raise ValueError()
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+        raise ValueError('内网发布版本不支持内网更新') from error
 
 
 def load_installer(source=None):
@@ -461,7 +551,8 @@ def require_release_board():
 
 def verify_offline(runtime, packages, destination=None):
     offline = load_installer(ROOT / 'scripts/offline_release.py')
-    return offline.verify(runtime, ROOT, *packages, destination)
+    return offline.verify(runtime, ROOT, *packages, destination,
+                          allow_development=configured_internal_source() is not None)
 
 
 def finish_offline_upload(uploaded, success):
@@ -1087,8 +1178,8 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
             except FileNotFoundError:
                 installed = {}
             if isinstance(installed, dict) and installed.get('install_status') == 'installed':
-                installed_version = parse_version(installed.get('version'), 'main')
-                if installed_version and runtime.version(release['version']) < runtime.version(installed_version):
+                installed_order = release_order(installed.get('version'))
+                if installed_order is not None and release_order(release['version']) < installed_order:
                     raise ValueError('更新版本无效或低于当前版本')
             device = json.loads(runtime.DEVICE_VERSION.read_text(encoding='utf-8'))
             for key in ('hardware_version', 'image_version'):
@@ -1132,6 +1223,13 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
             studio_revision = git_setting(ROOT, 'rev-parse', revision + ':extensions/wonderduck_studio')
             if (revision, studio_revision) != (release['source_revision'], release['studio_revision']):
                 raise ValueError('发布标签与签名清单的源码版本不一致')
+            if not offline and source[0] == 'Internal':
+                check_internal_candidate(source)
+            if offline and channel == 'develop':
+                internal_source = configured_internal_source()
+                if internal_source is None:
+                    raise ValueError('安装预发布版本前请启用内网测试更新')
+                check_internal_candidate(internal_source)
             source_script = command(['git', 'show', 'FETCH_HEAD:scripts/update-source.py'],
                                     stdout=subprocess.PIPE, timeout=10).stdout
             if not source_script:
@@ -1255,6 +1353,7 @@ def main():
     parser.add_argument('--offline', nargs=2, type=Path, metavar=('SOURCE_PACKAGE', 'BUILD_PACKAGE'))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true')
+    mode.add_argument('--source-info', action='store_true', help=argparse.SUPPRESS)
     mode.add_argument('--version')
     mode.add_argument('--rollback', metavar='BACKUP_ID')
     mode.add_argument('--preflight', action='store_true')
@@ -1279,7 +1378,6 @@ def main():
             print(error_text(error, text), file=sys.stderr)
             return 1
     text = TEXT[args.lang]
-    prefix = 'dev_' if args.channel == 'develop' else ''
     if not (ROOT / '.git').exists():
         print(text['no_repo'], file=sys.stderr)
         return 1
@@ -1298,8 +1396,8 @@ def main():
         print(error_text(error, text), file=sys.stderr)
         return 1
     if args.offline:
-        if args.check or args.source or args.channel != 'main':
-            parser.error('--offline takes two packages from the same stable release')
+        if args.check or args.source_info or args.source or args.channel != 'main':
+            parser.error('--offline takes two packages from the same release')
         if args.job_id and not re.fullmatch(r'[0-9a-f]{16}', args.job_id):
             parser.error('更新任务编号无效')
         packages = tuple(path.expanduser().resolve() for path in args.offline)
@@ -1307,11 +1405,17 @@ def main():
         cleanup_upload = uploaded and packages == (uploaded / 'source.tar', uploaded / 'build.tar')
         result = 1
         try:
+            internal_source = configured_internal_source()
+            if internal_source:
+                os.environ['WONDERDUCK_INTERNAL_RELEASE_REPO'] = internal_source[1]
             if cleanup_upload and args.version and args.expected_sha256 and not args.preflight:
-                version = parse_version(args.version, 'main')
+                channel = 'develop' if parse_version(args.version, 'develop') else 'main'
+                if channel == 'develop' and internal_source is None:
+                    raise ValueError('安装预发布版本前请启用内网测试更新')
+                version = parse_version(args.version, channel)
                 if not version or not re.fullmatch(r'[0-9a-f]{64}', args.expected_sha256):
                     raise ValueError('发布清单无效')
-                result = install(None, version, text, 'main', unattended=True,
+                result = install(None, version, text, channel, unattended=True,
                                  job_id=args.job_id, studio_port=args.studio_port, socket_path=args.robot_socket,
                                  expected_sha256=args.expected_sha256, offline=packages)
                 return result
@@ -1322,7 +1426,8 @@ def main():
             if args.preflight:
                 print(json.dumps({'version': manifest['version'], 'sha256': manifest['sha256']}))
                 return 0
-            return install(None, manifest['version'], text, 'main', unattended=True,
+            channel = 'develop' if parse_version(manifest['version'], 'develop') else 'main'
+            return install(None, manifest['version'], text, channel, unattended=True,
                            job_id=args.job_id, studio_port=args.studio_port, socket_path=args.robot_socket,
                            expected_sha256=manifest['sha256'], offline=packages)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -1331,14 +1436,32 @@ def main():
         finally:
             if cleanup_upload:
                 finish_offline_upload(uploaded, result == 0)
+    try:
+        internal_source = configured_internal_source()
+    except ValueError as error:
+        print(error_text(error, text), file=sys.stderr)
+        return 1
+    if internal_source:
+        # This environment variable is also consumed by the signed release's
+        # source switcher and runtime installer after they are fetched.
+        os.environ['WONDERDUCK_INTERNAL_RELEASE_REPO'] = internal_source[1]
+        args.source = 'internal'
+        args.channel = 'develop'
+    prefix = 'dev_' if args.channel == 'develop' else ''
+    if args.source_info:
+        source = internal_source or SOURCES['2' if args.source == 'gitee' else '1']
+        print(json.dumps(source_details(source, args.channel)))
+        return 0
     if args.check or args.version is not None or args.preflight or args.source:
         if not args.source:
             parser.error('--source is required for non-interactive updates')
-        source = SOURCES['1' if args.source == 'github' else '2']
+        source = internal_source or SOURCES['1' if args.source == 'github' else '2']
         try:
             if args.check:
                 if args.channel == 'main':
                     version, release_notes = latest_stable_for_browser(source)
+                elif internal_source:
+                    version, release_notes = latest_development_for_browser(source)
                 else:
                     version, release_notes = latest_release(source, args.channel), None
                 with tempfile.TemporaryDirectory(prefix='wonderduck-release-check-') as directory:
@@ -1351,6 +1474,8 @@ def main():
             if args.preflight:
                 check_worktrees(text)
                 return 0
+            if internal_source:
+                print(text['source_selected'].format(text['internal_source']), flush=True)
             if args.version is not None:
                 version = parse_version(args.version, args.channel)
                 if not version:
@@ -1359,6 +1484,10 @@ def main():
                 print(text[prefix + 'latest_search'], flush=True)
                 version = latest_release(source, args.channel)
                 print(text['version_selected'].format(version), flush=True)
+            if internal_source:
+                current_order = release_order(previous_version())
+                if current_order is not None and release_order(version) < current_order:
+                    raise ValueError('内网发布版本低于当前版本')
             if args.job_id and not re.fullmatch(r'[0-9a-f]{16}', args.job_id):
                 raise ValueError('更新任务编号无效')
             if args.expected_sha256 is not None and not re.fullmatch(r'[0-9a-f]{64}', args.expected_sha256):
