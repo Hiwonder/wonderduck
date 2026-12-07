@@ -65,6 +65,7 @@ TEXT = {
         'source_prompt': '选择更新来源 [1 GitHub / 2 Gitee，默认 1]：',
         'source_invalid': '请输入 1 或 2。',
         'source_selected': '更新来源：{}',
+        'internal_source': '内网',
         'version_prompt': '输入版本号（例如 0.1.4，直接回车使用最新版本）：',
         'version_invalid': '版本号格式不正确，请输入例如 0.1.4。',
         'latest_search': '正在获取最新正式版本……',
@@ -92,6 +93,7 @@ TEXT = {
         'source_prompt': 'Update source [1 GitHub / 2 Gitee, default 1]: ',
         'source_invalid': 'Enter 1 or 2.',
         'source_selected': 'Update source: {}',
+        'internal_source': 'Intranet',
         'version_prompt': 'Version (for example 0.1.4; press Enter for the latest): ',
         'version_invalid': 'Invalid version. Enter a version such as 0.1.4.',
         'latest_search': 'Finding the latest stable release...',
@@ -1457,13 +1459,13 @@ def main():
             if args.preflight:
                 check_worktrees(text)
                 return 0
+            if internal_source:
+                print(text['source_selected'].format(text['internal_source']), flush=True)
             if args.version is not None:
                 version = parse_version(args.version, args.channel)
                 if not version:
                     raise ValueError(text[prefix + 'version_invalid'])
             else:
-                if internal_source:
-                    print(text['source_selected'].format(source[0]), flush=True)
                 print(text[prefix + 'latest_search'], flush=True)
                 version = latest_release(source, args.channel)
                 print(text['version_selected'].format(version), flush=True)
