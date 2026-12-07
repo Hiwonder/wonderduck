@@ -168,6 +168,33 @@ class SoftwareUpdateTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, '不支持内网更新'):
                         UPDATE.check_internal_candidate(source)
 
+    def test_internal_prerelease_offline_install_uses_develop_channel(self):
+        (self.root / '.git').mkdir()
+        UPDATE.UPDATE_SOURCE_CONFIG.write_text(json.dumps({'source': 'internal', 'repository':
+                                     'http://192.168.35.236:3000/wonderduck/wonderduck.git'}))
+        manifest = {'version': '0.1.7-dev.1.1', 'sha256': 'a' * 64}
+        with patch.object(sys, 'argv', ['update.py', '--offline', '/tmp/source.tar', '/tmp/build.tar']), \
+                patch.object(UPDATE, 'check_worktrees'), patch.object(UPDATE, 'load_installer'), \
+                patch.object(UPDATE, 'verify_offline', return_value=manifest), \
+                patch.object(UPDATE, 'install', return_value=0) as install, redirect_stdout(io.StringIO()):
+            self.assertEqual(UPDATE.main(), 0)
+        self.assertEqual(install.call_args.args[1:4], ('0.1.7-dev.1.1', UPDATE.TEXT['zh'], 'develop'))
+        self.assertEqual(UPDATE.os.environ['WONDERDUCK_INTERNAL_RELEASE_REPO'],
+                         'http://192.168.35.236:3000/wonderduck/wonderduck.git')
+
+    def test_offline_uploaded_prerelease_requires_intranet_configuration(self):
+        (self.root / '.git').mkdir()
+        job_id = 'b' * 16
+        upload = self.root / ('.software-update-offline-' + job_id)
+        upload.mkdir()
+        args = ['update.py', '--offline', str(upload / 'source.tar'), str(upload / 'build.tar'),
+                '--version', '0.1.7-dev.1.1', '--expected-sha256', 'a' * 64, '--job-id', job_id]
+        with patch.object(sys, 'argv', args), patch.object(UPDATE, 'install') as install, \
+                patch.object(UPDATE, 'finish_offline_upload'), redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(UPDATE.main(), 1)
+            self.assertIn('启用内网测试更新', output.getvalue())
+            install.assert_not_called()
+
     def test_intranet_selects_latest_complete_published_development_release(self):
         assets = [{'name': name} for name in ('manifest.json', 'manifest.json.sig', 'aarch64.tar.gz')]
         releases = [

@@ -125,6 +125,8 @@ UPDATE_DIAGNOSTICS = {
     '内网更新配置无效': 'Invalid intranet update configuration',
     '内网发布版本低于当前版本': 'The intranet release is older than the installed version',
     '内网发布版本不支持内网更新': 'The intranet release does not support intranet updates',
+    '安装预发布版本前请启用内网测试更新': 'Enable intranet test updates before installing a prerelease',
+    '离线更新需要本地构建包': 'Offline updates require a local build package',
     '版本回退备份格式无效': 'The rollback backup has an invalid format',
     '版本回退备份已变化，请重新确认': 'The rollback backup changed. Check the available version again.',
     '版本回退备份与当前安装不匹配': 'The rollback backup does not match the current installation',
@@ -549,7 +551,8 @@ def require_release_board():
 
 def verify_offline(runtime, packages, destination=None):
     offline = load_installer(ROOT / 'scripts/offline_release.py')
-    return offline.verify(runtime, ROOT, *packages, destination)
+    return offline.verify(runtime, ROOT, *packages, destination,
+                          allow_development=configured_internal_source() is not None)
 
 
 def finish_offline_upload(uploaded, success):
@@ -1175,8 +1178,8 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
             except FileNotFoundError:
                 installed = {}
             if isinstance(installed, dict) and installed.get('install_status') == 'installed':
-                installed_version = parse_version(installed.get('version'), 'main')
-                if installed_version and runtime.version(release['version']) < runtime.version(installed_version):
+                installed_order = release_order(installed.get('version'))
+                if installed_order is not None and release_order(release['version']) < installed_order:
                     raise ValueError('更新版本无效或低于当前版本')
             device = json.loads(runtime.DEVICE_VERSION.read_text(encoding='utf-8'))
             for key in ('hardware_version', 'image_version'):
@@ -1222,6 +1225,11 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
                 raise ValueError('发布标签与签名清单的源码版本不一致')
             if not offline and source[0] == 'Internal':
                 check_internal_candidate(source)
+            if offline and channel == 'develop':
+                internal_source = configured_internal_source()
+                if internal_source is None:
+                    raise ValueError('安装预发布版本前请启用内网测试更新')
+                check_internal_candidate(internal_source)
             source_script = command(['git', 'show', 'FETCH_HEAD:scripts/update-source.py'],
                                     stdout=subprocess.PIPE, timeout=10).stdout
             if not source_script:
@@ -1389,7 +1397,7 @@ def main():
         return 1
     if args.offline:
         if args.check or args.source_info or args.source or args.channel != 'main':
-            parser.error('--offline takes two packages from the same stable release')
+            parser.error('--offline takes two packages from the same release')
         if args.job_id and not re.fullmatch(r'[0-9a-f]{16}', args.job_id):
             parser.error('更新任务编号无效')
         packages = tuple(path.expanduser().resolve() for path in args.offline)
@@ -1397,11 +1405,17 @@ def main():
         cleanup_upload = uploaded and packages == (uploaded / 'source.tar', uploaded / 'build.tar')
         result = 1
         try:
+            internal_source = configured_internal_source()
+            if internal_source:
+                os.environ['WONDERDUCK_INTERNAL_RELEASE_REPO'] = internal_source[1]
             if cleanup_upload and args.version and args.expected_sha256 and not args.preflight:
-                version = parse_version(args.version, 'main')
+                channel = 'develop' if parse_version(args.version, 'develop') else 'main'
+                if channel == 'develop' and internal_source is None:
+                    raise ValueError('安装预发布版本前请启用内网测试更新')
+                version = parse_version(args.version, channel)
                 if not version or not re.fullmatch(r'[0-9a-f]{64}', args.expected_sha256):
                     raise ValueError('发布清单无效')
-                result = install(None, version, text, 'main', unattended=True,
+                result = install(None, version, text, channel, unattended=True,
                                  job_id=args.job_id, studio_port=args.studio_port, socket_path=args.robot_socket,
                                  expected_sha256=args.expected_sha256, offline=packages)
                 return result
@@ -1412,7 +1426,8 @@ def main():
             if args.preflight:
                 print(json.dumps({'version': manifest['version'], 'sha256': manifest['sha256']}))
                 return 0
-            return install(None, manifest['version'], text, 'main', unattended=True,
+            channel = 'develop' if parse_version(manifest['version'], 'develop') else 'main'
+            return install(None, manifest['version'], text, channel, unattended=True,
                            job_id=args.job_id, studio_port=args.studio_port, socket_path=args.robot_socket,
                            expected_sha256=manifest['sha256'], offline=packages)
         except (OSError, ValueError, subprocess.SubprocessError) as error:

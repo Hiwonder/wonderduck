@@ -95,7 +95,7 @@ def verify_payload(tar, entry, expected, destination, error):
         raise ValueError(error)
 
 
-def verify(runtime, root, source, build, destination=None):
+def verify(runtime, root, source, build, destination=None, *, allow_development=False):
     """Check both release assets before importing any Git objects or installing."""
     invalid_build = '离线更新构建包格式无效'
     invalid_source = '离线更新源码包格式无效'
@@ -116,7 +116,8 @@ def verify(runtime, root, source, build, destination=None):
             runtime.verify_signature(public_key, manifest_path, signature)
             manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
             runtime.validate_manifest(manifest, manifest['tag'])
-            runtime.version(manifest['version'])
+            if runtime.development_release(manifest['version']) and not allow_development:
+                raise ValueError('安装预发布版本前请启用内网测试更新')
             source_manifest = metadata(source_tar, source_entries, stage, SOURCE_MANIFEST)
             source_signature = metadata(source_tar, source_entries, stage, SOURCE_SIGNATURE)
             runtime.verify_signature(public_key, source_manifest, source_signature)

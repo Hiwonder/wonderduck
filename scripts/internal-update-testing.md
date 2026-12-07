@@ -16,7 +16,7 @@ python3 ~/wonderduck/scripts/update.py --lang zh --source gitee --check
 python3 ~/wonderduck/scripts/update.py --lang zh
 ```
 
-内网发布必须是 `develop` 分支上的预发行版，标签格式为 `v0.1.7-dev.1.1`，并提供 `manifest.json`、`manifest.json.sig` 和 `aarch64.tar.gz`。发布中的更新程序必须支持内网配置；较旧或不支持该配置的版本不会被安装。内网版本低于已安装版本时不会降级。离线更新不受此配置影响。
+内网发布必须是 `develop` 分支上的预发行版，标签格式为 `v0.1.7-dev.1.1`，并提供 `manifest.json`、`manifest.json.sig` 和 `aarch64.tar.gz`。启用内网配置后，也可以使用该发布中的 `wonderduck-source.tar` 和 `wonderduck-build.tar` 离线更新。发布中的更新程序必须支持内网配置；较旧或不支持该配置的版本不会被安装。版本低于已安装版本时不会降级。
 
 删除配置即可恢复正常来源：
 
@@ -30,6 +30,6 @@ sudo rm /etc/wonderduck/update-source.json
 
 This configuration is intended for test devices. With no configuration, Studio and the terminal continue to use GitHub or Gitee. Replace the example URL above with the intranet Gitea repository and run the two setup commands on the device.
 
-Studio online updates and the installed `scripts/update.py` then use signed prereleases on the intranet `develop` branch. The release must contain the three assets listed above and an updater that supports this configuration. Older versions are not installed over newer versions. Offline updates are unchanged. Remove the configuration file with the command above to restore the normal update sources.
+Studio online updates and the installed `scripts/update.py` then use signed prereleases on the intranet `develop` branch. The release must contain the three assets listed above and an updater that supports this configuration. With the intranet setting enabled, the same prerelease can also be installed using its two offline packages. Older versions are not installed over newer versions. Remove the configuration file with the command above to restore the normal update sources.
 
 An updater downloaded from an older fixed tag cannot read this configuration. First install a version that supports intranet updates, then use the device's `scripts/update.py`.
