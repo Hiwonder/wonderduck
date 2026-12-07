@@ -1,0 +1,16 @@
+[Unit]
+Description=WonderDuck UNO Q EXP B fan control
+After=wonderduck-unoq-bridge.service
+Wants=wonderduck-unoq-bridge.service
+ConditionPathExists=/etc/robot/unoq-expansion.env
+
+[Service]
+Type=exec
+EnvironmentFile=/home/wonderduck/wonderduck/deploy/unoq/board.env
+EnvironmentFile=/etc/robot/unoq-expansion.env
+ExecStart=/usr/bin/python3 /home/wonderduck/wonderduck/deploy/unoq/exp_b_fan.py
+Restart=on-failure
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

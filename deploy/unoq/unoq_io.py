@@ -1,6 +1,7 @@
 """WonderDuck expansion-board transport over the Arduino Router Unix socket."""
 
 import argparse
+import ctypes
 import errno
 import fcntl
 import itertools
@@ -31,6 +32,9 @@ TCGETS2 = 0x802C542A
 TIOCGPTPEER = 0x5441
 TERMIOS2 = struct.Struct("=IIIIB19BII")
 RPC_LOCK_DIRECTORY = Path("/run/lock/wonderduck-unoq")
+I2C_RDWR = 0x0707
+I2C_M_RD = 0x0001
+LIBC = ctypes.CDLL(None, use_errno=True)
 
 
 class Router:
@@ -111,23 +115,70 @@ def read_i2c_reply(reply, expected):
     return reply[1:]
 
 
+class I2cMessage(ctypes.Structure):
+    _fields_ = [
+        ("address", ctypes.c_uint16), ("flags", ctypes.c_uint16),
+        ("length", ctypes.c_uint16), ("data", ctypes.POINTER(ctypes.c_uint8)),
+    ]
+
+
+class I2cTransaction(ctypes.Structure):
+    _fields_ = [("messages", ctypes.POINTER(I2cMessage)), ("count", ctypes.c_uint32)]
+
+
+class LinuxI2cDevice:
+    def __init__(self, path, address):
+        self.path = path
+        self.address = address
+        self.fd = os.open(path, os.O_RDWR | os.O_CLOEXEC)
+
+    def transfer(self, payload, read_length):
+        output = (ctypes.c_uint8 * len(payload)).from_buffer_copy(payload)
+        received = (ctypes.c_uint8 * read_length)()
+        messages = []
+        if payload:
+            messages.append(I2cMessage(self.address, 0, len(output), output))
+        if read_length:
+            messages.append(I2cMessage(self.address, I2C_M_RD, len(received), received))
+        if not messages:
+            return b""
+        transaction = I2cTransaction((I2cMessage * len(messages))(*messages), len(messages))
+        count = LIBC.ioctl(self.fd, I2C_RDWR, ctypes.byref(transaction))
+        if count < 0:
+            error = ctypes.get_errno()
+            raise OSError(error, os.strerror(error), self.path)
+        if count != len(messages):
+            raise OSError(f"Incomplete I2C transfer on {self.path}: {count}/{len(messages)}")
+        return bytes(received)
+
+    def close(self):
+        os.close(self.fd)
+
+
 class HeadImu:
     def __init__(self, address):
         if os.environ.get("WONDERDUCK_UNOQ_HEAD_IMU_ENABLED", "true") != "true":
             raise OSError("UNO Q head IMU polling is disabled")
         self.address = address
-        self.router = Router()
+        path = os.environ.get("WONDERDUCK_UNOQ_HEAD_IMU_DEVICE")
+        self.device = LinuxI2cDevice(path, address) if path else None
+        self.router = None if self.device else Router()
 
     def read(self, register, length=1):
+        if self.device:
+            return self.device.transfer(bytes((register,)), length)
         reply = self.router.call("head_imu", self.address, bytes((register,)), length)
         return read_i2c_reply(reply, length)
 
     def write(self, register, value):
+        if self.device:
+            self.device.transfer(bytes((register, value)), 0)
+            return
         reply = self.router.call("head_imu", self.address, bytes((register, value)), 0)
         read_i2c_reply(reply, 0)
 
     def close(self):
-        self.router.close()
+        (self.device or self.router).close()
 
 
 class TofBus:
@@ -136,7 +187,9 @@ class TofBus:
     def __init__(self):
         if os.environ.get("WONDERDUCK_UNOQ_TOF_ENABLED", "true") != "true":
             raise OSError("UNO Q ToF polling is disabled")
-        self.router = Router()
+        path = os.environ.get("WONDERDUCK_UNOQ_TOF_DEVICE")
+        self.device = LinuxI2cDevice(path, 0x29) if path else None
+        self.router = None if self.device else Router()
         self.locked = False
 
     def try_lock(self):
@@ -149,11 +202,13 @@ class TofBus:
         self.locked = False
 
     def deinit(self):
-        self.router.close()
+        (self.device or self.router).close()
 
     def transfer(self, address, request, length):
         if address != 0x29:
             raise ValueError("the expansion-board ToF port uses address 0x29")
+        if self.device:
+            return self.device.transfer(bytes(request), length)
         return read_i2c_reply(self.router.call("tof", bytes(request), length), length)
 
     def writeto(self, address, buffer, *, start=0, end=None):

@@ -54,6 +54,7 @@ fi
 
 install -m 0440 "$board/wonderduck-unoq.sudoers" /etc/sudoers.d/wonderduck-unoq
 install -m 0644 "$board/wonderduck-unoq-bridge.service" "$board/robotd.service" /etc/systemd/system/
+install -m 0644 "$board/wonderduck-unoq-exp-b-fan.service" /etc/systemd/system/
 install -d -m 0755 /usr/local/libexec
 install -m 0644 "$board/recover-audio.sh" /usr/local/libexec/wonderduck-unoq-audio-recover
 install -m 0644 "$board/wonderduck-unoq-audio-recover.service" /etc/systemd/system/
@@ -84,3 +85,6 @@ if [ -f /etc/bluetooth/input.conf ] && command -v bluetoothctl >/dev/null 2>&1; 
 fi
 systemctl daemon-reload
 systemctl enable --now wonderduck-unoq-audio-recover.service
+if [ -r "$config/unoq-expansion.env" ] && grep -qx 'WONDERDUCK_UNOQ_FAN_CONTROL=true' "$config/unoq-expansion.env"; then
+    systemctl enable --now wonderduck-unoq-exp-b-fan.service
+fi

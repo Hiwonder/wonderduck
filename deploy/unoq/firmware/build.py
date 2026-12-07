@@ -22,6 +22,7 @@ def main():
     parser.add_argument("--libraries", type=Path, default=Path.home() / "Arduino/libraries")
     parser.add_argument("--build-path", type=Path, default=here / "build")
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--exp-b", action="store_true", help="Build for the EXP B board with PC9 fan control")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="wonderduck-unoq-libs-") as temporary:
         libs = Path(temporary)
@@ -65,6 +66,8 @@ def main():
         shutil.copyfile(here / "rpclite/duck_msgpack_frame.h", rpclite / "duck_msgpack_frame.h")
 
         flags = f"-DWONDERDUCK_BRIDGE_BAUD=2000000 -include {here / 'bridge_buffers.h'}"
+        if args.exp_b:
+            flags += " -DWONDERDUCK_EXP_B=1"
         subprocess.run([
             "arduino-cli", "compile", "--jobs", str(args.jobs), "--fqbn", "arduino:zephyr:unoq",
             "--library", str(libs / "Arduino_RouterBridge"),
