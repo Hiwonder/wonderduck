@@ -40,9 +40,9 @@ pub(super) fn startup_check_result(fixed: usize, failed: Vec<String>) -> Result<
 }
 
 impl HxIo {
-    /// Confirm one optional accessory during the startup configuration pass.
-    pub fn detect_startup_accessory_servo(&mut self) -> Option<u8> {
-        ACCESSORY_SERVO_IDS.into_iter().find(|&id| {
+    /// Verify the optional wing servos independently during startup.
+    pub fn detect_startup_wing_servos(&mut self) -> [bool; 2] {
+        ACCESSORY_SERVO_IDS.map(|id| {
             self.read_register_block(id, SERVO_ID_REGISTER, 1)
                 .is_ok_and(|data| data.as_slice() == [id])
         })

@@ -1742,11 +1742,6 @@ async fn run_robotd() -> ExitCode {
 
     let requires_voltage_recovery = physical_status_bus && low_voltage_lock.requires_rearm();
     let mut state = RobotState::new(&params, &params_path, Arc::clone(&intents), physical_bus);
-    #[cfg(target_os = "linux")]
-    if physical_status_bus {
-        state.wing_flap_enabled.store(
-            device_version::supports_wing_flap(Path::new(device_version::PATH)), Ordering::Release);
-    }
     state.obstacle = Arc::new(obstacle::Shared::new(tof_enabled, &params_path));
     state.status_bus_fault.store(status_fault_at_startup, Ordering::Release);
     state.low_voltage_lock = low_voltage_lock;
@@ -2389,17 +2384,17 @@ fn configure_startup_servos(bus: &params::Bus, state: &RobotState, imu_source: I
                 // even if motion startup will wait for a low-voltage rearm.
                 if pending.is_empty() || attempt == ATTEMPTS {
                     refresh_imu_firmware_version(&mut io, state, true);
-                    if let Some(id) = io.detect_startup_accessory_servo() {
+                    let wings = io.detect_startup_wing_servos();
+                    let wing_flap_enabled = wings.into_iter().all(|present| present);
+                    state.wing_flap_enabled.store(wing_flap_enabled, Ordering::Release);
+                    tracing::info!(id35 = wings[0], id36 = wings[1], wing_flap_enabled, "wing servo detection");
+                    if wing_flap_enabled {
                         match device_version::record_wing_hardware(Path::new(device_version::PATH)) {
-                            Ok(true) => tracing::info!(id, "detected wing servo; recorded hardware version 1.1.0"),
-                            Ok(false) => tracing::info!(id, "detected wing servo; hardware version already current"),
-                            Err(error) => tracing::warn!(id, %error, "cannot record wing hardware version"),
+                            Ok(true) => tracing::info!("recorded wing hardware version 1.1.0"),
+                            Ok(false) => {},
+                            Err(error) => tracing::warn!(%error, "cannot record wing hardware version"),
                         }
-                    } else {
-                        tracing::info!("no wing servo ID confirmed at startup");
                     }
-                    state.wing_flap_enabled.store(
-                        device_version::supports_wing_flap(Path::new(device_version::PATH)), Ordering::Release);
                 }
             }
             Err(error) => {
@@ -7852,7 +7847,8 @@ async fn control_loop<T: RobotIo>(
         }
         // A due wing reversal is a single write behind the main motor command.
         // Skipping it when a tick has little spare time leaves a pause at the endpoint.
-        if wrote_targets && write_ok && fresh.is_some() && !safety.fallen() && !in_limp_fall
+        if state.wing_flap_enabled.load(Ordering::Acquire)
+            && wrote_targets && write_ok && fresh.is_some() && !safety.fallen() && !in_limp_fall
             && !status_page_active && !write_guard.maintenance_transition_blocked()
             && shutdown_sit.is_none() && shutdown_rest.is_none() && !powered_off
             && !state.stopping.load(Ordering::Acquire)
@@ -9790,7 +9786,7 @@ async fn handle_session(
                     request.id.clone().map(|id| proto::Response::ok(Some(id), &result))
                 } else if let proto::Call::RobotWingFlap(params) = call {
                     let result = if !state.wing_flap_enabled.load(Ordering::Acquire) {
-                        proto::IntentResult::refused("wing flapping requires supported hardware version 1.1.0")
+                        proto::IntentResult::refused("wing flapping requires detected servos 35 and 36")
                     } else if access == human_control::Access::Owner
                         && session.source() == Some(proto::HumanControlSource::Web)
                     {

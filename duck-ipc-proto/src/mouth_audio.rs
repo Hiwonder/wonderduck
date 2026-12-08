@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 pub const SETTINGS: &str = "target/mouth-audio.json";
 pub const CUSTOM: &str = "target/mouth-clips";
 const BUILTIN: &str = "target/prompt-sounds";
+const BUNDLED: &str = "assets/prompt-sounds";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -59,8 +60,11 @@ impl Playlist {
 pub fn tracks() -> Vec<Track> {
     let mut tracks: Vec<_> = (1..=16).filter_map(|index| {
         let name = format!("duck{index}");
-        let path = Path::new(BUILTIN).join(format!("{name}.wav"));
-        path.is_file().then(|| Track { id: format!("builtin/{name}"), name, path })
+        let file = format!("{name}.wav");
+        let path = [BUILTIN, BUNDLED].into_iter()
+            .map(|directory| Path::new(directory).join(&file))
+            .find(|path| path.is_file())?;
+        Some(Track { id: format!("builtin/{name}"), name, path })
     }).collect();
     let mut custom: Vec<_> = fs::read_dir(CUSTOM).into_iter().flatten().filter_map(|entry| {
         let entry = entry.ok()?;
