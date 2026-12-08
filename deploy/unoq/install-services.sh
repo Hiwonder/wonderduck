@@ -44,6 +44,8 @@ for source in "$board"/robotd.*.json "$board/device-version.json"; do
     fi
 done
 
+sh "$board/install-studio-storage.sh"
+
 actions="$root/extensions/wonderduck_studio/console/action-groups"
 if [ ! -d "$actions" ]; then
     install -d -m 0700 -o arduino -g arduino "$actions"

@@ -5,7 +5,7 @@ import logging
 from pathlib import Path
 import time
 
-SETTINGS_PATH = Path("/etc/robot/unoq-fan.json")
+SETTINGS_PATH = Path("/etc/robot/studio-data/unoq-fan.json")
 DEFAULT_THRESHOLD_C = 75
 MIN_THRESHOLD_C = 40
 MAX_THRESHOLD_C = 85
