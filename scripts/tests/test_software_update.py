@@ -634,7 +634,7 @@ class SoftwareUpdateTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()) as output:
             self.assertEqual(UPDATE.main(), 0)
         self.runtime.verify_signature.assert_called_once()
-        self.runtime.validate_manifest.assert_called_once_with({'sha256': digest}, 'v0.1.10')
+        self.runtime.validate_manifest.assert_called_once_with({'sha256': digest}, 'v0.1.10', 'RK3566')
         self.assertEqual(json.loads(output.getvalue()),
                          {'version': '0.1.10', 'sha256': digest, 'release_notes': notes})
 
@@ -650,8 +650,7 @@ class SoftwareUpdateTests(unittest.TestCase):
         (self.root / '.git').mkdir()
         runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))
         args = SimpleNamespace(version='0.1.6', repo=self.root)
-        boards = ((b'arduino,imola\0qcom,qrb2210\0', 'aarch64', 'RK3566'),
-                  (b'rockchip,rk3566-other\0', 'aarch64', 'RK3566'),
+        boards = ((b'rockchip,rk3566-other\0', 'aarch64', '设备树'),
                   (b'rockchip,rk3566\0', 'armv7l', 'ARM64'), (None, 'aarch64', '设备树'))
         for identity, machine, message in boards:
             with self.subTest(identity=identity, machine=machine):
@@ -660,7 +659,9 @@ class SoftwareUpdateTests(unittest.TestCase):
                     self.compatible.unlink()
                 else:
                     self.compatible.write_bytes(identity)
-                with patch.object(UPDATE, 'read_url') as request, patch.object(UPDATE, 'command') as command, \
+                with patch.object(UPDATE, 'DEVICE_VERSION', self.root / 'missing-device-version.json'), \
+                        patch.object(runtime, 'DEVICE_VERSION', self.root / 'missing-device-version.json'), \
+                        patch.object(UPDATE, 'read_url') as request, patch.object(UPDATE, 'command') as command, \
                         patch.object(UPDATE, 'install') as install, patch('builtins.input', side_effect=AssertionError):
                     for options in ([], ['--check'], ['--preflight'], ['--version', args.version]):
                         with patch.object(sys, 'argv', ['update.py', '--source', 'gitee', *options]), \
@@ -673,12 +674,57 @@ class SoftwareUpdateTests(unittest.TestCase):
                     request.assert_not_called()
                     command.assert_not_called()
                     install.assert_not_called()
-                with patch.object(runtime, 'DEVICE_COMPATIBLE', self.compatible), \
+                with patch.object(runtime, 'DEVICE_VERSION', self.root / 'missing-device-version.json'), \
+                        patch.object(runtime, 'DEVICE_COMPATIBLE', self.compatible), \
                         patch.object(runtime, 'ensure_robot_lock') as lock:
                     with self.assertRaisesRegex(ValueError, message):
                         runtime.install(args)
                     lock.assert_not_called()
         self.assertFalse((self.stage / ('v' + args.version)).exists())
+
+    def test_release_board_checks_reject_a_conflicting_device_profile(self):
+        device = self.root / 'device-version.json'
+        device.write_text(json.dumps({'device_profile': 'WD-UNOQ-4G-32G'}))
+        self.compatible.write_bytes(b'rockchip,rk3566\0')
+        with patch.object(UPDATE, 'DEVICE_VERSION', device):
+            with self.assertRaisesRegex(ValueError, '设备配置码与设备树板型不一致'):
+                UPDATE.require_release_board()
+
+        runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))
+        with patch.object(runtime, 'DEVICE_VERSION', device), \
+                patch.object(runtime, 'DEVICE_COMPATIBLE', self.compatible), \
+                patch.object(runtime, 'ensure_robot_lock') as lock:
+            with self.assertRaisesRegex(ValueError, '设备配置码与设备树板型不一致'):
+                runtime.install(SimpleNamespace(version='0.1.6', repo=self.root))
+            lock.assert_not_called()
+
+    def test_unoq_device_code_selects_unoq_release_assets(self):
+        device = self.root / 'device-version.json'
+        device.write_text(json.dumps({'device_profile': 'WD-UNOQ-4G-32G'}))
+        compatible = self.root / 'compatible'
+        compatible.write_bytes(b'arduino,imola\0qcom,qrb2210\0')
+        source = ('Gitee', 'repository', 'api', 'https://release.example/releases')
+        payloads = [json.dumps({'tag': 'v0.1.6', 'version': '0.1.6', 'architecture': 'aarch64',
+                                'platform': 'UNOQ', 'archive': 'aarch64-unoq.tar.gz'}).encode(), b'signature']
+        with patch.object(UPDATE, 'DEVICE_VERSION', device), \
+                patch.object(UPDATE, 'DEVICE_COMPATIBLE', compatible), \
+                patch.object(UPDATE, 'read_url', side_effect=payloads) as read:
+            UPDATE.check_release(source, '0.1.6')
+        self.assertTrue(read.call_args_list[0].args[0].endswith('/manifest-unoq.json'))
+        self.assertTrue(read.call_args_list[1].args[0].endswith('/manifest-unoq.json.sig'))
+
+    def test_device_platform_requires_code_and_device_tree_to_agree(self):
+        device = self.root / 'device-version.json'
+        compatible = self.root / 'compatible'
+        device.write_text(json.dumps({'device_profile': 'WD-RK3566-1G-SD32G'}))
+        compatible.write_bytes(b'rockchip,rk3566\0')
+        self.assertEqual(UPDATE.device_platform(device, compatible), 'RK3566')
+        compatible.write_bytes(b'arduino,imola\0qcom,qrb2210\0')
+        with self.assertRaisesRegex(ValueError, '设备配置码与设备树板型不一致'):
+            UPDATE.device_platform(device, compatible)
+        device.write_text(json.dumps({'device_profile': 'WD-UNKNOWN-1G-SD32G'}))
+        with self.assertRaisesRegex(ValueError, '设备配置码无效'):
+            UPDATE.device_platform(device, compatible)
 
     def test_direct_installer_accepts_rk3566_and_checks_the_install_directory(self):
         runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))

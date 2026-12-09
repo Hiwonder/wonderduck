@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import socket
@@ -22,9 +23,16 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
+SCRIPT_DIRECTORY = Path(__file__).resolve().parent
+if str(SCRIPT_DIRECTORY) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIRECTORY))
+from device_profile import device_platform
+from release_platforms import assets_for
+
 
 ROOT = Path('/home/wonderduck/wonderduck')
 DEVICE_COMPATIBLE = Path('/proc/device-tree/compatible')
+DEVICE_VERSION = Path('/etc/robot/device-version.json')
 UPDATE_SOURCE_CONFIG = Path('/etc/wonderduck/update-source.json')
 STATUS_FILE = '.software-update-status.json'
 OFFLINE_PROGRESS = {
@@ -41,11 +49,18 @@ BACKUP_FILE = '.software-update-backup.json'
 UPDATE_LOCK = '.software-update.lock'
 ROBOT_SOCKET = '/run/robotd.sock'
 REST_ACTION = 'extensions/wonderduck_studio/console/action-groups/rest.csv'
-RECOVERY_HOOK = (
-    "ExecStartPre=+/bin/sh -c 'if test -f /home/wonderduck/wonderduck/.software-update-recovery.json; "
-    "then exec /usr/bin/sudo -n -u wonderduck -- /usr/bin/python3 -B "
-    "/home/wonderduck/wonderduck/.software-update-recovery/update.py --recover-at-start; fi'"
-)
+def recovery_hook():
+    try:
+        username = pwd.getpwuid(ROOT.stat().st_uid).pw_name
+    except (OSError, KeyError) as error:
+        raise ValueError('无法确认源码目录所属用户') from error
+    if not re.fullmatch(r'[a-z_][a-z0-9_-]*\$?', username):
+        raise ValueError('源码目录所属用户无效')
+    return (
+        "ExecStartPre=+/bin/sh -c 'if test -f /home/wonderduck/wonderduck/.software-update-recovery.json; "
+        "then exec /usr/bin/sudo -n -u " + username + " -- /usr/bin/python3 -B "
+        "/home/wonderduck/wonderduck/.software-update-recovery/update.py --recover-at-start; fi'"
+    )
 VERSION_NUMBER = r'(0|[1-9][0-9]*)'
 VERSION = r'\.'.join([VERSION_NUMBER] * 3)
 VERSION_PATTERNS = {
@@ -142,6 +157,15 @@ UPDATE_DIAGNOSTICS = {
     '离线更新源码包校验失败': 'The offline source package failed verification',
     '离线更新包在校验后发生变化': 'The offline packages changed after verification',
     '运行包仅支持 RK3566 设备': 'The runtime package supports RK3566 devices only',
+    '设备配置码无效': 'Invalid device code',
+    '无法读取设备配置码': 'Could not read the device code',
+    '设备信息文件格式无效': 'Invalid device information file',
+    '设备配置码与设备树板型不一致': 'The device code conflicts with the detected board',
+    '设备平台不支持软件更新': 'Software updates are not supported for this device platform',
+    '无法从设备配置码或设备树确认板型': 'Could not identify the board from the device code or device tree',
+    '发布包与设备配置码不匹配': 'The release package does not match the device code',
+    '离线更新包不包含当前设备平台': 'The offline update package does not include this device platform',
+    '不同源码版本不能合并到同一个离线构建包': 'Offline build packages for different source revisions cannot be combined',
     '更新版本无效或低于当前版本': 'Invalid update version or older than the installed version',
     '发布版本缺少源码更新程序': 'The release is missing the source update script',
     '发布列表格式无效': 'Invalid release list',
@@ -425,14 +449,24 @@ def read_url(url, limit, timeout=15):
     return data
 
 
-def check_release(source, version):
+def release_platform():
+    platform = device_platform(DEVICE_VERSION, DEVICE_COMPATIBLE)
+    if platform is None:
+        raise ValueError('无法从设备配置码或设备树确认板型')
+    return platform
+
+
+def check_release(source, version, platform=None):
+    platform = platform or release_platform()
+    assets = assets_for(platform)
     base = source[3] + '/v' + version + '/'
-    manifest = json.loads(read_url(base + 'manifest.json', 64 * 1024))
+    manifest = json.loads(read_url(base + assets['manifest'], 64 * 1024))
     if (not isinstance(manifest, dict) or manifest.get('tag') != 'v' + version
             or manifest.get('version') != version or manifest.get('architecture') != 'aarch64'
-            or manifest.get('archive') != 'aarch64.tar.gz'):
+            or manifest.get('archive') != assets['archive']
+            or manifest.get('platform', 'RK3566') != platform):
         raise ValueError('发布清单无效')
-    read_url(base + 'manifest.json.sig', 4096)
+    read_url(base + assets['signature'], 4096)
 
 
 def latest_release(source, channel):
@@ -479,12 +513,13 @@ def latest_stable_for_browser(source):
     if not isinstance(releases, list):
         raise ValueError('发布列表格式无效')
     candidates = []
+    required_assets = set(assets_for(release_platform()).values())
     for release in releases:
         if release.get('draft') or release.get('prerelease'):
             continue
         version = parse_version(release.get('tag_name'), 'main')
         assets = {asset.get('name') for asset in release.get('assets', ())}
-        if version and {'manifest.json', 'manifest.json.sig', 'aarch64.tar.gz'} <= assets:
+        if version and required_assets <= assets:
             candidates.append((version, release.get('body')))
     if not candidates:
         raise ValueError('找不到完整的软件发布包')
@@ -497,12 +532,13 @@ def latest_development_for_browser(source):
     if not isinstance(releases, list):
         raise ValueError('发布列表格式无效')
     candidates = []
+    required_assets = set(assets_for(release_platform()).values())
     for release in releases:
         if not isinstance(release, dict) or release.get('draft') or not release.get('prerelease'):
             continue
         version = parse_version(release.get('tag_name'), 'develop')
         assets = {asset.get('name') for asset in (release.get('assets') or ()) if isinstance(asset, dict)}
-        if version and {'manifest.json', 'manifest.json.sig', 'aarch64.tar.gz'} <= assets:
+        if version and required_assets <= assets:
             candidates.append((version, release.get('body')))
     if not candidates:
         raise ValueError('找不到完整的软件发布包')
@@ -541,18 +577,15 @@ def require_release_board():
     # The single-file bootstrap also runs on images whose installer predates board checks.
     if os.uname().machine != 'aarch64':
         raise ValueError('运行包仅支持 ARM64 设备')
-    try:
-        compatible = DEVICE_COMPATIBLE.read_bytes()
-    except OSError as error:
-        raise ValueError('无法从设备树确认板型') from error
-    if b'rockchip,rk3566' not in compatible.split(b'\0'):
-        raise ValueError('运行包仅支持 RK3566 设备')
+    if device_platform(DEVICE_VERSION, DEVICE_COMPATIBLE) is None:
+        raise ValueError('无法从设备树确认板型')
 
 
 def verify_offline(runtime, packages, destination=None):
     offline = load_installer(ROOT / 'scripts/offline_release.py')
     return offline.verify(runtime, ROOT, *packages, destination,
-                          allow_development=configured_internal_source() is not None)
+                          allow_development=configured_internal_source() is not None,
+                          expected_platform=release_platform())
 
 
 def finish_offline_upload(uploaded, success):
@@ -572,12 +605,14 @@ def finish_offline_upload(uploaded, success):
 def fetch_signed_manifest(runtime, source, version, directory):
     tag = 'v' + version
     base = source[3] + '/' + tag + '/'
-    manifest, signature = (directory / name for name in ('manifest.json', 'manifest.json.sig'))
+    platform = release_platform()
+    names = assets_for(platform)
+    manifest, signature = (directory / names[name] for name in ('manifest', 'signature'))
     manifest.write_bytes(read_url(base + manifest.name, 64 * 1024))
     signature.write_bytes(read_url(base + signature.name, 4096))
     runtime.verify_signature(ROOT / runtime.PUBLIC_KEY, manifest, signature)
     data = json.loads(manifest.read_text(encoding='utf-8'))
-    runtime.validate_manifest(data, tag)
+    runtime.validate_manifest(data, tag, platform)
     return data
 
 
@@ -711,15 +746,22 @@ def git_setting(repo, *args):
 
 
 def checkpoint_paths(runtime):
-    paths = [ROOT / name for name in runtime.INSTALL_COMPONENTS if name not in (runtime.OBJECT_MODEL, REST_ACTION)]
+    platform = release_platform()
+    components = runtime.components_for(platform)
+    model_names = ((runtime.OBJECT_MODEL,) if platform == 'RK3566' else
+                   (runtime.UNOQ_MODEL_PARAM, runtime.UNOQ_MODEL_BIN))
+    paths = [ROOT / name for name in components if name not in (*model_names, REST_ACTION)]
     rest = ROOT / REST_ACTION
     legacy = ROOT / 'deploy/unoq/rest.csv'
     if (not runtime.exists(rest) or (not rest.is_symlink() and rest.is_file() and legacy.is_file()
                                      and runtime.digest_file(rest) == runtime.digest_file(legacy))):
         paths.append(rest)
-    model = ROOT / runtime.OBJECT_MODEL
-    if not runtime.exists(model):
-        paths.append(model)
+    if platform == 'RK3566':
+        model = ROOT / runtime.OBJECT_MODEL
+        if not runtime.exists(model):
+            paths.append(model)
+    else:
+        paths.extend(ROOT / name for name in model_names)
     paths.extend(ROOT / name for name in (*runtime.OBSOLETE_DEBUG_FILES,
                                           *runtime.PRIVILEGED_OBSOLETE_FILES,
                                           runtime.CAMERA_LAUNCHER, runtime.MARKER))
@@ -792,6 +834,8 @@ def restore_checkpoint(runtime, archive, checkpoint, restore_runtime, *, boot=Fa
     command(['sudo', '-n', 'systemctl', 'daemon-reload'], timeout=20)
     if boot:
         return
+    if release_platform() == 'UNOQ':
+        return
     if runtime.PROMPT_SERVICE_TARGET.is_file():
         command(['sudo', '-n', 'systemctl', 'restart', runtime.PROMPT_SERVICE_TARGET.name], timeout=30)
     else:
@@ -818,8 +862,13 @@ def prepare_recovery_helper(runtime, revision):
     update = source.read_bytes() if source.is_file() else runtime.git_blob(ROOT, revision, Path('scripts/update.py'))
     if b'--recover-at-start' not in update:
         raise ValueError('发布版本缺少软件更新恢复程序')
-    for name, content in (('update.py', update),
-                          ('runtime_release.py', (ROOT / 'scripts/runtime_release.py').read_bytes())):
+    helper_files = (
+        ('update.py', update),
+        ('runtime_release.py', (ROOT / 'scripts/runtime_release.py').read_bytes()),
+        ('device_profile.py', (ROOT / 'scripts/device_profile.py').read_bytes()),
+        ('release_platforms.py', (ROOT / 'scripts/release_platforms.py').read_bytes()),
+    )
+    for name, content in helper_files:
         temporary = helper / (name + '.pending')
         with temporary.open('wb') as stream:
             stream.write(content)
@@ -832,7 +881,7 @@ def prepare_recovery_helper(runtime, revision):
 
 def ensure_recovery_hook(runtime):
     path = runtime.SYSTEMD_DROPIN.with_name('wonderduck-update-recovery.conf')
-    contents = ('[Service]\n' + RECOVERY_HOOK + '\n').encode()
+    contents = ('[Service]\n' + recovery_hook() + '\n').encode()
     if path.is_file() and path.read_bytes() == contents:
         return
     with tempfile.NamedTemporaryFile() as stream:
@@ -851,7 +900,7 @@ def clear_recovery(text):
     helper = ROOT / RECOVERY_HELPER
     try:
         if helper.is_dir():
-            for name in ('update.py', 'runtime_release.py'):
+            for name in ('update.py', 'runtime_release.py', 'device_profile.py', 'release_platforms.py'):
                 (helper / name).unlink(missing_ok=True)
             helper.rmdir()
     except OSError as error:
@@ -1269,8 +1318,16 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
             runtime_touched = True
             report('install', activity='install_bundle')
             runtime_args = ['--offline'] if offline else []
-            install_command([sys.executable, 'scripts/runtime_release.py', 'install', '--version', version,
-                             '--base-url', stage.as_uri(), *channel_args, *runtime_args], text, timeout=480)
+            if release_platform() == 'UNOQ' and not offline:
+                runtime_args.append('--source-verified')
+            runtime_script = ROOT / 'scripts/runtime_release.py'
+            runtime_command = [sys.executable, str(runtime_script), 'install', '--version', version,
+                               '--base-url', stage.as_uri(), *channel_args, *runtime_args]
+            if release_platform() == 'UNOQ':
+                runtime_command = ['sudo', '-n', '/usr/bin/python3', str(runtime_script),
+                                   'install', '--version', version, '--base-url', stage.as_uri(),
+                                   *channel_args, *runtime_args]
+            install_command(runtime_command, text, timeout=480)
         phase = 'restart'
         report(phase, activity='start')
         record_recovery(stage, version, checkpoint, job_id, phase='starting', language=language,
