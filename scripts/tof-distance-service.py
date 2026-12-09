@@ -3,12 +3,16 @@
 
 import argparse
 from collections import deque
+from contextlib import suppress
 import json
 import math
 import os
+import signal
 import statistics
 import sys
 import time
+
+from tof_xl5302 import XL5302
 
 
 MIN_DISTANCE_MM = 20
@@ -111,9 +115,9 @@ def restore_identity_page(bus):
 
 
 def run(bus_number, hz, timing_budget_ms=None, signal_rate_limit=None, include_raw=False):
+    use_unoq_bridge = bool(os.environ.get("WONDERDUCK_UNOQ_ROUTER"))
     try:
-        import adafruit_vl53l0x
-        if os.environ.get("WONDERDUCK_UNOQ_ROUTER"):
+        if use_unoq_bridge:
             from unoq_io import TofBus
             def open_bus():
                 return TofBus()
@@ -125,16 +129,31 @@ def run(bus_number, hz, timing_budget_ms=None, signal_rate_limit=None, include_r
         print(f"distance sensor dependencies unavailable: {error}", file=sys.stderr, flush=True)
         return 1
 
-    sensor_class = throttled_sensor_class(adafruit_vl53l0x.VL53L0X)
+    last_model = None
     reported_error = False
     page_reset_attempted = False
     reset_error_reported = False
     while True:
         bus = None
+        xl5302 = None
         try:
             bus = open_bus()
-            sensor = sensor_class(bus, address=0x29, io_timeout_s=1.0)
-            configure_sensor(sensor, timing_budget_ms, signal_rate_limit)
+            if not use_unoq_bridge:
+                candidate = XL5302(bus)
+                if candidate.detected():
+                    xl5302 = candidate
+            if xl5302 is not None:
+                xl5302.start()
+                sensor, model = xl5302, "XL5302"
+            else:
+                import adafruit_vl53l0x
+                sensor_class = throttled_sensor_class(adafruit_vl53l0x.VL53L0X)
+                sensor = sensor_class(bus, address=0x29, io_timeout_s=1.0)
+                configure_sensor(sensor, timing_budget_ms, signal_rate_limit)
+                model = "VL53L0X"
+            if model != last_model:
+                print(f"distance sensor detected: {model}", file=sys.stderr, flush=True)
+                last_model = model
             page_reset_attempted = False
             reset_error_reported = False
             distance_filter = DistanceFilter()
@@ -168,12 +187,15 @@ def run(bus_number, hz, timing_budget_ms=None, signal_rate_limit=None, include_r
                     report_start = now
                     sample_count = invalid_count = 0
                 next_sample = max(next_sample + 1.0 / hz, now)
+        except ImportError as error:
+            print(f"distance sensor dependencies unavailable: {error}", file=sys.stderr, flush=True)
+            return 1
         except (OSError, RuntimeError, ValueError) as error:
             publish(None, "error" if isinstance(error, ValueError) else "unavailable", include_raw=include_raw)
             if not reported_error:
                 print(f"distance sensor unavailable: {error}", file=sys.stderr, flush=True)
                 reported_error = True
-            if (bus is not None and not page_reset_attempted and isinstance(error, RuntimeError)
+            if (bus is not None and xl5302 is None and not page_reset_attempted and isinstance(error, RuntimeError)
                     and str(error) == "Failed to find expected ID register values. Check wiring!"):
                 try:
                     restore_identity_page(bus)
@@ -185,6 +207,9 @@ def run(bus_number, hz, timing_budget_ms=None, signal_rate_limit=None, include_r
                         print(f"distance sensor register page reset failed: {reset_error}", file=sys.stderr, flush=True)
                         reset_error_reported = True
         finally:
+            if xl5302 is not None and xl5302.running:
+                with suppress(OSError):
+                    xl5302.stop()
             if bus is not None:
                 bus.deinit()
         time.sleep(5.0)
@@ -205,6 +230,7 @@ def main():
     if args.signal_rate_limit is not None and (not math.isfinite(args.signal_rate_limit)
             or not 0.01 <= args.signal_rate_limit <= 1.0):
         parser.error("signal rate limit must be 0.01..1.0 MCPS")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     return run(args.bus, args.hz, args.timing_budget_ms, args.signal_rate_limit, args.include_raw)
 
 
