@@ -23,14 +23,16 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlsplit
 
-SCRIPT_DIRECTORY = Path(__file__).resolve().parent
+ROOT = Path('/home/wonderduck/wonderduck')
+# The terminal bootstrap and the fetched-candidate check can both run without a source file.
+SCRIPT_FILE = Path(__file__).resolve()
+SCRIPT_DIRECTORY = SCRIPT_FILE.parent if SCRIPT_FILE.is_file() else ROOT / 'scripts'
 if str(SCRIPT_DIRECTORY) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIRECTORY))
 from device_profile import device_platform
 from release_platforms import assets_for
 
 
-ROOT = Path('/home/wonderduck/wonderduck')
 DEVICE_COMPATIBLE = Path('/proc/device-tree/compatible')
 DEVICE_VERSION = Path('/etc/robot/device-version.json')
 UPDATE_SOURCE_CONFIG = Path('/etc/wonderduck/update-source.json')
