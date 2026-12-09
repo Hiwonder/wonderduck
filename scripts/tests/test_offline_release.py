@@ -63,19 +63,46 @@ class OfflineReleaseTests(unittest.TestCase):
             stage.mkdir()
             self.assertEqual(OFFLINE['verify'](runtime, root, source, build, stage), manifest)
             self.assertEqual((stage / manifest['tag'] / bundle.name).read_bytes(), payload)
+            with self.assertRaisesRegex(ValueError, '不包含当前设备平台'):
+                OFFLINE['verify'](runtime, root, source, build, expected_platform='UNOQ')
             for file, revision in zip(OFFLINE['BUNDLES'], (manifest['source_revision'], manifest['studio_revision'])):
                 empty = directory / (file + '-clone')
                 empty.mkdir()
                 git(empty, 'init', '--quiet')
                 git(empty, 'fetch', '--quiet', '--no-tags', '--', str(stage / file), 'HEAD')
                 self.assertEqual(git(empty, 'rev-parse', 'FETCH_HEAD^{commit}'), revision)
+
+            unoq_names = runtime.release_asset_names('UNOQ')
+            unoq_payload = b'test UNO Q runtime'
+            (output / unoq_names['archive']).write_bytes(unoq_payload)
+            unoq_manifest = {**manifest, 'platform': 'UNOQ', 'archive': unoq_names['archive'],
+                             'size': len(unoq_payload), 'sha256': hashlib.sha256(unoq_payload).hexdigest()}
+            unoq_manifest_path = output / unoq_names['manifest']
+            unoq_manifest_path.write_text(json.dumps(unoq_manifest))
+            subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key),
+                            '-out', str(output / unoq_names['signature']), str(unoq_manifest_path)], check=True)
+            OFFLINE['package'](runtime, root, output, key, unoq_manifest)
+            self.assertEqual(OFFLINE['verify'](runtime, root, source, build,
+                                               expected_platform='RK3566'), manifest)
+            unoq_stage = directory / 'unoq-staged'
+            unoq_stage.mkdir()
+            self.assertEqual(OFFLINE['verify'](runtime, root, source, build, unoq_stage,
+                                               expected_platform='UNOQ'), unoq_manifest)
+            self.assertEqual((unoq_stage / unoq_manifest['tag'] / unoq_names['archive']).read_bytes(),
+                             unoq_payload)
             with tarfile.open(build, 'r:') as tar:
                 offset = tar.getmember(bundle.name).offset_data
             with build.open('r+b') as stream:
                 stream.seek(offset)
                 stream.write(b'x')
             with self.assertRaisesRegex(ValueError, 'SHA-256'):
-                OFFLINE['verify'](runtime, root, source, build)
+                OFFLINE['verify'](runtime, root, source, build, expected_platform='RK3566')
+            original_source = source.read_bytes()
+            original_build = build.read_bytes()
+            with self.assertRaisesRegex(ValueError, '运行包校验失败'):
+                OFFLINE['package'](runtime, root, output, key, unoq_manifest)
+            self.assertEqual(source.read_bytes(), original_source)
+            self.assertEqual(build.read_bytes(), original_build)
             with self.assertRaisesRegex(ValueError, '请加载源码包'):
                 OFFLINE['verify'](runtime, root, directory / 'missing', build)
 

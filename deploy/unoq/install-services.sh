@@ -43,6 +43,9 @@ for source in "$board"/robotd.*.json "$board/device-version.json"; do
         install -m 0644 "$source" "$target"
     fi
 done
+python3 "$root/scripts/set-device-profile.py" "$config/device-version.json" WD-UNOQ
+
+sh "$board/install-studio-storage.sh"
 
 actions="$root/extensions/wonderduck_studio/console/action-groups"
 if [ ! -d "$actions" ]; then
