@@ -1,4 +1,4 @@
-"""Remove device-specific network and SSH state from an offline image copy."""
+"""Remove device-specific settings and identity from an offline image copy."""
 
 import configparser
 import io
@@ -6,6 +6,9 @@ import json
 import posixpath
 import re
 import shlex
+
+
+STUDIO_LANGUAGE = '/.config/wonderduck-studio/language.json'
 
 
 class ImageFiles:
@@ -379,6 +382,36 @@ def clear_software_rollback(files, root):
     files.remove(index_path)
 
 
+def image_homes(files):
+    homes = {'/root', '/etc/skel'}
+    passwd = files.read('/etc/passwd')
+    if passwd:
+        for line in passwd.splitlines():
+            fields = line.split(':')
+            if len(fields) >= 7 and fields[2].isdigit():
+                home = fields[5]
+                if home == '/':
+                    continue
+                if home.startswith('/') and all(part not in ('', '.', '..') for part in home[1:].split('/')):
+                    homes.add(home)
+                elif home:
+                    raise RuntimeError('用户目录路径无法安全处理')
+    for name in files.entries('/home'):
+        homes.add('/home/' + name)
+    resolved_homes = set()
+    for home in homes:
+        resolved = files.resolve_directory(home)
+        if resolved and resolved != '/':
+            resolved_homes.add(resolved)
+    return resolved_homes
+
+
+def verify_studio_language_reset(files):
+    for home in image_homes(files):
+        if files.info(home + STUDIO_LANGUAGE) is not None:
+            raise RuntimeError('镜像仍包含 Studio 语言设置：' + home + STUDIO_LANGUAGE)
+
+
 def sanitize(image, tempdir, debugfs, write_file):
     files = ImageFiles(image, debugfs, write_file, tempdir)
     clear_software_rollback(files, '/home/wonderduck/wonderduck')
@@ -452,27 +485,8 @@ def sanitize(image, tempdir, debugfs, write_file):
         if name.endswith('.conf'):
             check_sshd_config(files.read('/etc/ssh/sshd_config.d/' + name))
 
-    homes = {'/root', '/etc/skel'}
-    passwd = files.read('/etc/passwd')
-    if passwd:
-        for line in passwd.splitlines():
-            fields = line.split(':')
-            if len(fields) >= 7 and fields[2].isdigit():
-                home = fields[5]
-                if home == '/':
-                    continue
-                if home.startswith('/') and all(part not in ('', '.', '..') for part in home[1:].split('/')):
-                    homes.add(home)
-                elif home:
-                    raise RuntimeError('用户目录路径无法安全处理')
-    for name in files.entries('/home'):
-        homes.add('/home/' + name)
-    resolved_homes = set()
-    for home in homes:
-        resolved = files.resolve_directory(home)
-        if resolved and resolved != '/':
-            resolved_homes.add(resolved)
-    for home in resolved_homes:
+    for home in image_homes(files):
+        files.remove(home + STUDIO_LANGUAGE)
         ssh = home + '/.ssh'
         for name in files.entries(ssh):
             if name.startswith(('authorized_keys', 'id_', 'known_hosts')):
