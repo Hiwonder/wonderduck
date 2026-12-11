@@ -24,10 +24,10 @@ python3 ~/wonderduck/scripts/update.py --lang zh --offline /path/to/wonderduck-s
 
 ### Studio 0.2.0 之前的版本
 
-通过设备终端更新。先在 Studio 点击「休息」并等待完成，然后运行以下命令。命令使用兼容旧镜像的更新程序，自动从 Gitee 安装最新正式版。
+通过设备终端更新。先在 Studio 点击「休息」并等待完成，然后运行以下命令。该命令也适用于报 `WEBPADD_DROPIN` 缺失的旧镜像，自动从 Gitee 安装最新正式版。
 
 ```bash
-printf '2\n\n' | python3 <(curl -fsSL --connect-timeout 10 https://gitee.com/hiwonder_official/wonderduck/raw/v0.1.5/scripts/update.py) --lang zh
+printf '2\n\n' | python3 <(curl -fsSL --connect-timeout 10 https://gitee.com/hiwonder_official/wonderduck/raw/v0.1.4/scripts/update.py) --lang zh
 ```
 
 安装时会覆盖开机启动配置，保留设备标定、模型和动作组。如果本地文件与新版本冲突，更新会停止并提示，原文件会保留。处理问题后可重新执行更新命令。
@@ -60,6 +60,8 @@ export PATH="$build_env/bin:$PATH" CARGO_ZIGBUILD_PYTHON_PATH="$build_env/bin/py
 
 将示例 IP 改为设备 IP，复制设备上的 ARM64 `libudev`，然后编译程序和网页：
 
+交叉编译 sysroot 还需要包含与设备运行时匹配的 ARM64 GStreamer pkg-config 文件和可供链接的 GStreamer 库，然后才能编译 `mediad`。下方构建命令会使用已配置的 `PKG_CONFIG_LIBDIR` 和 `PKG_CONFIG_SYSROOT_DIR`。
+
 ```bash
 robot=wonderduck@192.0.2.1
 sysroot="$HOME/.local/share/wonderduck-sysroot"
@@ -78,7 +80,8 @@ EOF
 export PKG_CONFIG_SYSROOT_DIR="$sysroot"
 export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/aarch64-linux-gnu/pkgconfig"
 export PKG_CONFIG_ALLOW_CROSS=1
-cargo +1.99.0 zigbuild --release --target aarch64-unknown-linux-gnu.2.31 -p robotd -p padd -p robotctl --bins --locked
+export DUCK_REVISION="$(git rev-parse HEAD)"
+cargo +1.99.0 zigbuild --release --target aarch64-unknown-linux-gnu.2.31 -p robotd -p padd -p robotctl -p tof -p mediad --bins --locked
 cargo +1.99.0 zigbuild --release --target aarch64-unknown-linux-gnu.2.31 --manifest-path extensions/wonderduck_studio/webpadd/Cargo.toml --bin webpadd --locked
 npm ci --prefix extensions/wonderduck_studio/console/web
 npm run build --prefix extensions/wonderduck_studio/console/web
@@ -92,16 +95,27 @@ set -euo pipefail
 test -s extensions/wonderduck_studio/console/web/build/index.html
 test -s extensions/wonderduck_studio/console/web/build/debug.html
 ssh "$robot" 'sudo systemctl stop robotd'
-git ls-files scripts/ assets/prompt-sounds/network/ | rsync -a --files-from=- ./ "${robot}:/home/wonderduck/wonderduck/"
+git ls-files scripts/ assets/prompt-sounds/network/ tof/systemd/ | rsync -a --files-from=- ./ "${robot}:/home/wonderduck/wonderduck/"
 git -C extensions/wonderduck_studio ls-files console/ webpadd/web/ | rsync -a --files-from=- extensions/wonderduck_studio/ "${robot}:/home/wonderduck/wonderduck/extensions/wonderduck_studio/"
 rsync -a extensions/wonderduck_studio/console/web/build/ "${robot}:/home/wonderduck/wonderduck/extensions/wonderduck_studio/console/web/build/"
-scp target/aarch64-unknown-linux-gnu/release/{robotd,padd,robotctl} extensions/wonderduck_studio/webpadd/target/aarch64-unknown-linux-gnu/release/webpadd "${robot}:/home/wonderduck/wonderduck/target/release/"
+scp target/aarch64-unknown-linux-gnu/release/{robotd,padd,robotctl,tofd} extensions/wonderduck_studio/webpadd/target/aarch64-unknown-linux-gnu/release/webpadd "${robot}:/home/wonderduck/wonderduck/target/release/"
+scp target/aarch64-unknown-linux-gnu/release/mediad "${robot}:/home/wonderduck/wonderduck/media-runtime-candidate/bin/mediad.new"
+ssh "$robot" 'mv /home/wonderduck/wonderduck/media-runtime-candidate/bin/mediad.new /home/wonderduck/wonderduck/media-runtime-candidate/bin/mediad'
 scp assets/prompt-sounds/*.wav "${robot}:/home/wonderduck/wonderduck/target/prompt-sounds/"
-ssh "$robot" 'sudo systemctl restart wonderduck-prompt-sounds && sudo systemctl start robotd'
+ssh "$robot" 'sh -se' <<'EOF'
+cd /home/wonderduck/wonderduck
+sudo install -D -m 0644 tof/systemd/tofd.service /etc/systemd/system/tofd.service
+sudo install -D -m 0644 tof/systemd/sysusers.d/tofd.conf /etc/sysusers.d/tofd.conf
+sudo systemd-sysusers /etc/sysusers.d/tofd.conf
+sudo systemctl daemon-reload
+sudo systemctl enable tofd
+sudo systemctl restart wonderduck-prompt-sounds
+sudo systemctl start robotd
+EOF
 )
 ```
 
-如果部署失败，机器人服务可能保持停止。请排除错误后重新部署。如需更新固件、驱动或系统服务配置，请单独操作。若之后安装正式版时提示设备上的本地文件有冲突，请先处理冲突再重试。
+如果部署失败，机器人服务可能保持停止。请排除错误后重新部署。需要更新固件或设备驱动时，请按相应流程单独操作。若之后安装正式版时提示设备上的本地文件有冲突，请先处理冲突再重试。
 
 ---
 
@@ -126,10 +140,11 @@ git submodule update --init --recursive --checkout
 
 如果任一仓库有已跟踪文件的本地修改，或主仓无法快进，命令会停止更新。
 
-首次编译前，安装系统依赖、Rust 1.99.0，以及带 npm 的 ARM64 Node.js 22。[Node.js 下载](https://nodejs.org/en/download)
+首次编译前，安装系统依赖、Rust 1.99.0、GStreamer 开发依赖，以及带 npm 的 ARM64 Node.js 22。[Node.js 下载](https://nodejs.org/en/download)
 
 ```bash
 sudo apt-get update && sudo apt-get install -y build-essential pkg-config libudev-dev rsync
+sudo sh "$HOME/wonderduck/scripts/setup-gstreamer.sh" --dev
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.99.0
 ```
 
@@ -153,7 +168,7 @@ if [ "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)" -le 1048576 ] &&
   sudo mkswap "$swap_file"
   sudo swapon "$swap_file"
 fi
-cargo +1.99.0 build --release --locked -j 1 -p robotd -p padd -p robotctl --bins
+cargo +1.99.0 build --release --locked -j 1 -p robotd -p padd -p robotctl -p tof -p mediad --bins
 cargo +1.99.0 build --release --locked -j 1 --manifest-path extensions/wonderduck_studio/webpadd/Cargo.toml --bin webpadd
 cd extensions/wonderduck_studio/console/web
 npm ci
@@ -168,13 +183,19 @@ npm ci
 set -euo pipefail
 cd "$HOME/wonderduck"
 build="$PWD/target/native-build"
-for program in robotd padd robotctl webpadd; do test -x "$build/release/$program"; done
+for program in robotd padd robotctl webpadd tofd mediad; do test -x "$build/release/$program"; done
 test -s "$build/web/index.html"
 test -s "$build/web/debug.html"
 sudo systemctl stop robotd
-install -m 0755 "$build"/release/{robotd,padd,robotctl,webpadd} target/release/
+install -m 0755 "$build"/release/{robotd,padd,robotctl,tofd,webpadd} target/release/
+install -m 0755 "$build/release/mediad" media-runtime-candidate/bin/mediad
 rsync -a --delete "$build/web/" extensions/wonderduck_studio/console/web/build/
 install -m 0644 assets/prompt-sounds/*.wav target/prompt-sounds/
+sudo install -D -m 0644 tof/systemd/tofd.service /etc/systemd/system/tofd.service
+sudo install -D -m 0644 tof/systemd/sysusers.d/tofd.conf /etc/sysusers.d/tofd.conf
+sudo systemd-sysusers /etc/sysusers.d/tofd.conf
+sudo systemctl daemon-reload
+sudo systemctl enable tofd
 sudo systemctl restart wonderduck-prompt-sounds
 sudo systemctl start robotd
 systemctl is-active robotd

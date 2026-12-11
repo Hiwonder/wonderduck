@@ -5,19 +5,20 @@
 # codec, and most ducks have no sensor fitted at all — none of which belongs in
 # the process that owns the motors.
 #
-# Nothing depends on this unit. `robotd` does not read depth, and `robotctl
-# monitor` says "no depth stream" and carries on when the socket is absent, so a
-# board with no ToF simply runs one more quiet daemon.
+# robotd starts this unit as a Wants dependency. The optional sensor is
+# probed asynchronously, including on boards without a sensor.
 [Unit]
 Description=Robot head ToF sensor daemon
-After=local-fs.target
+After=robotd.service
+PartOf=robotd.service
+RequiresMountsFor=/home/wonderduck/wonderduck
 # The i2c3 bus arrives with the device-tree overlay, so there is nothing to wait
 # for at the unit level — the daemon retries the bus with a backoff instead,
 # which also covers a sensor plugged in later.
 
 [Service]
 Type=exec
-ExecStart=/opt/robot/daemon/current/bin/tofd
+ExecStart=/run/tofd/tofd
 User=tofd
 Group=tofd
 # i2c  — /dev/i2c-* is root:i2c mode 0660, which is the whole of this daemon's
@@ -33,7 +34,8 @@ RestartSec=5s
 # one that has no i2c node, and the failure would read as "no sensor fitted".
 NoNewPrivileges=yes
 ProtectSystem=strict
-ProtectHome=yes
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/wonderduck/wonderduck/target/release/tofd:/run/tofd/tofd
 PrivateTmp=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
@@ -53,4 +55,4 @@ StandardError=journal
 RuntimeDirectory=tofd
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=robotd.service

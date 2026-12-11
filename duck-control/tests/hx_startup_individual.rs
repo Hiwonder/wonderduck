@@ -153,12 +153,13 @@ fn run_bus_with_state<T>(
 }
 
 #[test]
-fn startup_accessory_detection_confirms_either_id_without_writing() {
+fn startup_accessory_detection_confirms_each_id_without_writing() {
     for (devices, expected) in [
-        (&[][..], None),
-        (&[(35, 35)][..], Some(35)),
-        (&[(36, 36)][..], Some(36)),
-        (&[(35, 36), (36, 36)][..], Some(36)),
+        (&[][..], [false, false]),
+        (&[(35, 35)][..], [true, false]),
+        (&[(36, 36)][..], [false, true]),
+        (&[(35, 36), (36, 36)][..], [false, true]),
+        (&[(35, 35), (36, 36)][..], [true, true]),
     ] {
         let (detected, bus) = run_bus_with_state(None, None, |io, bus| {
             {
@@ -169,11 +170,42 @@ fn startup_accessory_detection_confirms_either_id_without_writing() {
                     bus.registers.insert(reply_id, registers);
                 }
             }
-            io.detect_startup_accessory_servo()
+            io.detect_startup_wing_servos()
         });
         assert_eq!(detected, expected);
         assert!(bus.requests.iter().all(|frame| frame[4..7] == [0x02, 5, 1]));
     }
+}
+
+#[test]
+fn startup_wing_position_gain_corrects_only_p_and_restores_write_protection() {
+    let (_, bus) = run_bus_with_state(None, None, |io, bus| {
+        {
+            let mut bus = bus.lock().unwrap();
+            for (id, gain) in [(35, 15), (36, 32)] {
+                let mut block = vec![0; 71];
+                block[5] = id;
+                block[21..24].copy_from_slice(&[gain, 7, 2]);
+                block[55] = 1;
+                block[62] = 79;
+                bus.registers.insert(id, block);
+            }
+            bus.registers.get_mut(&36).unwrap()[40] = 1;
+        }
+        assert!(!io.check_startup_wing_position_gain(35, 7.2).unwrap());
+        assert!(io.check_startup_wing_position_gain(36, 7.2).is_err());
+        bus.lock().unwrap().registers.get_mut(&36).unwrap()[40] = 0;
+        assert!(io.check_startup_wing_position_gain(36, 8.0).is_err());
+        assert!(io.check_startup_wing_position_gain(36, 7.2).unwrap());
+        assert!(!io.check_startup_wing_position_gain(36, 7.2).unwrap());
+    });
+    for id in [35, 36] {
+        assert_eq!(&bus.registers[&id][21..24], &[15, 7, 2]);
+        assert_eq!(bus.registers[&id][55], 1);
+    }
+    let writes: Vec<_> = bus.requests.iter().filter(|frame| frame[4] == 0x83)
+        .map(|frame| &frame[5..frame.len() - 1]).collect();
+    assert_eq!(writes, [&[55, 1, 36, 0], &[21, 1, 36, 15], &[55, 1, 36, 1]]);
 }
 
 fn assert_corrected(bus: &Bus, id: u8) {

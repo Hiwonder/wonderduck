@@ -1584,7 +1584,6 @@ impl RobotIo for HxIo {
 struct AccessoryMotion {
     pressure: u8,
     opening: bool,
-    repeating: bool,
     next_toggle: Option<Instant>,
     flap_duration_ms: Option<u16>,
 }
@@ -1603,15 +1602,17 @@ impl AccessoryMotion {
         let Some(duration) = params.travel_time_ms() else {
             return self.close();
         };
-        if self.flap_duration_ms.is_none() {
+        if self.flap_duration_ms.is_none() || self.pressure != 0 {
             *self = Self::default();
-            self.opening = true;
-        } else {
-            if self.next_toggle.is_some_and(|deadline| now < deadline) {
-                return None;
-            }
-            self.opening = !self.opening;
         }
+        self.advance_flap(duration, now)
+    }
+
+    fn advance_flap(&mut self, duration: u16, now: Instant) -> Option<([u16; 2], u16)> {
+        if self.next_toggle.is_some_and(|deadline| now < deadline) {
+            return None;
+        }
+        self.opening = !self.opening;
         self.flap_duration_ms = Some(duration);
         self.next_toggle = Some(now + Duration::from_millis(u64::from(duration)));
         let positions = if self.opening { accessory_trigger_target(100, 0).0 } else { [2048; 2] };
@@ -1619,31 +1620,27 @@ impl AccessoryMotion {
     }
 
     fn update(&mut self, pressure: u8, now: Instant) -> Option<([u16; 2], u16)> {
-        const HOLD_TO_REPEAT: Duration = Duration::from_secs(1);
+        const HOLD_TO_REPEAT: Duration = Duration::from_millis(500);
         const PRESSURE_TOLERANCE: u8 = 2;
 
         let pressure = pressure.min(100);
         if pressure == 0 {
             return self.close();
         }
-        if self.flap_duration_ms.is_some() {
+        if self.flap_duration_ms.is_some() && self.pressure == 0 {
             *self = Self::default();
         }
-        if !self.repeating && (self.pressure == 0 || self.pressure.abs_diff(pressure) > PRESSURE_TOLERANCE) {
+        // Start timing at the first press. Pressure changes only adjust the initial opening.
+        let deadline = *self.next_toggle.get_or_insert(now + HOLD_TO_REPEAT);
+        if now >= deadline {
+            return self.advance_flap(WingFlapParams::FAST_MS, now);
+        }
+        if self.flap_duration_ms.is_none()
+            && (self.pressure == 0 || self.pressure.abs_diff(pressure) > PRESSURE_TOLERANCE)
+        {
             self.pressure = pressure;
             self.opening = true;
-            self.next_toggle = Some(now + HOLD_TO_REPEAT);
             return Some(accessory_trigger_target(pressure, 0));
-        }
-        if self.next_toggle.is_some_and(|deadline| now >= deadline) {
-            // Keep the qualified pressure until release so trigger noise does
-            // not interrupt either half of a repeating movement.
-            self.repeating = true;
-            self.opening = !self.opening;
-            let target_pressure = if self.opening { self.pressure } else { 0 };
-            let target = accessory_trigger_target(target_pressure, self.pressure);
-            self.next_toggle = Some(now + Duration::from_millis(u64::from(target.1)));
-            return Some(target);
         }
         None
     }
@@ -1701,42 +1698,39 @@ fn accessory_trigger_respects_travel_and_time_limits() {
 
 #[cfg(test)]
 #[test]
-fn accessory_trigger_repeats_at_the_held_pressure_until_released() {
+fn accessory_trigger_repeats_at_web_fast_speed_until_released() {
     let mut motion = AccessoryMotion::default();
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
-    assert_eq!(motion.update(50, at(0)), Some(([1365, 2731], 475)));
-    assert_eq!(motion.update(52, at(999)), None);
-    assert_eq!(motion.update(49, at(1000)), Some(([2048, 2048], 475)));
-    assert_eq!(motion.update(43, at(1474)), None);
-    assert_eq!(motion.update(55, at(1475)), Some(([1365, 2731], 475)));
-    assert_eq!(motion.update(45, at(1950)), Some(([2048, 2048], 475)));
-    assert_eq!(motion.update(0, at(2010)), None);
-    assert_eq!(motion.update(0, at(2520)), None);
+    let fast_ms = WingFlapParams::FAST_MS;
+    let next = 500 + u64::from(fast_ms);
 
-    assert_eq!(motion.update(100, at(3000)), Some(([683, 3413], 150)));
-    assert_eq!(motion.update(98, at(4000)), Some(([2048, 2048], 150)));
-    assert_eq!(motion.update(100, at(4150)), Some(([683, 3413], 150)));
-    assert_eq!(motion.update(0, at(4190)), Some(([2048, 2048], 150)));
-    assert_eq!(motion.update(0, at(4400)), None);
+    assert_eq!(motion.update(50, at(0)), Some(([1365, 2731], 475)));
+    assert_eq!(motion.update(52, at(499)), None);
+    assert_eq!(motion.update(49, at(500)), Some(([2048; 2], fast_ms)));
+    assert_eq!(motion.update(43, at(next - 1)), None);
+    assert_eq!(motion.update(55, at(next)), Some(([683, 3413], fast_ms)));
+    assert_eq!(motion.update(0, at(next + 1)), Some(([2048; 2], fast_ms)));
+    assert_eq!(motion.update(0, at(next + 2)), None);
 }
 
 #[cfg(test)]
 #[test]
-fn accessory_trigger_restarts_hold_timer_when_pressure_changes() {
+fn accessory_trigger_counts_the_hold_from_the_first_press() {
     let mut motion = AccessoryMotion::default();
     let start = Instant::now();
     let at = |ms| start + Duration::from_millis(ms);
-    assert!(motion.update(100, at(0)).is_some());
-    assert_eq!(motion.update(50, at(990)), Some(([1365, 2731], 475)));
-    assert_eq!(motion.update(50, at(1000)), None);
-    assert_eq!(motion.update(50, at(1990)), Some(([2048, 2048], 475)));
-    assert_eq!(motion.update(100, at(2000)), None);
-    assert_eq!(motion.update(100, at(2465)), Some(([1365, 2731], 475)));
-    assert_eq!(motion.update(0, at(2470)), Some(([2048, 2048], 475)));
-    assert_eq!(motion.update(100, at(3000)), Some(([683, 3413], 150)));
-    assert_eq!(motion.update(100, at(3999)), None);
-    assert_eq!(motion.update(100, at(4000)), Some(([2048, 2048], 150)));
+    assert_eq!(motion.update(100, at(0)), Some(([683, 3413], 150)));
+    assert_eq!(motion.update(50, at(490)), Some(([1365, 2731], 475)));
+    assert_eq!(motion.update(50, at(499)), None);
+    assert_eq!(motion.update(100, at(500)), Some(([2048; 2], WingFlapParams::FAST_MS)));
+    assert_eq!(motion.update(0, at(510)), None);
+
+    assert_eq!(motion.update(50, at(520)), Some(([1365, 2731], 475)));
+    assert_eq!(motion.update(0, at(600)), Some(([2048; 2], 475)));
+    assert_eq!(motion.update(100, at(610)), Some(([683, 3413], 150)));
+    assert_eq!(motion.update(100, at(1109)), None);
+    assert_eq!(motion.update(100, at(1110)), Some(([2048; 2], WingFlapParams::FAST_MS)));
 }
 
 fn validate_raw_joint_positions(ids: &[u8], positions: &[u16]) -> Result<()> {

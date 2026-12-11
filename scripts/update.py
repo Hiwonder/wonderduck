@@ -51,6 +51,13 @@ BACKUP_FILE = '.software-update-backup.json'
 UPDATE_LOCK = '.software-update.lock'
 ROBOT_SOCKET = '/run/robotd.sock'
 REST_ACTION = 'extensions/wonderduck_studio/console/action-groups/rest.csv'
+TOFD_UNIT = Path('/etc/systemd/system/tofd.service')
+TOFD_ENABLE_LINK = TOFD_UNIT.parent / 'robotd.service.wants' / TOFD_UNIT.name
+TOFD_RUNTIME = Path('/run/tofd')
+FAN_UNIT = Path('/etc/systemd/system/wonderduck-fan.service')
+FAN_ENABLE_LINK = Path('/etc/systemd/system/multi-user.target.wants/wonderduck-fan.service')
+
+
 def recovery_hook():
     try:
         username = pwd.getpwuid(ROOT.stat().st_uid).pw_name
@@ -294,6 +301,9 @@ UPDATE_DIAGNOSTICS = {
     '开机配置文件权限无效': 'Invalid startup configuration permissions',
     '开机配置安装失败': 'Could not install the startup configuration',
     '提示音服务安装失败': 'Could not install the prompt sound service',
+    'ToF 服务账户创建失败': 'Could not create the ToF service account',
+    'ToF 服务启用失败': 'Could not enable the ToF service',
+    'ToF 服务尚未就绪': 'The ToF service is not ready',
     '开发版格式为 0.1.0-dev.1.1': 'Use a development version such as 0.1.0-dev.1.1',
     '运行包仅支持 ARM64 设备': 'The runtime bundle requires an ARM64 device',
     '运行包仅支持 RK3566 设备': 'The runtime bundle requires an RK3566 device',
@@ -772,6 +782,9 @@ def checkpoint_paths(runtime):
         'LOGIN_HELP_TARGET', 'LOGIN_HEADER_TARGET', 'BLUETOOTH_TRUST_TARGET',
         'BLUETOOTH_SIXAXIS_TARGET', 'USBMOUNT_GUARD_TARGET', 'USBMOUNT_DROPIN_TARGET'))
     paths.append(Path('/etc/systemd/system/multi-user.target.wants') / runtime.PROMPT_SERVICE_TARGET.name)
+    # Include new files even when the runtime module is loaded from the old checkout.
+    paths.extend((ROOT / 'target/release/tofd', TOFD_UNIT, TOFD_ENABLE_LINK,
+                  Path('/etc/sysusers.d/tofd.conf'), FAN_UNIT, FAN_ENABLE_LINK))
     return list(dict.fromkeys(paths))
 
 
@@ -1134,6 +1147,19 @@ def check_studio(port, *, allow_legacy=False):
                 raise ValueError('网页操控服务尚未就绪')
 
 
+def check_tofd_ready(expected_revision):
+    if not (TOFD_UNIT.exists() or TOFD_ENABLE_LINK.is_symlink()):
+        return
+    try:
+        identity = json.loads((TOFD_RUNTIME / 'identity.json').read_text(encoding='utf-8'))
+        if (TOFD_ENABLE_LINK.is_symlink() and isinstance(identity, dict)
+                and identity.get('revision') == expected_revision and (TOFD_RUNTIME / 'tof.sock').is_socket()):
+            return
+    except (OSError, ValueError) as error:
+        raise ValueError('ToF 服务尚未就绪') from error
+    raise ValueError('ToF 服务尚未就绪')
+
+
 def wait_robot_ready(expected_revision=None, studio_port=8090, socket_path=ROBOT_SOCKET):
     deadline = time.monotonic() + 40
     reason = '没有收到机器人健康状态'
@@ -1151,6 +1177,8 @@ def wait_robot_ready(expected_revision=None, studio_port=8090, socket_path=ROBOT
                     response = json.loads(stream.readline(65536))
             health = response.get('result') or {}
             if health.get('healthy') is True:
+                if expected_revision:
+                    check_tofd_ready(expected_revision)
                 check_studio(studio_port, allow_legacy=expected_revision is None)
                 return
             reason = health.get('reason') or '机器人健康检查失败'

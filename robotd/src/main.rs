@@ -2385,7 +2385,17 @@ fn configure_startup_servos(bus: &params::Bus, state: &RobotState, imu_source: I
                 if pending.is_empty() || attempt == ATTEMPTS {
                     refresh_imu_firmware_version(&mut io, state, true);
                     let wings = io.detect_startup_wing_servos();
-                    let wing_flap_enabled = wings.into_iter().all(|present| present);
+                    let mut wing_flap_enabled = wings.into_iter().all(|present| present);
+                    for (id, present) in duck_control::model::ACCESSORY_SERVO_IDS.into_iter().zip(wings) {
+                        if !present { continue; }
+                        match io.check_startup_wing_position_gain(id, low_voltage_lock::RECOVER_VOLTAGE) {
+                            Ok(changed) => corrected += usize::from(changed),
+                            Err(error) => {
+                                wing_flap_enabled = false;
+                                tracing::warn!("ID {id} startup position P could not be verified: {error}");
+                            }
+                        }
+                    }
                     state.wing_flap_enabled.store(wing_flap_enabled, Ordering::Release);
                     tracing::info!(id35 = wings[0], id36 = wings[1], wing_flap_enabled, "wing servo detection");
                     if wing_flap_enabled {

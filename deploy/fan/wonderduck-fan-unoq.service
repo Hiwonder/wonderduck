@@ -1,0 +1,33 @@
+[Unit]
+Description=WonderDuck thermal fan control
+After=wonderduck-unoq-bridge.service
+Wants=wonderduck-unoq-bridge.service
+ConditionPathExists=/etc/robot/fan-control.json
+ConditionPathExists=/home/wonderduck/wonderduck/scripts/fan_control.py
+
+[Service]
+Type=exec
+EnvironmentFile=-/home/wonderduck/wonderduck/deploy/unoq/board.env
+Environment=PYTHONPATH=/home/wonderduck/wonderduck/deploy/unoq
+ExecStart=/usr/bin/python3 -B /home/wonderduck/wonderduck/scripts/fan_control.py --config /etc/robot/fan-control.json
+User=arduino
+Group=arduino
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+CapabilityBoundingSet=
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

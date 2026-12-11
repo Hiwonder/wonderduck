@@ -48,9 +48,10 @@ use status::Status;
 /// ask, and it is the same group that may watch `robot.state`.
 const SOCKET_MODE: u32 = 0o660;
 
-/// The group that may read the stream. Deliberately the same one as `robotd`'s
-/// socket and `padd`'s tap: whoever may watch the robot may watch what it sees.
+/// The default group for the RK3566 stream socket. The UNO Q unit overrides it
+/// with the `arduino` group used by that board's robot services.
 const GROUP: &str = "robot";
+const SOCKET_GROUP_ENV: &str = "TOFD_SOCKET_GROUP";
 
 /// How many frames a slow subscriber may fall behind before it starts losing
 /// them. Two seconds at 15 Hz — generous, bounded, and the loss is visible as a
@@ -185,6 +186,7 @@ fn parse_address(s: &str) -> Result<u8, String> {
 // is a socket doing nothing between frames.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> std::process::ExitCode {
+    let args = Args::parse();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -195,8 +197,8 @@ async fn main() -> std::process::ExitCode {
     // Publish the running service identity for local diagnostics.
     duck_ipc_proto::log_startup_identity!("tofd");
 
-    let args = Args::parse();
     tracing::info!(socket = %args.socket.display(), hz = args.hz, "starting");
+    let socket_group = std::env::var(SOCKET_GROUP_ENV).unwrap_or_else(|_| GROUP.to_owned());
 
     let status = Arc::new(Status::new(args.hz));
     let (frames, _) = tokio::sync::broadcast::channel(FRAME_BUFFER);
@@ -266,7 +268,15 @@ async fn main() -> std::process::ExitCode {
         )
     };
 
-    let served = serve(&args.socket, &status, &frames, &imu_status, &imu_frames).await;
+    let served = serve(
+        &args.socket,
+        &status,
+        &frames,
+        &imu_status,
+        &imu_frames,
+        &socket_group,
+    )
+    .await;
     shutdown.store(true, Ordering::Release);
     let _ = sensor_thread.join();
     if let Some(t) = imu_thread {
@@ -601,6 +611,7 @@ async fn serve(
     frames: &tokio::sync::broadcast::Sender<proto::TofFrame>,
     imu_status: &Arc<ImuStatus>,
     imu_frames: &tokio::sync::broadcast::Sender<proto::HeadImuFrame>,
+    socket_group: &str,
 ) -> Result<()> {
     if let Some(parent) = socket.parent() {
         // `RuntimeDirectory=tofd` has already made this on a board; tried anyway
@@ -617,12 +628,12 @@ async fn serve(
     let listener =
         UnixListener::bind(socket).with_context(|| format!("binding {}", socket.display()))?;
     std::fs::set_permissions(socket, std::fs::Permissions::from_mode(SOCKET_MODE))?;
-    if let Err(e) = give_to_group(socket, GROUP) {
+    if let Err(e) = give_to_group(socket, socket_group) {
         // Not fatal, and said out loud with what it means: the socket exists, and
         // only `tofd` and root can read it. On a board that is a broken install;
         // on a laptop it is a machine with no `robot` group, which is ordinary.
         tracing::warn!(
-            error = %e, group = GROUP, socket = %socket.display(),
+            error = %e, group = socket_group, socket = %socket.display(),
             "the depth stream stays private to tofd — nothing else can read it"
         );
     }
@@ -800,8 +811,7 @@ async fn stream_imu(
     }
 }
 
-/// Hand the socket to `GROUP`, so the same people who may watch `robot.state` may
-/// watch this. Mirrors `padd`'s tap, including that a missing group is a warning.
+/// Hand the socket to the selected board group. A missing group is a warning.
 fn give_to_group(socket: &Path, group: &str) -> std::io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;

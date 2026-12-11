@@ -1,0 +1,9 @@
+{
+  "backend": "unoq",
+  "settings": "/etc/robot/studio-data/fan.json",
+  "thermal_types": [
+    "cpuss"
+  ],
+  "poll_seconds": 2.0,
+  "router": "/run/arduino-router.sock"
+}

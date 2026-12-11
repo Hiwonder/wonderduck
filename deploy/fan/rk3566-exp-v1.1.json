@@ -1,0 +1,15 @@
+{
+  "backend": "gpio",
+  "settings": "/etc/robot/studio-data/fan.json",
+  "thermal_types": [
+    "soc-thermal",
+    "gpu-thermal",
+    "cpu-thermal"
+  ],
+  "poll_seconds": 2.0,
+  "gpio": {
+    "chip": "/dev/gpiochip2",
+    "line": 19,
+    "active_high": true
+  }
+}

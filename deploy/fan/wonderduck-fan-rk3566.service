@@ -1,0 +1,30 @@
+[Unit]
+Description=WonderDuck thermal fan control
+After=local-fs.target
+ConditionPathExists=/etc/robot/fan-control.json
+ConditionPathExists=/home/wonderduck/wonderduck/scripts/fan_control.py
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/python3 -B /home/wonderduck/wonderduck/scripts/fan_control.py --config /etc/robot/fan-control.json
+User=wonderduck
+Group=robot
+SupplementaryGroups=gpio
+Restart=on-failure
+RestartSec=2s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

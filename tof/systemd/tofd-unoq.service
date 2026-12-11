@@ -1,0 +1,40 @@
+# UNO Q uses the arduino group for robot services and IPC sockets.
+[Unit]
+Description=Robot head ToF sensor daemon
+After=robotd.service
+PartOf=robotd.service
+RequiresMountsFor=/home/wonderduck/wonderduck
+
+[Service]
+Type=exec
+# Use a dedicated bus when exposed. The MCU's distance sensor uses its own bridge.
+ExecStart=/run/tofd/tofd --bus /dev/i2c-pihat
+User=tofd
+Group=arduino
+SupplementaryGroups=i2c
+Environment=TOFD_SOCKET_GROUP=arduino
+Restart=always
+RestartSec=5s
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/wonderduck/wonderduck/target/release/tofd:/run/tofd/tofd
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+Environment=RUST_LOG=info
+StandardOutput=journal
+StandardError=journal
+RuntimeDirectory=tofd
+
+[Install]
+WantedBy=robotd.service
