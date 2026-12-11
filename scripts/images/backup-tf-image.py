@@ -17,7 +17,7 @@ import tempfile
 import threading
 import time
 
-from tf_image_sanitize import sanitize
+from tf_image_sanitize import ImageFiles, sanitize, verify_studio_language_reset
 
 
 SECTOR = 512
@@ -729,7 +729,7 @@ def run_backup(progress):
             os.truncate(filesystem, blocks * block_size)
             run(["e2fsck", "-f", "-p", filesystem], allowed=(0, 1))
             progress.begin(3, "清理个人数据并准备镜像")
-            print("清理镜像副本中的私人网络、蓝牙配对和 SSH 身份……", flush=True)
+            print("清理镜像副本中的私人网络、蓝牙配对、SSH 身份和 Studio 语言设置……", flush=True)
             sanitize(filesystem, tempdir, debugfs, write_file)
             install_expand_once(filesystem, tempdir)
             install_bluetooth_reset_once(filesystem, tempdir)
@@ -787,7 +787,9 @@ def run_backup(progress):
             progress.begin(6, "写入根分区（按逻辑位置）")
             copy_sparse(filesystem, partial, offset, size, progress)
             progress.begin(7, "校验原始镜像和根分区")
+            verify_studio_language_reset(ImageFiles(filesystem, debugfs, write_file, tempdir))
             digest = verify_and_hash(partial, filesystem, offset, size, progress)
+            print("已确认镜像中的 Studio 跟随浏览器语言。", flush=True)
             owner = os.environ.get("SUDO_UID"), os.environ.get("SUDO_GID")
             if all(value and value.isdigit() for value in owner):
                 os.chown(partial, int(owner[0]), int(owner[1]))
