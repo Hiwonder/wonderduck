@@ -7,6 +7,7 @@ from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -77,6 +78,42 @@ class SoftwareUpdateTests(unittest.TestCase):
             self.assertIsNone(UPDATE.previous_version())
             marker.write_text(json.dumps({'install_status': 'installed', 'tag': 'v0.1.5', 'version': '0.1.4'}))
             self.assertIsNone(UPDATE.previous_version())
+
+    def test_runtime_rollback_snapshot_covers_new_services_from_old_checkouts(self):
+        runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))
+        for platform in ('RK3566', 'UNOQ'):
+            with self.subTest(platform=platform), patch.object(UPDATE, 'release_platform', return_value=platform):
+                old_components = tuple(name for name in runtime.components_for(platform) if name != runtime.TOFD)
+                old_runtime = SimpleNamespace(**{name: value for name, value in vars(runtime).items()
+                                                 if not name.startswith('TOFD')})
+                old_runtime.components_for = Mock(return_value=old_components)
+                paths = UPDATE.checkpoint_paths(old_runtime)
+                self.assertIn(self.root / runtime.TOFD, paths)
+                self.assertIn(runtime.TOFD_TARGET, paths)
+                self.assertIn(runtime.TOFD_SYSUSERS_TARGET, paths)
+                self.assertIn(Path('/etc/systemd/system/robotd.service.wants/tofd.service'), paths)
+                self.assertIn(UPDATE.FAN_UNIT, paths)
+                self.assertIn(UPDATE.FAN_ENABLE_LINK, paths)
+
+    def test_tofd_health_requires_the_new_daemon_socket_and_revision(self):
+        unit = self.root / 'tofd.service'
+        link = self.root / 'tofd.enabled'
+        revision = '3' * 40
+        identity = self.root / 'identity.json'
+        with patch.object(UPDATE, 'TOFD_UNIT', unit), patch.object(UPDATE, 'TOFD_ENABLE_LINK', link), \
+                patch.object(UPDATE, 'TOFD_RUNTIME', self.root):
+            UPDATE.check_tofd_ready(revision)
+            unit.touch()
+            with self.assertRaisesRegex(ValueError, 'ToF 服务尚未就绪'):
+                UPDATE.check_tofd_ready(revision)
+            link.symlink_to(unit)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(str(self.root / 'tof.sock'))
+                identity.write_text(json.dumps({'revision': '2' * 40}))
+                with self.assertRaisesRegex(ValueError, 'ToF 服务尚未就绪'):
+                    UPDATE.check_tofd_ready(revision)
+                identity.write_text(json.dumps({'revision': revision}))
+                UPDATE.check_tofd_ready(revision)
 
     def test_source_without_version_installs_latest_from_that_source(self):
         (self.root / '.git').mkdir()

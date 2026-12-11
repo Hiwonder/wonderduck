@@ -5,11 +5,12 @@
 ```sh
 cmake -S "$NCNN_SOURCE" -B build/ncnn \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$PWD/build/ncnn-install" \
-  -DNCNN_VULKAN=ON -DNCNN_ARM82=OFF \
+  -DNCNN_VULKAN=ON -DNCNN_ARM82=OFF -DNCNN_SHARED_LIB=OFF \
   -DNCNN_BUILD_TOOLS=OFF -DNCNN_BUILD_EXAMPLES=OFF -DNCNN_BUILD_BENCHMARK=OFF
 cmake --build build/ncnn --target install
 cmake -S "$WONDERDUCK_ROOT/deploy/unoq/gpu-runner" -B build/gpu-runner \
-  -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/build/ncnn-install"
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$PWD/build/ncnn-install" \
+  -DWONDERDUCK_REVISION="$(git -C "$WONDERDUCK_ROOT" rev-parse HEAD)"
 cmake --build build/gpu-runner
 ```
 

@@ -14,6 +14,10 @@
 #error The object GPU runner requires an ncnn build with Vulkan enabled.
 #endif
 
+#ifndef WONDERDUCK_REVISION
+#error Set WONDERDUCK_REVISION when building the object GPU runner.
+#endif
+
 namespace {
 
 constexpr float rgb_scale = 1.f / 255.f;
@@ -208,6 +212,10 @@ int run(const char* param_path, const char* bin_path, const Model& model, bool u
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string_view(argv[1]) == "--version") {
+        std::printf("object-gpu-runner (rev %s)\n", WONDERDUCK_REVISION);
+        return 0;
+    }
     if (argc < 3 || argc > 5 || (argc == 5 && std::string_view(argv[4]) != "--cpu")) {
         std::fprintf(stderr, "Usage: %s MODEL.param MODEL.bin [yolo26n|yolov5s-relu-640x384|yolov6n-512x512 [--cpu]]\n", argv[0]);
         return 1;

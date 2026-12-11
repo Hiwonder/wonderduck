@@ -24,10 +24,10 @@ python3 ~/wonderduck/scripts/update.py --lang en --offline /path/to/wonderduck-s
 
 ### Studio versions earlier than 0.2.0
 
-Update from the device terminal. Select **Rest** in Studio, wait for it to finish, then run the command below. It uses an updater compatible with older images and automatically installs the latest stable release from GitHub.
+Update from the device terminal. Select **Rest** in Studio, wait for it to finish, then run the command below to install the latest stable release from GitHub. This command also works on older images that report a missing `WEBPADD_DROPIN`.
 
 ```bash
-printf '1\n\n' | python3 <(curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/Hiwonder/wonderduck/fd193ff1996cc9f55b68902184aae66e29f17674/scripts/update.py) --lang en
+printf '1\n\n' | python3 <(curl -fsSL --connect-timeout 10 https://raw.githubusercontent.com/Hiwonder/wonderduck/v0.1.4/scripts/update.py) --lang en
 ```
 
 Installation updates the startup configuration and preserves device calibration, models, and action groups. If a local file conflicts with the new version, the update stops and keeps the original file. Resolve the conflict and run the commands again.
@@ -60,6 +60,8 @@ export PATH="$build_env/bin:$PATH" CARGO_ZIGBUILD_PYTHON_PATH="$build_env/bin/py
 
 Replace the example IP with the robot's IP. Copy its ARM64 `libudev` for linking and build the programs and web interface:
 
+The cross-compilation sysroot must also contain ARM64 GStreamer pkg-config files and linkable GStreamer libraries matching the device runtime before building `mediad`. The `mediad` build uses the `PKG_CONFIG_LIBDIR` and `PKG_CONFIG_SYSROOT_DIR` configured below.
+
 ```bash
 robot=wonderduck@192.0.2.1
 sysroot="$HOME/.local/share/wonderduck-sysroot"
@@ -78,7 +80,8 @@ EOF
 export PKG_CONFIG_SYSROOT_DIR="$sysroot"
 export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/aarch64-linux-gnu/pkgconfig"
 export PKG_CONFIG_ALLOW_CROSS=1
-cargo +1.99.0 zigbuild --release --target aarch64-unknown-linux-gnu.2.31 -p robotd -p padd -p robotctl --bins --locked
+export DUCK_REVISION="$(git rev-parse HEAD)"
+cargo +1.99.0 zigbuild --release --target aarch64-unknown-linux-gnu.2.31 -p robotd -p padd -p robotctl -p tof -p mediad --bins --locked
 cargo +1.99.0 zigbuild --release --target aarch64-unknown-linux-gnu.2.31 --manifest-path extensions/wonderduck_studio/webpadd/Cargo.toml --bin webpadd --locked
 npm ci --prefix extensions/wonderduck_studio/console/web
 npm run build --prefix extensions/wonderduck_studio/console/web
@@ -94,16 +97,27 @@ set -euo pipefail
 test -s extensions/wonderduck_studio/console/web/build/index.html
 test -s extensions/wonderduck_studio/console/web/build/debug.html
 ssh "$robot" 'sudo systemctl stop robotd'
-git ls-files scripts/ assets/prompt-sounds/network/ | rsync -a --files-from=- ./ "${robot}:/home/wonderduck/wonderduck/"
+git ls-files scripts/ assets/prompt-sounds/network/ tof/systemd/ | rsync -a --files-from=- ./ "${robot}:/home/wonderduck/wonderduck/"
 git -C extensions/wonderduck_studio ls-files console/ webpadd/web/ | rsync -a --files-from=- extensions/wonderduck_studio/ "${robot}:/home/wonderduck/wonderduck/extensions/wonderduck_studio/"
 rsync -a extensions/wonderduck_studio/console/web/build/ "${robot}:/home/wonderduck/wonderduck/extensions/wonderduck_studio/console/web/build/"
-scp target/aarch64-unknown-linux-gnu/release/{robotd,padd,robotctl} extensions/wonderduck_studio/webpadd/target/aarch64-unknown-linux-gnu/release/webpadd "${robot}:/home/wonderduck/wonderduck/target/release/"
+scp target/aarch64-unknown-linux-gnu/release/{robotd,padd,robotctl,tofd} extensions/wonderduck_studio/webpadd/target/aarch64-unknown-linux-gnu/release/webpadd "${robot}:/home/wonderduck/wonderduck/target/release/"
+scp target/aarch64-unknown-linux-gnu/release/mediad "${robot}:/home/wonderduck/wonderduck/media-runtime-candidate/bin/mediad.new"
+ssh "$robot" 'mv /home/wonderduck/wonderduck/media-runtime-candidate/bin/mediad.new /home/wonderduck/wonderduck/media-runtime-candidate/bin/mediad'
 scp assets/prompt-sounds/*.wav "${robot}:/home/wonderduck/wonderduck/target/prompt-sounds/"
-ssh "$robot" 'sudo systemctl restart wonderduck-prompt-sounds && sudo systemctl start robotd'
+ssh "$robot" 'sh -se' <<'EOF'
+cd /home/wonderduck/wonderduck
+sudo install -D -m 0644 tof/systemd/tofd.service /etc/systemd/system/tofd.service
+sudo install -D -m 0644 tof/systemd/sysusers.d/tofd.conf /etc/sysusers.d/tofd.conf
+sudo systemd-sysusers /etc/sysusers.d/tofd.conf
+sudo systemctl daemon-reload
+sudo systemctl enable tofd
+sudo systemctl restart wonderduck-prompt-sounds
+sudo systemctl start robotd
+EOF
 )
 ```
 
-If deployment fails, the robot service may remain stopped. Resolve the error and run the deployment again. Update firmware, drivers, or system service configuration separately as needed. If a later release update reports local file conflicts on the device, resolve them and retry.
+If deployment fails, the robot service may remain stopped. Resolve the error and run the deployment again. Update firmware or device drivers separately when required. If a later release update reports local file conflicts on the device, resolve them and retry.
 
 ---
 
@@ -128,10 +142,11 @@ git submodule update --init --recursive --checkout
 
 The source update stops if either repository has tracked changes or the main checkout cannot fast-forward.
 
-Before the first build, install the system dependencies, Rust 1.99.0, and ARM64 Node.js 22 with npm. [Node.js downloads](https://nodejs.org/en/download)
+Before the first build, install the system dependencies, Rust 1.99.0, the GStreamer development dependencies, and ARM64 Node.js 22 with npm. [Node.js downloads](https://nodejs.org/en/download)
 
 ```bash
 sudo apt-get update && sudo apt-get install -y build-essential pkg-config libudev-dev rsync
+sudo sh "$HOME/wonderduck/scripts/setup-gstreamer.sh" --dev
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.99.0
 ```
 
@@ -155,7 +170,7 @@ if [ "$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)" -le 1048576 ] &&
   sudo mkswap "$swap_file"
   sudo swapon "$swap_file"
 fi
-cargo +1.99.0 build --release --locked -j 1 -p robotd -p padd -p robotctl --bins
+cargo +1.99.0 build --release --locked -j 1 -p robotd -p padd -p robotctl -p tof -p mediad --bins
 cargo +1.99.0 build --release --locked -j 1 --manifest-path extensions/wonderduck_studio/webpadd/Cargo.toml --bin webpadd
 cd extensions/wonderduck_studio/console/web
 npm ci
@@ -170,13 +185,19 @@ Once the build succeeds, select **Rest** and wait for it to finish. Deploy the p
 set -euo pipefail
 cd "$HOME/wonderduck"
 build="$PWD/target/native-build"
-for program in robotd padd robotctl webpadd; do test -x "$build/release/$program"; done
+for program in robotd padd robotctl webpadd tofd mediad; do test -x "$build/release/$program"; done
 test -s "$build/web/index.html"
 test -s "$build/web/debug.html"
 sudo systemctl stop robotd
-install -m 0755 "$build"/release/{robotd,padd,robotctl,webpadd} target/release/
+install -m 0755 "$build"/release/{robotd,padd,robotctl,tofd,webpadd} target/release/
+install -m 0755 "$build/release/mediad" media-runtime-candidate/bin/mediad
 rsync -a --delete "$build/web/" extensions/wonderduck_studio/console/web/build/
 install -m 0644 assets/prompt-sounds/*.wav target/prompt-sounds/
+sudo install -D -m 0644 tof/systemd/tofd.service /etc/systemd/system/tofd.service
+sudo install -D -m 0644 tof/systemd/sysusers.d/tofd.conf /etc/sysusers.d/tofd.conf
+sudo systemd-sysusers /etc/sysusers.d/tofd.conf
+sudo systemctl daemon-reload
+sudo systemctl enable tofd
 sudo systemctl restart wonderduck-prompt-sounds
 sudo systemctl start robotd
 systemctl is-active robotd
