@@ -110,8 +110,6 @@ WonderDuck is getting new ways to move, play, and interact. Two exciting upgrade
 - **PS3 Controller Support** — Take control with a PS3 gamepad for a more flexible and engaging remote-control experience.
 - **Wing Expansion Kit** — Give WonderDuck a new look with servo-driven wings, adding more movement possibilities and playful interactions.
 
-> **December 10 — Get a First Look at the New Upgrades. Stay Tuned!**
-
 ---
 
 ## Try It Live in Your Browser
@@ -258,7 +256,7 @@ This Rust workspace contains the robot's onboard services, hardware drivers, and
 - [ ] Autonomous pickup
 - [ ] Roller-skating mode
 - [ ] Unlock more motions
-- [ ] Advanced edition with movable wings and a PS3 controller, planned for December 10
+- [ ] Advanced edition with movable wings and a PS3 controller
 - [ ] Large AI model integration
 
 ---
