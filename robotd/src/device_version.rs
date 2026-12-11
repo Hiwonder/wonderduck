@@ -5,16 +5,6 @@ use std::path::Path;
 pub const PATH: &str = "/etc/robot/device-version.json";
 const WING_HARDWARE_VERSION: &str = "1.1.0";
 
-pub fn supports_wing_flap(path: &Path) -> bool {
-    let Ok(data) = fs::read(path) else {
-        return false;
-    };
-    let Ok(versions) = serde_json::from_slice::<serde_json::Value>(&data) else {
-        return false;
-    };
-    versions["hardware_version"].as_str() == Some(WING_HARDWARE_VERSION)
-}
-
 pub fn record_wing_hardware(path: &Path) -> io::Result<bool> {
     let mut versions: serde_json::Map<String, serde_json::Value> =
         serde_json::from_slice(&fs::read(path)?)?;
@@ -76,15 +66,12 @@ mod tests {
             std::env::temp_dir().join(format!("robotd-device-version-{}", std::process::id()));
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("device-version.json");
-        assert!(!supports_wing_flap(&path));
         fs::write(
             &path,
             br#"{"hardware_version":"1.0.0","image_version":"1.2.3","other":true}"#,
         )
         .unwrap();
-        assert!(!supports_wing_flap(&path));
         assert!(record_wing_hardware(&path).unwrap());
-        assert!(supports_wing_flap(&path));
         let updated: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         assert_eq!(
             updated,
@@ -99,9 +86,6 @@ mod tests {
         .unwrap();
         assert!(!record_wing_hardware(&path).unwrap());
         assert!(fs::read_to_string(&path).unwrap().contains("2.0.0"));
-        assert!(!supports_wing_flap(&path));
-        fs::write(&path, b"invalid JSON").unwrap();
-        assert!(!supports_wing_flap(&path));
         fs::remove_dir_all(&directory).unwrap();
     }
 }

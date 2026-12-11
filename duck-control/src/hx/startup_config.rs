@@ -40,12 +40,33 @@ pub(super) fn startup_check_result(fixed: usize, failed: Vec<String>) -> Result<
 }
 
 impl HxIo {
-    /// Confirm one optional accessory during the startup configuration pass.
-    pub fn detect_startup_accessory_servo(&mut self) -> Option<u8> {
-        ACCESSORY_SERVO_IDS.into_iter().find(|&id| {
+    /// Verify the optional wing servos independently during startup.
+    pub fn detect_startup_wing_servos(&mut self) -> [bool; 2] {
+        ACCESSORY_SERVO_IDS.map(|id| {
             self.read_register_block(id, SERVO_ID_REGISTER, 1)
                 .is_ok_and(|data| data.as_slice() == [id])
         })
+    }
+
+    /// Verify a detected wing's position P and correct it only when safe to write.
+    pub fn check_startup_wing_position_gain(&mut self, id: u8, minimum_voltage: f64) -> Result<bool> {
+        let expected = [POSITION_PID_EXPECTED[0]];
+        let actual = self.read_configuration(id, POSITION_PID, 1)?;
+        if actual == expected {
+            return Ok(false);
+        }
+        match self.read_released_servo(id, minimum_voltage)? {
+            ServoRelease::Verified => self.with_configuration_unlocked(id, |io| {
+                io.write_configuration_verified(id, POSITION_PID, &expected)
+            })?,
+            ServoRelease::TorqueEnabled => {
+                return Err(IoError::Bus(format!("ID {id} 写入位置 P 前需要卸力")));
+            }
+            ServoRelease::Unverified(reason) => return Err(IoError::Bus(reason)),
+            ServoRelease::NoReply => return Err(IoError::Bus(format!("ID {id} 舵机无回复"))),
+        }
+        tracing::info!("ID {id} startup position P corrected from {} to {}", actual[0], expected[0]);
+        Ok(true)
     }
 
     /// Confirm live settings without changing torque or the current position.
@@ -120,6 +141,21 @@ impl HxIo {
         let changes = servo_configuration_changes(id, block);
         if changes.is_empty() { return Ok(0); }
 
+        self.with_configuration_unlocked(id, |io| {
+            for change in &changes {
+                tracing::warn!(id, address = change.address, actual = ?change.actual,
+                    expected = ?change.expected, "correcting HX startup configuration");
+                io.write_configuration_verified(id, change.address, &change.expected)?;
+                let start = usize::from(change.address);
+                block[start..start + change.expected.len()].copy_from_slice(&change.expected);
+            }
+            Ok(changes.len())
+        })
+    }
+
+    fn with_configuration_unlocked<T>(
+        &mut self, id: u8, operation: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let lock = self.read_configuration(id, NVS_WRITE_PROTECTION, 1)?;
         let was_locked = match lock.as_slice() {
             [0] => false,
@@ -128,30 +164,21 @@ impl HxIo {
                 "HX startup configuration: ID {id} has invalid write protection {lock:?}"
             ))),
         };
-        let mut fixed = 0;
-        let operation = (|| {
+        let result = (|| {
             if was_locked {
                 self.write_configuration_verified(id, NVS_WRITE_PROTECTION, &[0])?;
             }
-            for change in &changes {
-                tracing::warn!(id, address = change.address, actual = ?change.actual,
-                    expected = ?change.expected, "correcting HX startup configuration");
-                self.write_configuration_verified(id, change.address, &change.expected)?;
-                let start = usize::from(change.address);
-                block[start..start + change.expected.len()].copy_from_slice(&change.expected);
-                fixed += 1;
-            }
-            Ok(())
+            operation(self)
         })();
         let restore = if was_locked {
             self.write_configuration_verified(id, NVS_WRITE_PROTECTION, &[1])
         } else {
             Ok(())
         };
-        match (operation, restore) {
-            (Ok(()), Ok(())) => Ok(fixed),
+        match (result, restore) {
+            (Ok(value), Ok(())) => Ok(value),
             (Err(error), Ok(())) => Err(error),
-            (Ok(()), Err(error)) => Err(IoError::Bus(format!(
+            (Ok(_), Err(error)) => Err(IoError::Bus(format!(
                 "HX startup configuration: ID {id} write protection restoration failed: {error}"
             ))),
             (Err(error), Err(restore_error)) => Err(IoError::Bus(format!(
