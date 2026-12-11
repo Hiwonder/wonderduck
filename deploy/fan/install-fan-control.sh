@@ -33,6 +33,8 @@ case "${1:-}" in
         ;;
 esac
 
+python3 -B "$root/scripts/fan_control.py" --config "$hardware" --check-hardware
+
 install -d -m 02770 -o root -g "$group" "$config/studio-data"
 install -m 0644 "$hardware" "$config/fan-control.json"
 

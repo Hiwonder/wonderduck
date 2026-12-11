@@ -6,6 +6,7 @@ ConditionPathExists=/home/wonderduck/wonderduck/scripts/fan_control.py
 
 [Service]
 Type=exec
+ExecCondition=/usr/bin/python3 -B /home/wonderduck/wonderduck/scripts/fan_control.py --check-hardware
 ExecStart=/usr/bin/python3 -B /home/wonderduck/wonderduck/scripts/fan_control.py --config /etc/robot/fan-control.json
 User=wonderduck
 Group=robot

@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -128,21 +129,25 @@ class RuntimeReleaseBinaryTests(unittest.TestCase):
             self.assertIn('scripts/fan_control.py --config /etc/robot/fan-control.json', unit)
             self.assertIn('ConditionPathExists=/etc/robot/fan-control.json', unit)
 
-    def test_fan_service_restarts_only_when_hardware_marker_exists(self):
+    def test_rk3566_fan_service_requires_matching_hardware_and_configuration(self):
         result = SimpleNamespace(returncode=0, stderr=b'')
-        with patch.object(runtime, 'privileged_prefix', return_value=['sudo', '-n']), \
-                patch.object(runtime, 'FAN_CONTROL_CONFIG') as marker, \
-                patch.object(runtime.subprocess, 'run', return_value=result) as run:
-            marker.is_file.return_value = False
-            runtime.sync_fan_service()
-            self.assertEqual(run.call_args_list[0].args[0][-3:],
-                             ['systemctl', 'enable', 'wonderduck-fan.service'])
-            self.assertEqual(len(run.call_args_list), 1)
-            run.reset_mock()
-            marker.is_file.return_value = True
-            runtime.sync_fan_service()
-            self.assertEqual(run.call_args_list[1].args[0][-3:],
-                             ['systemctl', 'restart', 'wonderduck-fan.service'])
+        with tempfile.TemporaryDirectory() as folder:
+            version_file = Path(folder) / 'device-version.json'
+            with patch.object(runtime, 'privileged_prefix', return_value=[]), \
+                    patch.object(runtime, 'DEVICE_VERSION', version_file), \
+                    patch.object(runtime, 'FAN_CONTROL_CONFIG', runtime.ROOT / 'deploy/fan/rk3566-exp-v1.1.json'), \
+                    patch.object(runtime.subprocess, 'run', return_value=result) as run:
+                version_file.write_text(json.dumps({'hardware_version': '1.0.0'}))
+                runtime.sync_fan_service('RK3566')
+                self.assertEqual([call.args[0] for call in run.call_args_list],
+                                 [['systemctl', 'disable', '--now', 'wonderduck-fan.service']])
+                run.reset_mock()
+                version_file.write_text(json.dumps({'hardware_version': '1.2.1'}))
+                runtime.sync_fan_service('RK3566')
+                self.assertEqual([call.args[0] for call in run.call_args_list], [
+                    ['systemctl', 'enable', 'wonderduck-fan.service'],
+                    ['systemctl', 'restart', 'wonderduck-fan.service'],
+                ])
 
     def test_tofd_account_is_provisioned_before_enabling_the_service(self):
         result = SimpleNamespace(returncode=0, stderr=b'')

@@ -8,10 +8,12 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import time
 
 
 DEFAULT_CONFIG_PATH = Path('/etc/robot/fan-control.json')
+DEVICE_VERSION_PATH = Path('/etc/robot/device-version.json')
 DEFAULT_SETTINGS_PATH = Path('/etc/robot/studio-data/fan.json')
 LEGACY_SETTINGS_PATHS = (
     Path('/etc/robot/unoq-fan.json'),
@@ -104,6 +106,25 @@ def load_configuration(path=DEFAULT_CONFIG_PATH):
         raise ValueError('缺少风扇硬件配置：' + str(path)) from error
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise ValueError('无法读取风扇硬件配置：' + str(path)) from error
+
+
+def hardware_supported(backend, device_version_path=DEVICE_VERSION_PATH):
+    if backend == 'unoq':
+        return True
+    try:
+        device = _read_json(device_version_path)
+    except (OSError, UnicodeError, ValueError):
+        return False
+    version = device.get('hardware_version') if isinstance(device, dict) else None
+    return isinstance(version, str) and re.fullmatch(r'1\.(0|[1-9][0-9]*)\.1', version) is not None
+
+
+def supported_configuration(path=DEFAULT_CONFIG_PATH, device_version_path=DEVICE_VERSION_PATH):
+    try:
+        config = load_configuration(path)
+    except ValueError:
+        return None
+    return config if hardware_supported(config['backend'], device_version_path) else None
 
 
 def validate_settings(settings):
@@ -334,7 +355,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--config', type=Path,
                         default=Path(os.environ.get('WONDERDUCK_FAN_CONFIG', DEFAULT_CONFIG_PATH)))
-    parser.add_argument('--check', action='store_true', help='打印配置和温度后退出，不驱动风扇')
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument('--check', action='store_true', help='打印配置和温度后退出，不驱动风扇')
+    checks.add_argument('--check-hardware', action='store_true',
+                        help='Check fan configuration and hardware compatibility without driving the fan')
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(message)s')
     if args.check:
@@ -346,6 +370,11 @@ def main(argv=None):
         return 0
     try:
         config = load_configuration(args.config)
+        if not hardware_supported(config['backend']):
+            logging.error('Fan control is unavailable for this hardware version. RK3566 requires 1.x.1.')
+            return 1
+        if args.check_hardware:
+            return 0
         backend = make_backend(config)
     except (ImportError, OSError, ValueError) as error:
         logging.error('风扇控制器启动失败：%s', error)
