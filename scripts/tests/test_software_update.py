@@ -1,3 +1,4 @@
+import builtins
 import errno
 import fcntl
 import hashlib
@@ -6,6 +7,7 @@ from contextlib import ExitStack, nullcontext, redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -45,7 +47,9 @@ class SoftwareUpdateTests(unittest.TestCase):
         self.addCleanup(patches.close)
         patches.enter_context(patch.object(UPDATE, 'ROOT', self.root))
         patches.enter_context(patch.object(UPDATE, 'DEVICE_COMPATIBLE', self.compatible))
+        patches.enter_context(patch.object(UPDATE, 'UPDATE_SOURCE_CONFIG', self.root / 'update-source.json'))
         patches.enter_context(patch.object(UPDATE.os, 'uname', return_value=self.system))
+        patches.enter_context(patch.dict(UPDATE.os.environ, {}, clear=False))
 
     def progress_disk_full(self):
         replace = UPDATE.os.replace
@@ -56,6 +60,192 @@ class SoftwareUpdateTests(unittest.TestCase):
             return replace(source, target)
 
         return patch.object(UPDATE.os, 'replace', side_effect=replace_file)
+
+    def test_previous_version_uses_legacy_install_marker(self):
+        original_import = builtins.__import__
+
+        def legacy_import(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == 'app.system.runtime_config' and 'software_version' in fromlist:
+                raise ImportError('legacy Studio has no software_version')
+            return original_import(name, globals, locals, fromlist, level)
+
+        marker = self.root / '.runtime-release.json'
+        with patch('builtins.__import__', side_effect=legacy_import):
+            self.assertIsNone(UPDATE.previous_version())
+            marker.write_text(json.dumps({'install_status': 'installed', 'tag': 'v0.1.4', 'version': '0.1.4'}))
+            self.assertEqual(UPDATE.previous_version(), '0.1.4')
+            marker.write_text(json.dumps({'install_status': 'installing', 'tag': 'v0.1.4', 'version': '0.1.4'}))
+            self.assertIsNone(UPDATE.previous_version())
+            marker.write_text(json.dumps({'install_status': 'installed', 'tag': 'v0.1.5', 'version': '0.1.4'}))
+            self.assertIsNone(UPDATE.previous_version())
+
+    def test_runtime_rollback_snapshot_covers_new_services_from_old_checkouts(self):
+        runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))
+        for platform in ('RK3566', 'UNOQ'):
+            with self.subTest(platform=platform), patch.object(UPDATE, 'release_platform', return_value=platform):
+                old_components = tuple(name for name in runtime.components_for(platform) if name != runtime.TOFD)
+                old_runtime = SimpleNamespace(**{name: value for name, value in vars(runtime).items()
+                                                 if not name.startswith('TOFD')})
+                old_runtime.components_for = Mock(return_value=old_components)
+                paths = UPDATE.checkpoint_paths(old_runtime)
+                self.assertIn(self.root / runtime.TOFD, paths)
+                self.assertIn(runtime.TOFD_TARGET, paths)
+                self.assertIn(runtime.TOFD_SYSUSERS_TARGET, paths)
+                self.assertIn(Path('/etc/systemd/system/robotd.service.wants/tofd.service'), paths)
+                self.assertIn(UPDATE.FAN_UNIT, paths)
+                self.assertIn(UPDATE.FAN_ENABLE_LINK, paths)
+
+    def test_tofd_health_requires_the_new_daemon_socket_and_revision(self):
+        unit = self.root / 'tofd.service'
+        link = self.root / 'tofd.enabled'
+        revision = '3' * 40
+        identity = self.root / 'identity.json'
+        with patch.object(UPDATE, 'TOFD_UNIT', unit), patch.object(UPDATE, 'TOFD_ENABLE_LINK', link), \
+                patch.object(UPDATE, 'TOFD_RUNTIME', self.root):
+            UPDATE.check_tofd_ready(revision)
+            unit.touch()
+            with self.assertRaisesRegex(ValueError, 'ToF 服务尚未就绪'):
+                UPDATE.check_tofd_ready(revision)
+            link.symlink_to(unit)
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                listener.bind(str(self.root / 'tof.sock'))
+                identity.write_text(json.dumps({'revision': '2' * 40}))
+                with self.assertRaisesRegex(ValueError, 'ToF 服务尚未就绪'):
+                    UPDATE.check_tofd_ready(revision)
+                identity.write_text(json.dumps({'revision': revision}))
+                UPDATE.check_tofd_ready(revision)
+
+    def test_source_without_version_installs_latest_from_that_source(self):
+        (self.root / '.git').mkdir()
+        for name, source in (('gitee', UPDATE.SOURCES['2']), ('github', UPDATE.SOURCES['1'])):
+            with self.subTest(source=name), \
+                    patch.object(sys, 'argv', ['update.py', '--source', name, '--lang', 'zh']), \
+                    patch.object(UPDATE, 'latest_release', return_value='0.1.6') as latest, \
+                    patch.object(UPDATE, 'install', return_value=0) as install, \
+                    patch('builtins.input', side_effect=AssertionError('unexpected prompt')), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(UPDATE.main(), 0)
+                latest.assert_called_once_with(source, 'main')
+                self.assertEqual(install.call_args.args[:4], (source, '0.1.6', UPDATE.TEXT['zh'], 'main'))
+
+    def test_intranet_setting_overrides_both_public_sources_for_terminal_updates(self):
+        (self.root / '.git').mkdir()
+        repository = 'http://192.168.35.236:3000/wonderduck/wonderduck.git'
+        UPDATE.UPDATE_SOURCE_CONFIG.write_text(json.dumps({'source': 'internal', 'repository': repository}))
+        for options in ([], ['--source', 'github'], ['--source', 'gitee']):
+            with self.subTest(options=options), \
+                    patch.object(sys, 'argv', ['update.py', *options]), \
+                    patch.object(UPDATE, 'latest_release', return_value='0.1.7-dev.1.2') as latest, \
+                    patch.object(UPDATE, 'install', return_value=0) as install, \
+                    patch('builtins.input', side_effect=AssertionError('unexpected prompt')), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(UPDATE.main(), 0)
+                selected = install.call_args.args[0]
+                self.assertEqual(selected[1], repository)
+                latest.assert_called_once_with(selected, 'develop')
+                self.assertEqual(install.call_args.args[1:4], ('0.1.7-dev.1.2', UPDATE.TEXT['zh'], 'develop'))
+                self.assertEqual(UPDATE.os.environ['WONDERDUCK_INTERNAL_RELEASE_REPO'], repository)
+
+    def test_source_info_matches_the_internal_setting_and_rejects_invalid_config(self):
+        (self.root / '.git').mkdir()
+        config = UPDATE.UPDATE_SOURCE_CONFIG
+        config.write_text(json.dumps({'source': 'internal', 'repository':
+                                     'http://192.168.35.236:3000/wonderduck/wonderduck.git'}))
+        with patch.object(sys, 'argv', ['update.py', '--source', 'github', '--source-info']), \
+                redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(UPDATE.main(), 0)
+        self.assertEqual(json.loads(output.getvalue()), {'source': 'internal', 'channel': 'develop',
+                         'host': '192.168.35.236', 'port': 3000, 'scheme': 'http'})
+        for repository in ('https://user@example.com/wonderduck/wonderduck.git',
+                           'file:///wonderduck/wonderduck.git',
+                           'http://example.com/wonderduck/other.git',
+                           'http://example.com/wonderduck/wonderduck.git?extra=1'):
+            with self.subTest(repository=repository):
+                config.write_text(json.dumps({'source': 'internal', 'repository': repository}))
+                with patch.object(sys, 'argv', ['update.py', '--lang', 'en', '--source', 'gitee', '--check']), \
+                        patch.object(UPDATE, 'read_url') as read, redirect_stderr(io.StringIO()) as output:
+                    self.assertEqual(UPDATE.main(), 1)
+                    self.assertIn('Invalid intranet update configuration', output.getvalue())
+                    read.assert_not_called()
+
+    def test_absent_intranet_setting_preserves_public_sources(self):
+        (self.root / '.git').mkdir()
+        for name, host in (('gitee', 'gitee.com'), ('github', 'api.github.com')):
+            with self.subTest(name=name), \
+                    patch.object(sys, 'argv', ['update.py', '--source', name, '--source-info']), \
+                    redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(UPDATE.main(), 0)
+                self.assertEqual(json.loads(output.getvalue()), {'source': name, 'channel': 'main',
+                                 'host': host, 'port': 443, 'scheme': 'https'})
+
+    def test_intranet_terminal_update_does_not_downgrade_a_stable_release(self):
+        (self.root / '.git').mkdir()
+        UPDATE.UPDATE_SOURCE_CONFIG.write_text(json.dumps({'source': 'internal', 'repository':
+                                     'http://192.168.35.236:3000/wonderduck/wonderduck.git'}))
+        with patch.object(sys, 'argv', ['update.py', '--lang', 'en']), \
+                patch.object(UPDATE, 'previous_version', return_value='0.1.6'), \
+                patch.object(UPDATE, 'latest_release', return_value='0.1.6-dev.1.5'), \
+                patch.object(UPDATE, 'install') as install, redirect_stdout(io.StringIO()), \
+                redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(UPDATE.main(), 1)
+            self.assertIn('older than the installed version', output.getvalue())
+            install.assert_not_called()
+
+    def test_intranet_candidate_must_preserve_the_effective_source(self):
+        source = ('Internal', 'http://host/team/wonderduck.git', 'http://host/api/releases/latest',
+                  'http://host/team/wonderduck/releases/download')
+        details = UPDATE.source_details(source, 'develop')
+        for response, accepted in ((details, True), ({**details, 'source': 'gitee'}, False), ({}, False)):
+            with self.subTest(response=response), \
+                    patch.object(UPDATE, 'command', side_effect=[SimpleNamespace(stdout=b'bootstrap'),
+                        SimpleNamespace(stdout=json.dumps(response).encode())]):
+                if accepted:
+                    UPDATE.check_internal_candidate(source)
+                else:
+                    with self.assertRaisesRegex(ValueError, '不支持内网更新'):
+                        UPDATE.check_internal_candidate(source)
+
+    def test_internal_prerelease_offline_install_uses_develop_channel(self):
+        (self.root / '.git').mkdir()
+        UPDATE.UPDATE_SOURCE_CONFIG.write_text(json.dumps({'source': 'internal', 'repository':
+                                     'http://192.168.35.236:3000/wonderduck/wonderduck.git'}))
+        manifest = {'version': '0.1.7-dev.1.1', 'sha256': 'a' * 64}
+        with patch.object(sys, 'argv', ['update.py', '--offline', '/tmp/source.tar', '/tmp/build.tar']), \
+                patch.object(UPDATE, 'check_worktrees'), patch.object(UPDATE, 'load_installer'), \
+                patch.object(UPDATE, 'verify_offline', return_value=manifest), \
+                patch.object(UPDATE, 'install', return_value=0) as install, redirect_stdout(io.StringIO()):
+            self.assertEqual(UPDATE.main(), 0)
+        self.assertEqual(install.call_args.args[1:4], ('0.1.7-dev.1.1', UPDATE.TEXT['zh'], 'develop'))
+        self.assertEqual(UPDATE.os.environ['WONDERDUCK_INTERNAL_RELEASE_REPO'],
+                         'http://192.168.35.236:3000/wonderduck/wonderduck.git')
+
+    def test_offline_uploaded_prerelease_requires_intranet_configuration(self):
+        (self.root / '.git').mkdir()
+        job_id = 'b' * 16
+        upload = self.root / ('.software-update-offline-' + job_id)
+        upload.mkdir()
+        args = ['update.py', '--offline', str(upload / 'source.tar'), str(upload / 'build.tar'),
+                '--version', '0.1.7-dev.1.1', '--expected-sha256', 'a' * 64, '--job-id', job_id]
+        with patch.object(sys, 'argv', args), patch.object(UPDATE, 'install') as install, \
+                patch.object(UPDATE, 'finish_offline_upload'), redirect_stderr(io.StringIO()) as output:
+            self.assertEqual(UPDATE.main(), 1)
+            self.assertIn('启用内网测试更新', output.getvalue())
+            install.assert_not_called()
+
+    def test_intranet_selects_latest_complete_published_development_release(self):
+        assets = [{'name': name} for name in ('manifest.json', 'manifest.json.sig', 'aarch64.tar.gz')]
+        releases = [
+            {'tag_name': 'v0.1.7-dev.1.3', 'body': 'Newest', 'prerelease': True, 'assets': assets},
+            {'tag_name': 'v0.1.7-dev.1.10', 'body': 'Draft', 'draft': True, 'prerelease': True, 'assets': assets},
+            {'tag_name': 'v0.1.7-dev.1.4', 'body': 'Missing assets', 'prerelease': True, 'assets': assets[:2]},
+            {'tag_name': 'v0.1.7-dev.1.2', 'body': 'Older', 'prerelease': True, 'assets': assets},
+            {'tag_name': 'v0.1.8', 'prerelease': False, 'assets': assets},
+        ]
+        source = ('Internal', 'http://host/team/wonderduck.git', 'http://host/api/releases/latest',
+                  'http://host/team/wonderduck/releases/download')
+        with patch.object(UPDATE, 'read_url', return_value=json.dumps(releases).encode()):
+            self.assertEqual(UPDATE.latest_development_for_browser(source), ('0.1.7-dev.1.3', 'Newest'))
+            self.assertEqual(UPDATE.latest_release(source, 'develop'), '0.1.7-dev.1.3')
 
     def boot(self):
         return UPDATE.recover_at_start()
@@ -105,6 +295,63 @@ class SoftwareUpdateTests(unittest.TestCase):
         self.assertEqual((stage / 'previous.tar').read_bytes(), b'current software')
         self.assertFalse(self.stage.exists())
         self.assertFalse((self.root / UPDATE.RECOVERY_FILE).exists())
+
+    def test_offline_update_keeps_the_previous_version_without_the_candidate_bundles(self):
+        self.software_backup()
+        (self.root / self.runtime.MARKER).write_text('{"version":"0.1.6","install_status":"installed"}')
+        device = self.root / 'device-version.json'
+        device.write_text('{"hardware_version":"1.0.0","image_version":"1.0.0"}')
+        self.runtime.DEVICE_VERSION = device
+        self.runtime.version = lambda value: tuple(map(int, value.split('.')))
+        manifest = {'version': '0.1.7', 'sha256': 'a' * 64,
+                    'source_revision': '3' * 40, 'studio_revision': '4' * 40,
+                    'min_hardware_version': '1.0.0', 'min_image_version': '1.0.0'}
+        packages = (self.root / 'source.tar', self.root / 'build.tar')
+
+        def verify(runtime, supplied, stage):
+            self.assertEqual(supplied, packages)
+            for name in ('wonderduck.bundle', 'studio.bundle'):
+                (stage / name).write_bytes(b'candidate source')
+            (stage / 'v0.1.7').mkdir()
+            return manifest
+
+        def command(args, **kwargs):
+            if args[:3] == ['git', 'bundle', 'list-heads']:
+                revision = manifest['studio_revision'] if args[3].endswith('studio.bundle') else manifest['source_revision']
+                return SimpleNamespace(stdout=(revision + ' HEAD').encode())
+            return SimpleNamespace(stdout=b'source')
+
+        with ExitStack() as stack:
+            self.mock_install(stack)
+            stack.enter_context(patch.object(UPDATE, 'command', side_effect=command))
+            stack.enter_context(patch.object(UPDATE, 'verify_offline', side_effect=verify))
+            stack.enter_context(patch.object(UPDATE, 'previous_version', return_value='0.1.6'))
+            stack.enter_context(patch.object(UPDATE, 'wait_robot_ready'))
+            stack.enter_context(patch.object(UPDATE, 'git_setting', side_effect=['3' * 40, '4' * 40]))
+            install = stack.enter_context(patch.object(UPDATE, 'install_command'))
+            result = UPDATE.install_release(self.runtime, None, '0.1.7', UPDATE.TEXT['en'], 'main', True,
+                                            expected_sha256='a' * 64, offline=packages)
+        self.assertEqual(result, 0)
+        saved = UPDATE.read_backup()
+        stage = self.root / saved['stage']
+        self.assertEqual(list(stage.iterdir()), [stage / 'previous.tar'])
+        self.assertIn('--offline-studio', install.call_args_list[0].args[0])
+        self.assertIn('--offline', install.call_args_list[1].args[0])
+
+    def test_interrupted_offline_update_retains_packages_until_recovery(self):
+        owner = '.software-update-upload-' + 'a' * 64
+        upload = self.root / ('.software-update-offline-' + 'b' * 16)
+        upload.mkdir()
+        (upload / 'owner').write_text(owner)
+        (upload / 'source.tar').write_bytes(b'source')
+        (upload / 'build.tar').write_bytes(b'build')
+        (self.root / UPDATE.RECOVERY_FILE).write_text('{}')
+        UPDATE.finish_offline_upload(upload, False)
+        self.assertTrue((upload / 'source.tar').exists())
+        (self.root / UPDATE.RECOVERY_FILE).unlink()
+        UPDATE.finish_offline_upload(upload, False)
+        self.assertEqual((self.root / owner / 'source.tar').read_bytes(), b'source')
+        self.assertEqual((self.root / owner / 'build.tar').read_bytes(), b'build')
 
     def test_manual_rollback_uses_the_archive_and_consumes_it_after_success(self):
         backup_id = self.software_backup()
@@ -358,6 +605,22 @@ class SoftwareUpdateTests(unittest.TestCase):
         self.assertEqual(finished['source'], 'github')
         self.assertEqual(finished['received_bytes'], finished['total_bytes'])
 
+    def test_update_status_keeps_timing_and_activity_across_reports(self):
+        with patch.object(UPDATE.time, 'monotonic', side_effect=(5, 10, 12, 20)):
+            UPDATE.report_status('0.1.6', 'prepare', reset=True, job_id='first', activity='preflight')
+            UPDATE.report_status('0.1.6', 'download', job_id='first', activity='download')
+            UPDATE.report_status('0.1.6', 'download', job_id='first', progress=50)
+            path = self.root / UPDATE.STATUS_FILE
+            status = json.loads(path.read_text())
+            self.assertEqual(status['activities'], ['preflight', 'download'])
+            self.assertEqual(status['started_monotonic'], 5)
+            self.assertEqual(status['phase_started_monotonic'], 10)
+            self.assertEqual(status['updated_monotonic'], 12)
+            UPDATE.report_status('0.1.6', 'prepare', job_id='second', activity='manifest')
+            status = json.loads(path.read_text())
+            self.assertEqual(status['started_monotonic'], 20)
+            self.assertEqual(status['activities'], ['manifest'])
+
     def test_archive_retries_truncated_transfers(self):
         runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))
 
@@ -408,7 +671,7 @@ class SoftwareUpdateTests(unittest.TestCase):
                 redirect_stdout(io.StringIO()) as output:
             self.assertEqual(UPDATE.main(), 0)
         self.runtime.verify_signature.assert_called_once()
-        self.runtime.validate_manifest.assert_called_once_with({'sha256': digest}, 'v0.1.10')
+        self.runtime.validate_manifest.assert_called_once_with({'sha256': digest}, 'v0.1.10', 'RK3566')
         self.assertEqual(json.loads(output.getvalue()),
                          {'version': '0.1.10', 'sha256': digest, 'release_notes': notes})
 
@@ -424,8 +687,7 @@ class SoftwareUpdateTests(unittest.TestCase):
         (self.root / '.git').mkdir()
         runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))
         args = SimpleNamespace(version='0.1.6', repo=self.root)
-        boards = ((b'arduino,imola\0qcom,qrb2210\0', 'aarch64', 'RK3566'),
-                  (b'rockchip,rk3566-other\0', 'aarch64', 'RK3566'),
+        boards = ((b'rockchip,rk3566-other\0', 'aarch64', '设备树'),
                   (b'rockchip,rk3566\0', 'armv7l', 'ARM64'), (None, 'aarch64', '设备树'))
         for identity, machine, message in boards:
             with self.subTest(identity=identity, machine=machine):
@@ -434,7 +696,9 @@ class SoftwareUpdateTests(unittest.TestCase):
                     self.compatible.unlink()
                 else:
                     self.compatible.write_bytes(identity)
-                with patch.object(UPDATE, 'read_url') as request, patch.object(UPDATE, 'command') as command, \
+                with patch.object(UPDATE, 'DEVICE_VERSION', self.root / 'missing-device-version.json'), \
+                        patch.object(runtime, 'DEVICE_VERSION', self.root / 'missing-device-version.json'), \
+                        patch.object(UPDATE, 'read_url') as request, patch.object(UPDATE, 'command') as command, \
                         patch.object(UPDATE, 'install') as install, patch('builtins.input', side_effect=AssertionError):
                     for options in ([], ['--check'], ['--preflight'], ['--version', args.version]):
                         with patch.object(sys, 'argv', ['update.py', '--source', 'gitee', *options]), \
@@ -447,12 +711,57 @@ class SoftwareUpdateTests(unittest.TestCase):
                     request.assert_not_called()
                     command.assert_not_called()
                     install.assert_not_called()
-                with patch.object(runtime, 'DEVICE_COMPATIBLE', self.compatible), \
+                with patch.object(runtime, 'DEVICE_VERSION', self.root / 'missing-device-version.json'), \
+                        patch.object(runtime, 'DEVICE_COMPATIBLE', self.compatible), \
                         patch.object(runtime, 'ensure_robot_lock') as lock:
                     with self.assertRaisesRegex(ValueError, message):
                         runtime.install(args)
                     lock.assert_not_called()
         self.assertFalse((self.stage / ('v' + args.version)).exists())
+
+    def test_release_board_checks_reject_a_conflicting_device_profile(self):
+        device = self.root / 'device-version.json'
+        device.write_text(json.dumps({'device_profile': 'WD-UNOQ-4G-32G'}))
+        self.compatible.write_bytes(b'rockchip,rk3566\0')
+        with patch.object(UPDATE, 'DEVICE_VERSION', device):
+            with self.assertRaisesRegex(ValueError, '设备配置码与设备树板型不一致'):
+                UPDATE.require_release_board()
+
+        runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))
+        with patch.object(runtime, 'DEVICE_VERSION', device), \
+                patch.object(runtime, 'DEVICE_COMPATIBLE', self.compatible), \
+                patch.object(runtime, 'ensure_robot_lock') as lock:
+            with self.assertRaisesRegex(ValueError, '设备配置码与设备树板型不一致'):
+                runtime.install(SimpleNamespace(version='0.1.6', repo=self.root))
+            lock.assert_not_called()
+
+    def test_unoq_device_code_selects_unoq_release_assets(self):
+        device = self.root / 'device-version.json'
+        device.write_text(json.dumps({'device_profile': 'WD-UNOQ-4G-32G'}))
+        compatible = self.root / 'compatible'
+        compatible.write_bytes(b'arduino,imola\0qcom,qrb2210\0')
+        source = ('Gitee', 'repository', 'api', 'https://release.example/releases')
+        payloads = [json.dumps({'tag': 'v0.1.6', 'version': '0.1.6', 'architecture': 'aarch64',
+                                'platform': 'UNOQ', 'archive': 'aarch64-unoq.tar.gz'}).encode(), b'signature']
+        with patch.object(UPDATE, 'DEVICE_VERSION', device), \
+                patch.object(UPDATE, 'DEVICE_COMPATIBLE', compatible), \
+                patch.object(UPDATE, 'read_url', side_effect=payloads) as read:
+            UPDATE.check_release(source, '0.1.6')
+        self.assertTrue(read.call_args_list[0].args[0].endswith('/manifest-unoq.json'))
+        self.assertTrue(read.call_args_list[1].args[0].endswith('/manifest-unoq.json.sig'))
+
+    def test_device_platform_requires_code_and_device_tree_to_agree(self):
+        device = self.root / 'device-version.json'
+        compatible = self.root / 'compatible'
+        device.write_text(json.dumps({'device_profile': 'WD-RK3566-1G-SD32G'}))
+        compatible.write_bytes(b'rockchip,rk3566\0')
+        self.assertEqual(UPDATE.device_platform(device, compatible), 'RK3566')
+        compatible.write_bytes(b'arduino,imola\0qcom,qrb2210\0')
+        with self.assertRaisesRegex(ValueError, '设备配置码与设备树板型不一致'):
+            UPDATE.device_platform(device, compatible)
+        device.write_text(json.dumps({'device_profile': 'WD-UNKNOWN-1G-SD32G'}))
+        with self.assertRaisesRegex(ValueError, '设备配置码无效'):
+            UPDATE.device_platform(device, compatible)
 
     def test_direct_installer_accepts_rk3566_and_checks_the_install_directory(self):
         runtime = UPDATE.load_installer(SCRIPT.with_name('runtime_release.py'))

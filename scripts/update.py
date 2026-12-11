@@ -11,6 +11,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import pwd
 import re
 import shutil
 import socket
@@ -20,22 +21,55 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-
+from urllib.parse import urlsplit
 
 ROOT = Path('/home/wonderduck/wonderduck')
+# The terminal bootstrap and the fetched-candidate check can both run without a source file.
+SCRIPT_FILE = Path(__file__).resolve()
+SCRIPT_DIRECTORY = SCRIPT_FILE.parent if SCRIPT_FILE.is_file() else ROOT / 'scripts'
+if str(SCRIPT_DIRECTORY) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIRECTORY))
+from device_profile import device_platform
+from release_platforms import assets_for
+
+
 DEVICE_COMPATIBLE = Path('/proc/device-tree/compatible')
+DEVICE_VERSION = Path('/etc/robot/device-version.json')
+UPDATE_SOURCE_CONFIG = Path('/etc/wonderduck/update-source.json')
 STATUS_FILE = '.software-update-status.json'
+OFFLINE_PROGRESS = {
+    'offline_verify': {'zh': '正在校验离线更新包', 'en': 'Verifying the offline update packages'},
+    'checkpoint': {'zh': '正在保存更新前的软件', 'en': 'Saving the previous software'},
+    'offline_source': {'zh': '正在导入离线源码', 'en': 'Importing the offline source'},
+    'rest': {'zh': '正在等待机器人休息并锁定控制', 'en': 'Resting the robot and locking controls'},
+    'health': {'zh': '正在检查服务', 'en': 'Checking services'},
+    'rollback': {'zh': '正在恢复更新前的软件', 'en': 'Restoring the previous software'},
+}
 RECOVERY_FILE = '.software-update-recovery.json'
 RECOVERY_HELPER = '.software-update-recovery'
 BACKUP_FILE = '.software-update-backup.json'
 UPDATE_LOCK = '.software-update.lock'
 ROBOT_SOCKET = '/run/robotd.sock'
 REST_ACTION = 'extensions/wonderduck_studio/console/action-groups/rest.csv'
-RECOVERY_HOOK = (
-    "ExecStartPre=+/bin/sh -c 'if test -f /home/wonderduck/wonderduck/.software-update-recovery.json; "
-    "then exec /usr/bin/sudo -n -u wonderduck -- /usr/bin/python3 -B "
-    "/home/wonderduck/wonderduck/.software-update-recovery/update.py --recover-at-start; fi'"
-)
+TOFD_UNIT = Path('/etc/systemd/system/tofd.service')
+TOFD_ENABLE_LINK = TOFD_UNIT.parent / 'robotd.service.wants' / TOFD_UNIT.name
+TOFD_RUNTIME = Path('/run/tofd')
+FAN_UNIT = Path('/etc/systemd/system/wonderduck-fan.service')
+FAN_ENABLE_LINK = Path('/etc/systemd/system/multi-user.target.wants/wonderduck-fan.service')
+
+
+def recovery_hook():
+    try:
+        username = pwd.getpwuid(ROOT.stat().st_uid).pw_name
+    except (OSError, KeyError) as error:
+        raise ValueError('无法确认源码目录所属用户') from error
+    if not re.fullmatch(r'[a-z_][a-z0-9_-]*\$?', username):
+        raise ValueError('源码目录所属用户无效')
+    return (
+        "ExecStartPre=+/bin/sh -c 'if test -f /home/wonderduck/wonderduck/.software-update-recovery.json; "
+        "then exec /usr/bin/sudo -n -u " + username + " -- /usr/bin/python3 -B "
+        "/home/wonderduck/wonderduck/.software-update-recovery/update.py --recover-at-start; fi'"
+    )
 VERSION_NUMBER = r'(0|[1-9][0-9]*)'
 VERSION = r'\.'.join([VERSION_NUMBER] * 3)
 VERSION_PATTERNS = {
@@ -55,6 +89,7 @@ TEXT = {
         'source_prompt': '选择更新来源 [1 GitHub / 2 Gitee，默认 1]：',
         'source_invalid': '请输入 1 或 2。',
         'source_selected': '更新来源：{}',
+        'internal_source': '内网',
         'version_prompt': '输入版本号（例如 0.1.4，直接回车使用最新版本）：',
         'version_invalid': '版本号格式不正确，请输入例如 0.1.4。',
         'latest_search': '正在获取最新正式版本……',
@@ -82,6 +117,7 @@ TEXT = {
         'source_prompt': 'Update source [1 GitHub / 2 Gitee, default 1]: ',
         'source_invalid': 'Enter 1 or 2.',
         'source_selected': 'Update source: {}',
+        'internal_source': 'Intranet',
         'version_prompt': 'Version (for example 0.1.4; press Enter for the latest): ',
         'version_invalid': 'Invalid version. Enter a version such as 0.1.4.',
         'latest_search': 'Finding the latest stable release...',
@@ -110,12 +146,36 @@ TEXT = {
 # The terminal bootstrap also runs with older installed and signed release
 # scripts. Translate their diagnostics here so both CLI and Studio receive them.
 UPDATE_DIAGNOSTICS = {
+    '内网更新配置无效': 'Invalid intranet update configuration',
+    '内网发布版本低于当前版本': 'The intranet release is older than the installed version',
+    '内网发布版本不支持内网更新': 'The intranet release does not support intranet updates',
+    '安装预发布版本前请启用内网测试更新': 'Enable intranet test updates before installing a prerelease',
+    '离线更新需要本地构建包': 'Offline updates require a local build package',
     '版本回退备份格式无效': 'The rollback backup has an invalid format',
     '版本回退备份已变化，请重新确认': 'The rollback backup changed. Check the available version again.',
     '版本回退备份与当前安装不匹配': 'The rollback backup does not match the current installation',
     '版本回退备份校验失败': 'Rollback backup checksum verification failed',
     '发布响应无效': 'Invalid release response',
     '发布清单无效': 'Invalid release manifest',
+    '请加载源码包': 'Load the source package',
+    '请加载构建包': 'Load the build package',
+    '离线更新包格式无效': 'Invalid offline update package format',
+    '离线更新构建包格式无效': 'Invalid offline build package format',
+    '离线更新源码包格式无效': 'Invalid offline source package format',
+    '离线更新源码包与构建包版本不一致': 'The offline source and build packages refer to different releases',
+    '离线更新源码包校验失败': 'The offline source package failed verification',
+    '离线更新包在校验后发生变化': 'The offline packages changed after verification',
+    '运行包仅支持 RK3566 设备': 'The runtime package supports RK3566 devices only',
+    '设备配置码无效': 'Invalid device code',
+    '无法读取设备配置码': 'Could not read the device code',
+    '设备信息文件格式无效': 'Invalid device information file',
+    '设备配置码与设备树板型不一致': 'The device code conflicts with the detected board',
+    '设备平台不支持软件更新': 'Software updates are not supported for this device platform',
+    '无法从设备配置码或设备树确认板型': 'Could not identify the board from the device code or device tree',
+    '发布包与设备配置码不匹配': 'The release package does not match the device code',
+    '离线更新包不包含当前设备平台': 'The offline update package does not include this device platform',
+    '不同源码版本不能合并到同一个离线构建包': 'Offline build packages for different source revisions cannot be combined',
+    '更新版本无效或低于当前版本': 'Invalid update version or older than the installed version',
     '发布版本缺少源码更新程序': 'The release is missing the source update script',
     '发布列表格式无效': 'Invalid release list',
     '找不到完整的软件发布包': 'No complete software release found',
@@ -241,6 +301,9 @@ UPDATE_DIAGNOSTICS = {
     '开机配置文件权限无效': 'Invalid startup configuration permissions',
     '开机配置安装失败': 'Could not install the startup configuration',
     '提示音服务安装失败': 'Could not install the prompt sound service',
+    'ToF 服务账户创建失败': 'Could not create the ToF service account',
+    'ToF 服务启用失败': 'Could not enable the ToF service',
+    'ToF 服务尚未就绪': 'The ToF service is not ready',
     '开发版格式为 0.1.0-dev.1.1': 'Use a development version such as 0.1.0-dev.1.1',
     '运行包仅支持 ARM64 设备': 'The runtime bundle requires an ARM64 device',
     '运行包仅支持 RK3566 设备': 'The runtime bundle requires an RK3566 device',
@@ -343,6 +406,52 @@ def parse_version(value, channel):
     return value if VERSION_PATTERNS[channel].fullmatch(value) else None
 
 
+def release_order(version):
+    for channel in ('main', 'develop'):
+        match = VERSION_PATTERNS[channel].fullmatch(version) if isinstance(version, str) else None
+        if match:
+            numbers = tuple(map(int, match.groups()))
+            return numbers[:3] + ((1, 0, 0) if channel == 'main' else (0, *numbers[3:]))
+    return None
+
+
+def configured_internal_source():
+    """Return the explicitly enabled intranet release source, if any."""
+    try:
+        with UPDATE_SOURCE_CONFIG.open('rb') as stream:
+            raw = stream.read(4097)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise ValueError('内网更新配置无效') from error
+    try:
+        if len(raw) > 4096:
+            raise ValueError()
+        config = json.loads(raw.decode('utf-8'))
+        if not isinstance(config, dict) or set(config) != {'source', 'repository'} or config['source'] != 'internal':
+            raise ValueError()
+        repository = config['repository']
+        if not isinstance(repository, str):
+            raise ValueError()
+        url = urlsplit(repository)
+        path = re.fullmatch(r'/([A-Za-z0-9_-][A-Za-z0-9_.-]*)/wonderduck\.git', url.path)
+        if (url.scheme not in ('http', 'https') or not url.hostname or url.username is not None or url.password is not None
+                or url.query or url.fragment or not path or url.port == 0
+                or any(char.isspace() for char in repository)):
+            raise ValueError()
+        host = '{}://{}'.format(url.scheme, url.netloc)
+        api = host + '/api/v1/repos/' + path.group(1) + '/wonderduck/releases/latest'
+        return ('Internal', repository, api, repository[:-4] + '/releases/download')
+    except (UnicodeError, ValueError, TypeError, KeyError) as error:
+        raise ValueError('内网更新配置无效') from error
+
+
+def source_details(source, channel):
+    url = urlsplit(source[2])
+    return {'source': source[0].lower(), 'channel': channel, 'host': url.hostname,
+            'port': url.port or (443 if url.scheme == 'https' else 80), 'scheme': url.scheme}
+
+
 def read_url(url, limit, timeout=15):
     request = urllib.request.Request(url, headers={'User-Agent': 'WonderDuck-Updater', 'Accept': 'application/json'})
     with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -352,17 +461,29 @@ def read_url(url, limit, timeout=15):
     return data
 
 
-def check_release(source, version):
+def release_platform():
+    platform = device_platform(DEVICE_VERSION, DEVICE_COMPATIBLE)
+    if platform is None:
+        raise ValueError('无法从设备配置码或设备树确认板型')
+    return platform
+
+
+def check_release(source, version, platform=None):
+    platform = platform or release_platform()
+    assets = assets_for(platform)
     base = source[3] + '/v' + version + '/'
-    manifest = json.loads(read_url(base + 'manifest.json', 64 * 1024))
+    manifest = json.loads(read_url(base + assets['manifest'], 64 * 1024))
     if (not isinstance(manifest, dict) or manifest.get('tag') != 'v' + version
             or manifest.get('version') != version or manifest.get('architecture') != 'aarch64'
-            or manifest.get('archive') != 'aarch64.tar.gz'):
+            or manifest.get('archive') != assets['archive']
+            or manifest.get('platform', 'RK3566') != platform):
         raise ValueError('发布清单无效')
-    read_url(base + 'manifest.json.sig', 4096)
+    read_url(base + assets['signature'], 4096)
 
 
 def latest_release(source, channel):
+    if source[0] == 'Internal' and channel == 'develop':
+        return latest_development_for_browser(source)[0]
     if channel == 'main':
         try:
             release = json.loads(read_url(source[2], 256 * 1024))
@@ -404,22 +525,57 @@ def latest_stable_for_browser(source):
     if not isinstance(releases, list):
         raise ValueError('发布列表格式无效')
     candidates = []
+    required_assets = set(assets_for(release_platform()).values())
     for release in releases:
         if release.get('draft') or release.get('prerelease'):
             continue
         version = parse_version(release.get('tag_name'), 'main')
         assets = {asset.get('name') for asset in release.get('assets', ())}
-        if version and {'manifest.json', 'manifest.json.sig', 'aarch64.tar.gz'} <= assets:
+        if version and required_assets <= assets:
             candidates.append((version, release.get('body')))
     if not candidates:
         raise ValueError('找不到完整的软件发布包')
     return max(candidates, key=lambda candidate: tuple(map(int, candidate[0].split('.'))))
 
 
+def latest_development_for_browser(source):
+    endpoint = source[2].rsplit('/latest', 1)[0]
+    releases = json.loads(read_url(endpoint + '?limit=100', 4 * 1024 * 1024))
+    if not isinstance(releases, list):
+        raise ValueError('发布列表格式无效')
+    candidates = []
+    required_assets = set(assets_for(release_platform()).values())
+    for release in releases:
+        if not isinstance(release, dict) or release.get('draft') or not release.get('prerelease'):
+            continue
+        version = parse_version(release.get('tag_name'), 'develop')
+        assets = {asset.get('name') for asset in (release.get('assets') or ()) if isinstance(asset, dict)}
+        if version and required_assets <= assets:
+            candidates.append((version, release.get('body')))
+    if not candidates:
+        raise ValueError('找不到完整的软件发布包')
+    return max(candidates, key=lambda candidate: tuple(map(int, VERSION_PATTERNS['develop'].fullmatch(candidate[0]).groups())))
+
+
 def command(args, **kwargs):
     env = dict(os.environ, GIT_TERMINAL_PROMPT='0')
     kwargs.setdefault('stderr', subprocess.PIPE)
     return subprocess.run(args, cwd=ROOT, env=env, check=True, **kwargs)
+
+
+def check_internal_candidate(source):
+    """Do not install a release that would silently disable the configured source."""
+    try:
+        candidate = command(['git', 'show', 'FETCH_HEAD:scripts/update.py'],
+                            stdout=subprocess.PIPE, timeout=10).stdout
+        result = command([sys.executable, '-', '--source', 'gitee', '--source-info'],
+                         input=candidate, stdout=subprocess.PIPE, timeout=10)
+        details = json.loads(result.stdout)
+        if not isinstance(details, dict) or any(details.get(key) != value
+                                                for key, value in source_details(source, 'develop').items()):
+            raise ValueError()
+    except (OSError, ValueError, TypeError, subprocess.SubprocessError) as error:
+        raise ValueError('内网发布版本不支持内网更新') from error
 
 
 def load_installer(source=None):
@@ -433,23 +589,42 @@ def require_release_board():
     # The single-file bootstrap also runs on images whose installer predates board checks.
     if os.uname().machine != 'aarch64':
         raise ValueError('运行包仅支持 ARM64 设备')
-    try:
-        compatible = DEVICE_COMPATIBLE.read_bytes()
-    except OSError as error:
-        raise ValueError('无法从设备树确认板型') from error
-    if b'rockchip,rk3566' not in compatible.split(b'\0'):
-        raise ValueError('运行包仅支持 RK3566 设备')
+    if device_platform(DEVICE_VERSION, DEVICE_COMPATIBLE) is None:
+        raise ValueError('无法从设备树确认板型')
+
+
+def verify_offline(runtime, packages, destination=None):
+    offline = load_installer(ROOT / 'scripts/offline_release.py')
+    return offline.verify(runtime, ROOT, *packages, destination,
+                          allow_development=configured_internal_source() is not None,
+                          expected_platform=release_platform())
+
+
+def finish_offline_upload(uploaded, success):
+    if not success:
+        if (ROOT / RECOVERY_FILE).exists():
+            return
+        try:
+            owner = (uploaded / 'owner').read_text(encoding='ascii')
+            if re.fullmatch(r'\.software-update-upload-[0-9a-f]{64}', owner):
+                uploaded.rename(ROOT / owner)
+                return
+        except (OSError, UnicodeError):
+            pass
+    shutil.rmtree(uploaded, ignore_errors=True)
 
 
 def fetch_signed_manifest(runtime, source, version, directory):
     tag = 'v' + version
     base = source[3] + '/' + tag + '/'
-    manifest, signature = (directory / name for name in ('manifest.json', 'manifest.json.sig'))
+    platform = release_platform()
+    names = assets_for(platform)
+    manifest, signature = (directory / names[name] for name in ('manifest', 'signature'))
     manifest.write_bytes(read_url(base + manifest.name, 64 * 1024))
     signature.write_bytes(read_url(base + signature.name, 4096))
     runtime.verify_signature(ROOT / runtime.PUBLIC_KEY, manifest, signature)
     data = json.loads(manifest.read_text(encoding='utf-8'))
-    runtime.validate_manifest(data, tag)
+    runtime.validate_manifest(data, tag, platform)
     return data
 
 
@@ -472,7 +647,7 @@ def prepare_release(runtime, source, version, directory, report, text, expected_
     sampled_at = time.monotonic()
     speed = None
 
-    def download_status(received, size, retry_attempt=None):
+    def download_status(received, size, retry_attempt=None, activity=None):
         nonlocal received_before, sampled_at, speed
         now = time.monotonic()
         elapsed = now - sampled_at
@@ -482,14 +657,15 @@ def prepare_release(runtime, source, version, directory, report, text, expected_
             measured = (received - received_before) / elapsed
             speed = measured if speed is None else (speed + measured) / 2
         received_before, sampled_at = received, now
-        details = dict(source=source[0].lower(), progress=received * 100 // size,
+        details = dict(activity=activity, source=source[0].lower(), progress=received * 100 // size,
                        received_bytes=received, total_bytes=size, bytes_per_second=speed,
-                       remaining_seconds=(size - received) / speed if speed else None)
+                       remaining_seconds=(size - received) / speed if speed else None,
+                       bytes_received=received, bytes_total=size, speed_bps=speed)
         if retry_attempt is not None:
             details['retry_attempt'] = retry_attempt
         report('download', **details)
 
-    download_status(0, total_bytes)
+    download_status(0, total_bytes, activity='download')
     parameters = inspect.signature(runtime.download).parameters
     options = {'progress': True} if 'progress' in parameters else {}
     if 'progress_callback' in parameters:
@@ -500,7 +676,7 @@ def prepare_release(runtime, source, version, directory, report, text, expected_
         runtime.download(base + archive.name, archive, data['size'], data['size'], **options)
     if 'progress_callback' not in parameters:
         download_status(total_bytes, total_bytes)
-    report('verify')
+    report('verify', activity='verify')
     if runtime.digest_file(archive) != data['sha256']:
         raise ValueError('运行包 SHA-256 不匹配')
     return data
@@ -530,10 +706,31 @@ def write_update_json(path, data, *, durable=False):
         temporary.unlink(missing_ok=True)
 
 
-def report_status(version, phase, **details):
-    # Studio progress is advisory. Recovery journals and backups use separate durable writes.
+def report_status(version, phase, *, reset=False, activity=None, **details):
     try:
-        write_update_json(ROOT / STATUS_FILE, dict(version=version, phase=phase, **details))
+        path = ROOT / STATUS_FILE
+        start = time.monotonic()
+        previous = {}
+        if not reset:
+            try:
+                saved = json.loads(path.read_text(encoding='utf-8'))
+                if (isinstance(saved, dict) and saved.get('job_id') == details.get('job_id')
+                        and saved.get('version') == version):
+                    previous = saved
+            except (OSError, ValueError):
+                pass
+        phase_started = previous.get('phase_started_monotonic', start) if previous.get('phase') == phase else start
+        started = previous.get('started_monotonic', start)
+        if not 0 <= started <= phase_started <= start:
+            started = phase_started = start
+        activities = previous.get('activities', [])
+        if activity and (not activities or activities[-1] != activity):
+            activities = [*activities[-11:], activity]
+        if phase in ('done', 'failed') and previous.get('phase') not in ('done', 'failed'):
+            phase_started = previous.get('phase_started_monotonic', phase_started)
+        write_update_json(path, dict(version=version, phase=phase, started_monotonic=started,
+                                    phase_started_monotonic=phase_started, updated_monotonic=start,
+                                    activities=activities, **details))
     except OSError as error:
         logging.getLogger(__name__).warning('%s (%s): %s', ROOT / STATUS_FILE, phase, error)
 
@@ -561,15 +758,22 @@ def git_setting(repo, *args):
 
 
 def checkpoint_paths(runtime):
-    paths = [ROOT / name for name in runtime.INSTALL_COMPONENTS if name not in (runtime.OBJECT_MODEL, REST_ACTION)]
+    platform = release_platform()
+    components = runtime.components_for(platform)
+    model_names = ((runtime.OBJECT_MODEL,) if platform == 'RK3566' else
+                   (runtime.UNOQ_MODEL_PARAM, runtime.UNOQ_MODEL_BIN))
+    paths = [ROOT / name for name in components if name not in (*model_names, REST_ACTION)]
     rest = ROOT / REST_ACTION
     legacy = ROOT / 'deploy/unoq/rest.csv'
     if (not runtime.exists(rest) or (not rest.is_symlink() and rest.is_file() and legacy.is_file()
                                      and runtime.digest_file(rest) == runtime.digest_file(legacy))):
         paths.append(rest)
-    model = ROOT / runtime.OBJECT_MODEL
-    if not runtime.exists(model):
-        paths.append(model)
+    if platform == 'RK3566':
+        model = ROOT / runtime.OBJECT_MODEL
+        if not runtime.exists(model):
+            paths.append(model)
+    else:
+        paths.extend(ROOT / name for name in model_names)
     paths.extend(ROOT / name for name in (*runtime.OBSOLETE_DEBUG_FILES,
                                           *runtime.PRIVILEGED_OBSOLETE_FILES,
                                           runtime.CAMERA_LAUNCHER, runtime.MARKER))
@@ -578,6 +782,9 @@ def checkpoint_paths(runtime):
         'LOGIN_HELP_TARGET', 'LOGIN_HEADER_TARGET', 'BLUETOOTH_TRUST_TARGET',
         'BLUETOOTH_SIXAXIS_TARGET', 'USBMOUNT_GUARD_TARGET', 'USBMOUNT_DROPIN_TARGET'))
     paths.append(Path('/etc/systemd/system/multi-user.target.wants') / runtime.PROMPT_SERVICE_TARGET.name)
+    # Include new files even when the runtime module is loaded from the old checkout.
+    paths.extend((ROOT / 'target/release/tofd', TOFD_UNIT, TOFD_ENABLE_LINK,
+                  Path('/etc/sysusers.d/tofd.conf'), FAN_UNIT, FAN_ENABLE_LINK))
     return list(dict.fromkeys(paths))
 
 
@@ -642,6 +849,8 @@ def restore_checkpoint(runtime, archive, checkpoint, restore_runtime, *, boot=Fa
     command(['sudo', '-n', 'systemctl', 'daemon-reload'], timeout=20)
     if boot:
         return
+    if release_platform() == 'UNOQ':
+        return
     if runtime.PROMPT_SERVICE_TARGET.is_file():
         command(['sudo', '-n', 'systemctl', 'restart', runtime.PROMPT_SERVICE_TARGET.name], timeout=30)
     else:
@@ -668,8 +877,13 @@ def prepare_recovery_helper(runtime, revision):
     update = source.read_bytes() if source.is_file() else runtime.git_blob(ROOT, revision, Path('scripts/update.py'))
     if b'--recover-at-start' not in update:
         raise ValueError('发布版本缺少软件更新恢复程序')
-    for name, content in (('update.py', update),
-                          ('runtime_release.py', (ROOT / 'scripts/runtime_release.py').read_bytes())):
+    helper_files = (
+        ('update.py', update),
+        ('runtime_release.py', (ROOT / 'scripts/runtime_release.py').read_bytes()),
+        ('device_profile.py', (ROOT / 'scripts/device_profile.py').read_bytes()),
+        ('release_platforms.py', (ROOT / 'scripts/release_platforms.py').read_bytes()),
+    )
+    for name, content in helper_files:
         temporary = helper / (name + '.pending')
         with temporary.open('wb') as stream:
             stream.write(content)
@@ -682,7 +896,7 @@ def prepare_recovery_helper(runtime, revision):
 
 def ensure_recovery_hook(runtime):
     path = runtime.SYSTEMD_DROPIN.with_name('wonderduck-update-recovery.conf')
-    contents = ('[Service]\n' + RECOVERY_HOOK + '\n').encode()
+    contents = ('[Service]\n' + recovery_hook() + '\n').encode()
     if path.is_file() and path.read_bytes() == contents:
         return
     with tempfile.NamedTemporaryFile() as stream:
@@ -701,7 +915,7 @@ def clear_recovery(text):
     helper = ROOT / RECOVERY_HELPER
     try:
         if helper.is_dir():
-            for name in ('update.py', 'runtime_release.py'):
+            for name in ('update.py', 'runtime_release.py', 'device_profile.py', 'release_platforms.py'):
                 (helper / name).unlink(missing_ok=True)
             helper.rmdir()
     except OSError as error:
@@ -767,9 +981,23 @@ def previous_version():
     sys.path.insert(0, str(ROOT / 'extensions/wonderduck_studio/console'))
     try:
         from app.system.runtime_config import software_version
+    except ImportError:
+        software_version = None
     finally:
         sys.path.pop(0)
-    return software_version(ROOT)
+    if software_version is not None:
+        return software_version(ROOT)
+    try:
+        marker = json.loads((ROOT / '.runtime-release.json').read_text(encoding='utf-8'))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not isinstance(marker, dict) or marker.get('install_status') != 'installed':
+        return None
+    version = marker.get('version')
+    if (not isinstance(version, str) or marker.get('tag') != 'v' + version
+            or not any(pattern.fullmatch(version) for pattern in VERSION_PATTERNS.values())):
+        return None
+    return version
 
 
 def discard_backup(record, text):
@@ -816,7 +1044,7 @@ def recover_at_start():
         discard_candidate_download(stage, record['version'])
         details = dict(job_id=record['job_id'], failed_phase=record['phase'],
                        error=text['interrupted'])
-        report_status(record['version'], 'rollback', **details)
+        report_status(record['version'], 'rollback', activity='rollback', **details)
         try:
             runtime.ensure_robot_lock()
             with runtime.exclusive_lock(runtime.ROBOT_LOCK):
@@ -832,6 +1060,11 @@ def recover_at_start():
             raise
         report_status(record['version'], 'failed', rollback='done', **details)
         clear_recovery(text)
+        job_id = record.get('job_id')
+        if isinstance(job_id, str) and re.fullmatch(r'[0-9a-f]{16}', job_id):
+            upload = ROOT / ('.software-update-offline-' + job_id)
+            if upload.is_dir() and not upload.is_symlink():
+                finish_offline_upload(upload, False)
         shutil.rmtree(stage)
     finally:
         os.close(descriptor)
@@ -914,6 +1147,19 @@ def check_studio(port, *, allow_legacy=False):
                 raise ValueError('网页操控服务尚未就绪')
 
 
+def check_tofd_ready(expected_revision):
+    if not (TOFD_UNIT.exists() or TOFD_ENABLE_LINK.is_symlink()):
+        return
+    try:
+        identity = json.loads((TOFD_RUNTIME / 'identity.json').read_text(encoding='utf-8'))
+        if (TOFD_ENABLE_LINK.is_symlink() and isinstance(identity, dict)
+                and identity.get('revision') == expected_revision and (TOFD_RUNTIME / 'tof.sock').is_socket()):
+            return
+    except (OSError, ValueError) as error:
+        raise ValueError('ToF 服务尚未就绪') from error
+    raise ValueError('ToF 服务尚未就绪')
+
+
 def wait_robot_ready(expected_revision=None, studio_port=8090, socket_path=ROBOT_SOCKET):
     deadline = time.monotonic() + 40
     reason = '没有收到机器人健康状态'
@@ -931,6 +1177,8 @@ def wait_robot_ready(expected_revision=None, studio_port=8090, socket_path=ROBOT
                     response = json.loads(stream.readline(65536))
             health = response.get('result') or {}
             if health.get('healthy') is True:
+                if expected_revision:
+                    check_tofd_ready(expected_revision)
                 check_studio(studio_port, allow_legacy=expected_revision is None)
                 return
             reason = health.get('reason') or '机器人健康检查失败'
@@ -951,7 +1199,7 @@ def check_worktrees(text):
 
 
 def install(source, version, text, channel, unattended=False, job_id=None, studio_port=8090,
-            socket_path=ROBOT_SOCKET, expected_sha256=None, backup_id=None):
+            socket_path=ROBOT_SOCKET, expected_sha256=None, backup_id=None, offline=None):
     try:
         runtime = load_installer()
         with runtime.exclusive_lock(ROOT / UPDATE_LOCK, create=True):
@@ -961,7 +1209,7 @@ def install(source, version, text, channel, unattended=False, job_id=None, studi
             if backup:
                 version = backup[0]['version']
             return install_release(runtime, source, version, text, channel, unattended, job_id,
-                                   studio_port, socket_path, expected_sha256, backup)
+                                   studio_port, socket_path, expected_sha256, backup, offline)
     except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
         if backup_id:
             report_status(version, 'failed', job_id=job_id, rollback='unneeded',
@@ -971,14 +1219,16 @@ def install(source, version, text, channel, unattended=False, job_id=None, studi
 
 
 def install_release(runtime, source, version, text, channel, unattended, job_id=None, studio_port=8090,
-                    socket_path=ROBOT_SOCKET, expected_sha256=None, backup=None):
+                    socket_path=ROBOT_SOCKET, expected_sha256=None, backup=None, offline=None):
     channel_args = ['--channel', channel] if channel == 'develop' else []
     language = 'en' if text is TEXT['en'] else 'zh'
     phase = 'prepare'
     def report(next_phase, **details):
         nonlocal phase
         phase = next_phase
-        report_status(version, phase, job_id=job_id, **details)
+        report_status(version, phase, job_id=job_id, offline=bool(offline), **details)
+        if offline and details.get('activity') in OFFLINE_PROGRESS:
+            print(OFFLINE_PROGRESS[details['activity']][language], flush=True)
 
     checkpoint = None
     stage = None
@@ -990,16 +1240,35 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
     backup_changed = False
     previous_backup = None
     try:
-        report(phase)
+        report(phase, reset=True, activity='preflight')
         check_worktrees(text)
+        if offline:
+            require_release_board()
         command(['sudo', '-n', 'true'] if unattended else ['sudo', '-v'], timeout=30)
         previous_backup = backup[0] if backup else read_backup()
         stage = Path(tempfile.mkdtemp(prefix='.software-update-', dir=str(ROOT)))
-        if not backup:
-            phase = 'download'
+        if offline:
+            report('verify', activity='offline_verify')
+            release = verify_offline(runtime, offline, stage)
+            if (release['version'], release['sha256']) != (version, expected_sha256):
+                raise ValueError('离线更新包在校验后发生变化')
+            try:
+                installed = json.loads((ROOT / runtime.MARKER).read_text(encoding='utf-8'))
+            except FileNotFoundError:
+                installed = {}
+            if isinstance(installed, dict) and installed.get('install_status') == 'installed':
+                installed_order = release_order(installed.get('version'))
+                if installed_order is not None and release_order(release['version']) < installed_order:
+                    raise ValueError('更新版本无效或低于当前版本')
+            device = json.loads(runtime.DEVICE_VERSION.read_text(encoding='utf-8'))
+            for key in ('hardware_version', 'image_version'):
+                if runtime.version(device[key]) < runtime.version(release['min_' + key]):
+                    raise ValueError('设备版本低于运行包要求')
+        elif not backup:
+            report('prepare', activity='manifest')
             release = prepare_release(runtime, source, version, stage, report, text, expected_sha256)
         phase = 'checkpoint'
-        report(phase)
+        report(phase, activity='checkpoint')
         archive = stage / 'previous.tar'
         checkpoint = create_checkpoint(runtime, archive)
         revision = checkpoint[0][0][1]
@@ -1008,18 +1277,38 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
             saved = checkpoint_record(stage, old_version, checkpoint, job_id, 'starting', language)
             saved['archive_sha256'] = runtime.digest_file(archive)
             phase = 'fetch'
-            report(phase)
-            print(text['fetch'], flush=True)
             changed_origin = True
-            command(['git', 'remote', 'set-url', 'origin', source[1]], timeout=10)
-            command(['git', 'fetch', '--no-tags', '--no-recurse-submodules', 'origin',
-                     '+refs/heads/{0}:refs/remotes/origin/{0}'.format(channel)], timeout=90)
-            command(['git', 'fetch', '--no-tags', '--no-recurse-submodules', 'origin', 'refs/tags/v' + version], timeout=90)
-            command(['git', 'merge-base', '--is-ancestor', 'FETCH_HEAD', 'refs/remotes/origin/' + channel], timeout=10)
+            if offline:
+                report(phase, activity='offline_source')
+                main_bundle, studio_bundle = stage / 'wonderduck.bundle', stage / 'studio.bundle'
+                for bundle, expected in ((main_bundle, release['source_revision']),
+                                         (studio_bundle, release['studio_revision'])):
+                    heads = command(['git', 'bundle', 'list-heads', str(bundle), 'HEAD'],
+                                    stdout=subprocess.PIPE, timeout=10).stdout.decode().split()
+                    if heads != [expected, 'HEAD']:
+                        raise ValueError('离线更新源码包与构建包版本不一致')
+                command(['git', 'fetch', '--no-tags', '--no-recurse-submodules', '--',
+                         str(main_bundle), 'HEAD'], timeout=180)
+            else:
+                report(phase, activity='fetch_branch')
+                print(text['fetch'], flush=True)
+                command(['git', 'remote', 'set-url', 'origin', source[1]], timeout=10)
+                command(['git', 'fetch', '--no-tags', '--no-recurse-submodules', 'origin',
+                         '+refs/heads/{0}:refs/remotes/origin/{0}'.format(channel)], timeout=90)
+                report('fetch', activity='fetch_tag')
+                command(['git', 'fetch', '--no-tags', '--no-recurse-submodules', 'origin', 'refs/tags/v' + version], timeout=90)
+                command(['git', 'merge-base', '--is-ancestor', 'FETCH_HEAD', 'refs/remotes/origin/' + channel], timeout=10)
             revision = git_setting(ROOT, 'rev-parse', 'FETCH_HEAD^{commit}')
             studio_revision = git_setting(ROOT, 'rev-parse', revision + ':extensions/wonderduck_studio')
             if (revision, studio_revision) != (release['source_revision'], release['studio_revision']):
                 raise ValueError('发布标签与签名清单的源码版本不一致')
+            if not offline and source[0] == 'Internal':
+                check_internal_candidate(source)
+            if offline and channel == 'develop':
+                internal_source = configured_internal_source()
+                if internal_source is None:
+                    raise ValueError('安装预发布版本前请启用内网测试更新')
+                check_internal_candidate(internal_source)
             source_script = command(['git', 'show', 'FETCH_HEAD:scripts/update-source.py'],
                                     stdout=subprocess.PIPE, timeout=10).stdout
             if not source_script:
@@ -1030,11 +1319,12 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
         if reload_needed == b'yes':
             print(text['reload'], flush=True)
             command(['sudo', '-n', 'systemctl', 'daemon-reload'], timeout=20)
+        report('fetch', activity='recovery')
         prepare_recovery_helper(runtime, revision)
         ensure_recovery_hook(runtime)
-        report('rest')
+        report('rest', activity='rest')
         with installation_lease(runtime, socket_path):
-            report('restore' if backup else 'install')
+            report('restore' if backup else 'install', activity='stop')
             record_recovery(stage, version, checkpoint, job_id, language=language, previous_backup=previous_backup)
             print(text['stop'], flush=True)
             service_touched = True
@@ -1048,20 +1338,33 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
                 runtime_touched = True
                 restore_checkpoint(runtime, previous_archive, previous_checkpoint, True)
         else:
-            install_command([sys.executable, '-', version, *channel_args], text, input=source_script, timeout=180)
+            report('install', activity='switch_source')
+            studio_args = ['--offline-studio', str(studio_bundle)] if offline else []
+            install_command([sys.executable, '-', version, *channel_args, *studio_args], text, input=source_script, timeout=180)
             print(text['install'], flush=True)
             existing_transactions = {directory for directory, _ in runtime.pending(ROOT)}
             record_recovery(stage, version, checkpoint, job_id, phase='applying', language=language,
                             previous_backup=previous_backup)
             runtime_touched = True
-            install_command([sys.executable, 'scripts/runtime_release.py', 'install', '--version', version,
-                             '--base-url', stage.as_uri(), *channel_args], text, timeout=480)
+            report('install', activity='install_bundle')
+            runtime_args = ['--offline'] if offline else []
+            if release_platform() == 'UNOQ' and not offline:
+                runtime_args.append('--source-verified')
+            runtime_script = ROOT / 'scripts/runtime_release.py'
+            runtime_command = [sys.executable, str(runtime_script), 'install', '--version', version,
+                               '--base-url', stage.as_uri(), *channel_args, *runtime_args]
+            if release_platform() == 'UNOQ':
+                runtime_command = ['sudo', '-n', '/usr/bin/python3', str(runtime_script),
+                                   'install', '--version', version, '--base-url', stage.as_uri(),
+                                   *channel_args, *runtime_args]
+            install_command(runtime_command, text, timeout=480)
         phase = 'restart'
-        report(phase)
+        report(phase, activity='start')
         record_recovery(stage, version, checkpoint, job_id, phase='starting', language=language,
                         previous_backup=previous_backup)
         print(text['start'], flush=True)
         command(['sudo', '-n', 'systemctl', 'start', 'robotd'], timeout=35)
+        report('restart', activity='health')
         wait_robot_ready(None if backup else revision, studio_port, socket_path)
         backup_changed = True
         if backup:
@@ -1069,11 +1372,14 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
         else:
             saved['installed_marker_sha256'] = runtime.digest_file(ROOT / runtime.MARKER)
             shutil.rmtree(stage / ('v' + version))
+            if offline:
+                for bundle in (main_bundle, studio_bundle):
+                    bundle.unlink()
             write_backup(saved)
         clear_recovery(text)
         keep_checkpoint = backup is None
         discard_backup(previous_backup, text)
-        report('done')
+        report('done', activity='done')
         print(text['done'], flush=True)
         return 0
     except (OSError, ValueError, RuntimeError, KeyError, subprocess.SubprocessError, KeyboardInterrupt) as error:
@@ -1082,7 +1388,7 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
         if checkpoint and (changed_origin or service_touched):
             discard_candidate_download(stage, version)
             try:
-                report('rollback', **result)
+                report('rollback', activity='rollback', **result)
                 if service_touched:
                     with installation_lease(runtime, socket_path):
                         record_recovery(stage, version, checkpoint, job_id,
@@ -1102,6 +1408,7 @@ def install_release(runtime, source, version, text, channel, unattended, job_id=
                 if backup_changed:
                     write_backup(previous_backup)
                 if service_touched:
+                    report('rollback', activity='rollback_start', **result)
                     record_recovery(stage, version, checkpoint, job_id, phase='starting', language=language,
                                     previous_backup=previous_backup)
                     command(['sudo', '-n', 'systemctl', 'start', 'robotd'], timeout=35)
@@ -1130,8 +1437,10 @@ def main():
     parser.add_argument('--lang', choices=('zh', 'en'), default='zh')
     parser.add_argument('--channel', choices=('main', 'develop'), default='main', help=argparse.SUPPRESS)
     parser.add_argument('--source', choices=('github', 'gitee'))
+    parser.add_argument('--offline', nargs=2, type=Path, metavar=('SOURCE_PACKAGE', 'BUILD_PACKAGE'))
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true')
+    mode.add_argument('--source-info', action='store_true', help=argparse.SUPPRESS)
     mode.add_argument('--version')
     mode.add_argument('--rollback', metavar='BACKUP_ID')
     mode.add_argument('--preflight', action='store_true')
@@ -1156,7 +1465,6 @@ def main():
             print(error_text(error, text), file=sys.stderr)
             return 1
     text = TEXT[args.lang]
-    prefix = 'dev_' if args.channel == 'develop' else ''
     if not (ROOT / '.git').exists():
         print(text['no_repo'], file=sys.stderr)
         return 1
@@ -1174,14 +1482,73 @@ def main():
     except ValueError as error:
         print(error_text(error, text), file=sys.stderr)
         return 1
-    if args.check or args.version or args.preflight:
+    if args.offline:
+        if args.check or args.source_info or args.source or args.channel != 'main':
+            parser.error('--offline takes two packages from the same release')
+        if args.job_id and not re.fullmatch(r'[0-9a-f]{16}', args.job_id):
+            parser.error('更新任务编号无效')
+        packages = tuple(path.expanduser().resolve() for path in args.offline)
+        uploaded = ROOT / ('.software-update-offline-' + args.job_id) if args.job_id else None
+        cleanup_upload = uploaded and packages == (uploaded / 'source.tar', uploaded / 'build.tar')
+        result = 1
+        try:
+            internal_source = configured_internal_source()
+            if internal_source:
+                os.environ['WONDERDUCK_INTERNAL_RELEASE_REPO'] = internal_source[1]
+            if cleanup_upload and args.version and args.expected_sha256 and not args.preflight:
+                channel = 'develop' if parse_version(args.version, 'develop') else 'main'
+                if channel == 'develop' and internal_source is None:
+                    raise ValueError('安装预发布版本前请启用内网测试更新')
+                version = parse_version(args.version, channel)
+                if not version or not re.fullmatch(r'[0-9a-f]{64}', args.expected_sha256):
+                    raise ValueError('发布清单无效')
+                result = install(None, version, text, channel, unattended=True,
+                                 job_id=args.job_id, studio_port=args.studio_port, socket_path=args.robot_socket,
+                                 expected_sha256=args.expected_sha256, offline=packages)
+                return result
+            check_worktrees(text)
+            if not args.preflight:
+                print(OFFLINE_PROGRESS['offline_verify'][args.lang], flush=True)
+            manifest = verify_offline(load_installer(), packages)
+            if args.preflight:
+                print(json.dumps({'version': manifest['version'], 'sha256': manifest['sha256']}))
+                return 0
+            channel = 'develop' if parse_version(manifest['version'], 'develop') else 'main'
+            return install(None, manifest['version'], text, channel, unattended=True,
+                           job_id=args.job_id, studio_port=args.studio_port, socket_path=args.robot_socket,
+                           expected_sha256=manifest['sha256'], offline=packages)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            print(error_text(error, text), file=sys.stderr)
+            return 1
+        finally:
+            if cleanup_upload:
+                finish_offline_upload(uploaded, result == 0)
+    try:
+        internal_source = configured_internal_source()
+    except ValueError as error:
+        print(error_text(error, text), file=sys.stderr)
+        return 1
+    if internal_source:
+        # This environment variable is also consumed by the signed release's
+        # source switcher and runtime installer after they are fetched.
+        os.environ['WONDERDUCK_INTERNAL_RELEASE_REPO'] = internal_source[1]
+        args.source = 'internal'
+        args.channel = 'develop'
+    prefix = 'dev_' if args.channel == 'develop' else ''
+    if args.source_info:
+        source = internal_source or SOURCES['2' if args.source == 'gitee' else '1']
+        print(json.dumps(source_details(source, args.channel)))
+        return 0
+    if args.check or args.version is not None or args.preflight or args.source:
         if not args.source:
             parser.error('--source is required for non-interactive updates')
-        source = SOURCES['1' if args.source == 'github' else '2']
+        source = internal_source or SOURCES['1' if args.source == 'github' else '2']
         try:
             if args.check:
                 if args.channel == 'main':
                     version, release_notes = latest_stable_for_browser(source)
+                elif internal_source:
+                    version, release_notes = latest_development_for_browser(source)
                 else:
                     version, release_notes = latest_release(source, args.channel), None
                 with tempfile.TemporaryDirectory(prefix='wonderduck-release-check-') as directory:
@@ -1194,9 +1561,20 @@ def main():
             if args.preflight:
                 check_worktrees(text)
                 return 0
-            version = parse_version(args.version, args.channel)
-            if not version:
-                raise ValueError(text[prefix + 'version_invalid'])
+            if internal_source:
+                print(text['source_selected'].format(text['internal_source']), flush=True)
+            if args.version is not None:
+                version = parse_version(args.version, args.channel)
+                if not version:
+                    raise ValueError(text[prefix + 'version_invalid'])
+            else:
+                print(text[prefix + 'latest_search'], flush=True)
+                version = latest_release(source, args.channel)
+                print(text['version_selected'].format(version), flush=True)
+            if internal_source:
+                current_order = release_order(previous_version())
+                if current_order is not None and release_order(version) < current_order:
+                    raise ValueError('内网发布版本低于当前版本')
             if args.job_id and not re.fullmatch(r'[0-9a-f]{16}', args.job_id):
                 raise ValueError('更新任务编号无效')
             if args.expected_sha256 is not None and not re.fullmatch(r'[0-9a-f]{64}', args.expected_sha256):

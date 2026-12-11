@@ -22,6 +22,9 @@ mod withdrawal_tests {
         }
         let request = Request::call(Id::Number(1), &Call::RobotMode);
         assert_eq!(request.as_call().unwrap(), Call::RobotMode);
+        for call in [Call::RobotGetTofOffset, Call::RobotSetTofOffset(TofOffsetParams { offset_mm: -42 })] {
+            assert_eq!(Request::call(Id::Number(1), &call).as_call().unwrap(), call);
+        }
     }
 }
 
@@ -127,6 +130,8 @@ pub mod method {
     pub const ROBOT_OBSTACLE_STATUS: &str = "robot.obstacleStatus";
     /// Calibrate the single-zone distance against a known target distance.
     pub const ROBOT_CALIBRATE_TOF: &str = "robot.calibrateTof";
+    pub const ROBOT_GET_TOF_OFFSET: &str = "robot.getTofOffset";
+    pub const ROBOT_SET_TOF_OFFSET: &str = "robot.setTofOffset";
     /// Set the robot-wide obstacle-assistance setting.
     pub const ROBOT_SET_OBSTACLE: &str = "robot.setObstacle";
     /// Read the low-voltage protection settings.
@@ -225,6 +230,8 @@ pub mod method {
     pub const ROBOT_SOUND_CLIP: &str = "robot.soundClip";
     /// Sit down gracefully, then power the machine off. The prototype's Select long-press.
     pub const ROBOT_SHUTDOWN: &str = "robot.shutdown";
+    /// Sit down gracefully, then reboot the host system.
+    pub const ROBOT_REBOOT: &str = "robot.reboot";
 
     pub const ROBOT_MODE: &str = "robot.mode";
 
@@ -365,6 +372,8 @@ pub enum Call {
     RobotPrecisionMove(PrecisionMoveParams),
     RobotObstacleStatus,
     RobotCalibrateTof(TofCalibrationParams),
+    RobotGetTofOffset,
+    RobotSetTofOffset(TofOffsetParams),
     RobotSetObstacle(ObstacleParams),
     RobotLowVoltageStatus,
     RobotLowVoltageRearm,
@@ -404,6 +413,8 @@ pub enum Call {
     RobotSoundClip(SoundClipParams),
     /// Sit down, then power the machine off.
     RobotShutdown,
+    /// Sit down, then reboot the host system.
+    RobotReboot,
 
     RobotMode,
     /// What each policy slot runs; see [`method::ROBOT_POLICIES`].
@@ -472,6 +483,8 @@ impl Call {
             Call::RobotPrecisionMove(_) => method::ROBOT_PRECISION_MOVE,
             Call::RobotObstacleStatus => method::ROBOT_OBSTACLE_STATUS,
             Call::RobotCalibrateTof(_) => method::ROBOT_CALIBRATE_TOF,
+            Call::RobotGetTofOffset => method::ROBOT_GET_TOF_OFFSET,
+            Call::RobotSetTofOffset(_) => method::ROBOT_SET_TOF_OFFSET,
             Call::RobotSetObstacle(_) => method::ROBOT_SET_OBSTACLE,
             Call::RobotLowVoltageStatus => method::ROBOT_LOW_VOLTAGE_STATUS,
             Call::RobotLowVoltageRearm => method::ROBOT_LOW_VOLTAGE_REARM,
@@ -498,6 +511,7 @@ impl Call {
             Call::RobotSound(_) => method::ROBOT_SOUND,
             Call::RobotSoundClip(_) => method::ROBOT_SOUND_CLIP,
             Call::RobotShutdown => method::ROBOT_SHUTDOWN,
+            Call::RobotReboot => method::ROBOT_REBOOT,
             Call::RobotMode => method::ROBOT_MODE,
             Call::RobotPolicies => method::ROBOT_POLICIES,
             Call::RobotModel => method::ROBOT_MODEL,
@@ -537,6 +551,8 @@ impl Call {
             | Call::RobotManualSpeed(_)
             | Call::RobotObstacleStatus
             | Call::RobotCalibrateTof(_)
+            | Call::RobotGetTofOffset
+            | Call::RobotSetTofOffset(_)
             | Call::RobotLowVoltageStatus
             | Call::RobotLowVoltageRearm => (Robot, Prompt),
 
@@ -568,7 +584,8 @@ impl Call {
             | Call::RobotLoadPolicy(_)
             | Call::RobotApplyModel(_)
             | Call::RobotReloadPolicies
-            | Call::RobotShutdown => (Robot, Prompt),
+            | Call::RobotShutdown
+            | Call::RobotReboot => (Robot, Prompt),
             Call::RobotSubscribe(_) => (Robot, Stream),
 
             Call::PadBindings | Call::PadBind(_) => (Robot, Prompt),
@@ -597,6 +614,7 @@ impl Call {
             Call::RobotMaintenance(p) => encode(p),
             Call::RobotSetObstacle(p) => encode(p),
             Call::RobotCalibrateTof(p) => encode(p),
+            Call::RobotSetTofOffset(p) => encode(p),
             Call::RobotSetLowVoltage(p) => encode(p),
             Call::RobotHead(p) => encode(p),
             Call::RobotHeadTracking(p) => encode(p),
@@ -625,6 +643,7 @@ impl Call {
             | Call::RobotModelApi
             | Call::RobotStop
             | Call::RobotObstacleStatus
+            | Call::RobotGetTofOffset
             | Call::RobotLowVoltageStatus
             | Call::RobotLowVoltageRearm
             | Call::RobotInit
@@ -633,6 +652,7 @@ impl Call {
             | Call::RobotEmergencyRelax
             | Call::RobotRest
             | Call::RobotShutdown
+            | Call::RobotReboot
             | Call::RobotPolicies
             | Call::RobotManagedModels
             | Call::RobotModel
@@ -669,6 +689,8 @@ impl Call {
             method::ROBOT_PRECISION_MOVE => Call::RobotPrecisionMove(decode(params)?),
             method::ROBOT_OBSTACLE_STATUS => Call::RobotObstacleStatus,
             method::ROBOT_CALIBRATE_TOF => Call::RobotCalibrateTof(decode(params)?),
+            method::ROBOT_GET_TOF_OFFSET => Call::RobotGetTofOffset,
+            method::ROBOT_SET_TOF_OFFSET => Call::RobotSetTofOffset(decode(params)?),
             method::ROBOT_SET_OBSTACLE => Call::RobotSetObstacle(decode(params)?),
             method::ROBOT_LOW_VOLTAGE_STATUS => Call::RobotLowVoltageStatus,
             method::ROBOT_LOW_VOLTAGE_REARM => Call::RobotLowVoltageRearm,
@@ -695,6 +717,7 @@ impl Call {
             method::ROBOT_SOUND => Call::RobotSound(decode(params)?),
             method::ROBOT_SOUND_CLIP => Call::RobotSoundClip(decode(params)?),
             method::ROBOT_SHUTDOWN => Call::RobotShutdown,
+            method::ROBOT_REBOOT => Call::RobotReboot,
             method::ROBOT_MODE => Call::RobotMode,
             method::ROBOT_POLICIES => Call::RobotPolicies,
             method::ROBOT_MODEL => Call::RobotModel,
@@ -1228,6 +1251,12 @@ pub struct ObstacleStatus {
 #[serde(deny_unknown_fields)]
 pub struct TofCalibrationParams {
     pub reference_mm: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TofOffsetParams {
+    pub offset_mm: i32,
 }
 
 pub const LOW_VOLTAGE_MIN_THRESHOLD_V: f64 = 5.0;

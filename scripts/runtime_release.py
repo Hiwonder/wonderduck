@@ -22,7 +22,13 @@ import tempfile
 import time
 from urllib.parse import quote, unquote, urlsplit
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import Request, url2pathname, urlopen
+
+SCRIPT_DIRECTORY = Path(__file__).resolve().parent
+if str(SCRIPT_DIRECTORY) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIRECTORY))
+from device_profile import device_platform
+from release_platforms import assets_for
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -42,6 +48,15 @@ PADD_SOURCE = Path('deploy/systemd/padd.service.d/source.conf')
 PADD_DROPIN = Path('/etc/systemd/system/padd.service.d/source.conf')
 WEBPADD_SOURCE = Path('deploy/systemd/webpadd.service.d/recording.conf')
 WEBPADD_DROPIN = Path('/etc/systemd/system/webpadd.service.d/recording.conf')
+TOFD_SOURCE = Path('tof/systemd/tofd.service')
+TOFD_UNOQ_SOURCE = Path('tof/systemd/tofd-unoq.service')
+TOFD_TARGET = Path('/etc/systemd/system/tofd.service')
+TOFD_SYSUSERS_SOURCE = Path('tof/systemd/sysusers.d/tofd.conf')
+TOFD_SYSUSERS_TARGET = Path('/etc/sysusers.d/tofd.conf')
+FAN_SERVICE_SOURCE = Path('deploy/fan/wonderduck-fan-rk3566.service')
+FAN_SERVICE_UNOQ_SOURCE = Path('deploy/fan/wonderduck-fan-unoq.service')
+FAN_SERVICE_TARGET = Path('/etc/systemd/system/wonderduck-fan.service')
+FAN_CONTROL_CONFIG = Path('/etc/robot/fan-control.json')
 PROMPT_SERVICE_SOURCE = Path('deploy/systemd/wonderduck-prompt-sounds.service')
 PROMPT_SERVICE_TARGET = Path('/etc/systemd/system/wonderduck-prompt-sounds.service')
 LOGIN_HELP_SOURCE = Path('deploy/system/10-help-text')
@@ -59,6 +74,8 @@ USBMOUNT_DROPIN_TARGET = Path('/etc/systemd/system/usbmount@.service.d/skip-moun
 CAMERA_SCRIPT = Path('scripts/run-web-camera.sh')
 CAMERA_LAUNCHER = Path('target/release/camera-launch')
 CAMERA_LINK_TARGET = '../../scripts/run-web-camera.sh'
+UNOQ_CAMERA_SCRIPT = Path('deploy/unoq/camera-launch')
+UNOQ_CAMERA_LINK_TARGET = '../../deploy/unoq/camera-launch'
 MEDIA_RUN_SOURCE = Path('deploy/system/media-runtime-run')
 ARCHIVE_NAME = 'aarch64.tar.gz'
 MANIFEST_NAME = 'manifest.json'
@@ -66,31 +83,72 @@ SIGNATURE_NAME = 'manifest.json.sig'
 MAX_ARCHIVE = 1024 * 1024 * 1024
 ROBOTD = 'target/release/robotd'
 PADD = 'target/release/padd'
+ROBOTCTL = 'target/release/robotctl'
 WEBPADD = 'target/release/webpadd'
+TOFD = 'target/release/tofd'
 STUDIO_WEB = 'extensions/wonderduck_studio/console/web/build'
 REST_ACTION = 'extensions/wonderduck_studio/console/action-groups/rest.csv'
 MEDIA_ROOT = 'media-runtime-candidate'
 ONNX_RUNTIME = 'onnxruntime-linux-aarch64-1.28.0'
 OBJECT_MODEL = 'models/object-detection.rknn'
 RKNN_RUNTIME = 'models/librknnrt.so'
+OBJECT_GPU_RUNNER = 'target/release/object-gpu-runner'
+UNOQ_MODEL_PARAM = 'models/person-yolov6n-512.param'
+UNOQ_MODEL_BIN = 'models/person-yolov6n-512.bin'
+UNOQ_CAMERA_RUNTIME = 'media-runtime-candidate/unoq-libcamera'
 SOUND_FILES = ('startup.wav', 'low_battery.wav') + tuple('duck%d.wav' % i for i in range(1, 17))
 SOUND_COMPONENTS = tuple('target/prompt-sounds/' + name for name in SOUND_FILES)
-COMPONENTS = (ROBOTD, PADD, WEBPADD, STUDIO_WEB, REST_ACTION, MEDIA_ROOT, ONNX_RUNTIME, OBJECT_MODEL, RKNN_RUNTIME) + SOUND_COMPONENTS
-DIRECTORIES = frozenset((STUDIO_WEB, MEDIA_ROOT, ONNX_RUNTIME))
 MEDIA_COMPONENTS = tuple('media-runtime-candidate/' + name for name in
                          ('bin', 'lib', 'libexec', 'run'))
-REPLACEABLE_DIRECTORIES = frozenset((STUDIO_WEB, ONNX_RUNTIME) + MEDIA_COMPONENTS[:3])
+UNOQ_MEDIA_COMPONENTS = MEDIA_COMPONENTS + (UNOQ_CAMERA_RUNTIME,)
+MEDIA_REQUIRED_FILES = tuple(Path('lib/gstreamer-1.0') / name for name in (
+    'libgstapp.so', 'libgstcoreelements.so', 'libgstdtls.so', 'libgstnice.so',
+    'libgstrtp.so', 'libgstrtpmanager.so', 'libgstrsrtp.so', 'libgstrswebrtc.so',
+    'libgstsctp.so', 'libgstsrtp.so', 'libgstvideo4linux2.so',
+    'libgstvideoconvertscale.so', 'libgstvideofilter.so', 'libgstvideoparsersbad.so',
+    'libgstvideorate.so', 'libgstvideotestsrc.so', 'libgstwebrtc.so',
+    'libgsttypefindfunctions.so', 'libgstudp.so', 'libgstx264.so',
+))
+MEDIA_REQUIRED_LIBRARIES = tuple(Path('lib') / name for name in (
+    'libgstreamer-1.0.so.0', 'libgstbase-1.0.so.0', 'libgstvideo-1.0.so.0',
+    'libgstapp-1.0.so.0', 'libgstwebrtc-1.0.so.0', 'libgstwebrtcnice-1.0.so.0',
+    'libgstsdp-1.0.so.0', 'libgstrtp-1.0.so.0', 'libgstpbutils-1.0.so.0',
+    'libx264.so.164',
+    'libnice.so.10', 'libsrtp2.so.1',
+))
+RK3566_MEDIA_REQUIRED_FILES = (
+    Path('libexec/gstreamer-1.0/gst-plugin-scanner'),
+    Path('lib/gstreamer-1.0/libgstrockchipmpp.so'),
+    Path('lib/librockchip_mpp.so.1'),
+    # The MPP plugin has a direct DT_NEEDED on librga.so.2. Keeping it beside
+    # the plugin avoids relying on an untracked host package at runtime.
+    Path('lib/librga.so.2'),
+)
+UNOQ_MEDIA_REQUIRED_FILES = (
+    Path('unoq-libcamera/lib/gstreamer-1.0/libgstlibcamera.so'),
+)
+DIRECTORIES = frozenset((STUDIO_WEB, MEDIA_ROOT, ONNX_RUNTIME, UNOQ_CAMERA_RUNTIME))
+REPLACEABLE_DIRECTORIES = frozenset((STUDIO_WEB, ONNX_RUNTIME) + MEDIA_COMPONENTS[:3]
+                                    + (UNOQ_CAMERA_RUNTIME,))
 OBSOLETE_MEDIA_METADATA = ('BUILD.json', 'SHA256SUMS')
 # Camera caches and lock files are device state, not package contents.
 # Install the web entry last, after its backend and other resources.
-INSTALL_COMPONENTS = (ROBOTD, PADD, WEBPADD) + MEDIA_COMPONENTS + (ONNX_RUNTIME, OBJECT_MODEL, RKNN_RUNTIME) + SOUND_COMPONENTS + (REST_ACTION, STUDIO_WEB)
+INSTALL_COMPONENTS = (
+    ROBOTD, PADD, ROBOTCTL, WEBPADD, TOFD, *MEDIA_COMPONENTS, ONNX_RUNTIME, OBJECT_MODEL,
+    RKNN_RUNTIME, *SOUND_COMPONENTS, REST_ACTION, STUDIO_WEB,
+)
+UNOQ_INSTALL_COMPONENTS = ((ROBOTD, PADD, ROBOTCTL, WEBPADD, TOFD, OBJECT_GPU_RUNNER) + UNOQ_MEDIA_COMPONENTS
+                           + (ONNX_RUNTIME, UNOQ_MODEL_PARAM, UNOQ_MODEL_BIN) + SOUND_COMPONENTS
+                           + (REST_ACTION, STUDIO_WEB))
 # Only the managed RKNN runtime library may be replaced inside models/.
 PRIVILEGED_REPLACE_COMPONENTS = frozenset(
-    (ROBOTD, PADD, WEBPADD) + MEDIA_COMPONENTS + (ONNX_RUNTIME, RKNN_RUNTIME) + SOUND_COMPONENTS
-    + (STUDIO_WEB, CAMERA_LAUNCHER.as_posix()))
+    (ROBOTD, PADD, ROBOTCTL, WEBPADD, TOFD) + MEDIA_COMPONENTS + (ONNX_RUNTIME, RKNN_RUNTIME) + SOUND_COMPONENTS
+    + (STUDIO_WEB, CAMERA_LAUNCHER.as_posix(), OBJECT_GPU_RUNNER, UNOQ_MODEL_PARAM, UNOQ_MODEL_BIN,
+       UNOQ_CAMERA_RUNTIME))
 PRIVILEGED_NEW_PARENTS = frozenset(('target/release', 'target/prompt-sounds', MEDIA_ROOT,
                                     'extensions/wonderduck_studio/console/web',
-                                    'extensions/wonderduck_studio/console/action-groups'))
+                                    'extensions/wonderduck_studio/console/action-groups',
+                                    'models'))
 OBSOLETE_DEBUG_FILES = ('target/debug/webpadd', 'target/debug/padd')
 PRIVILEGED_OBSOLETE_FILES = frozenset(
     tuple(MEDIA_ROOT + '/' + name for name in OBSOLETE_MEDIA_METADATA) + OBSOLETE_DEBUG_FILES)
@@ -116,6 +174,21 @@ def development_release(value):
     return match.group(4) is not None
 
 
+def release_asset_names(platform):
+    return assets_for(platform)
+
+
+def binary_components_for(platform):
+    components = (ROBOTD, PADD, ROBOTCTL, WEBPADD, TOFD, MEDIA_ROOT + '/bin/mediad')
+    if platform == 'UNOQ':
+        components += (OBJECT_GPU_RUNNER,)
+    return components
+
+
+def binary_names_for(platform):
+    return tuple(PurePosixPath(component).name for component in binary_components_for(platform))
+
+
 def digest_file(path):
     digest = hashlib.sha256()
     with path.open('rb') as stream:
@@ -125,7 +198,7 @@ def digest_file(path):
 
 
 def git(repo, *args):
-    return subprocess.run(['git', '-C', str(repo), *args], check=True,
+    return subprocess.run(['git', '-C', str(repo), '-c', 'safe.directory=' + str(repo), *args], check=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True).stdout.strip()
 
 
@@ -187,6 +260,47 @@ def require_arm64(path):
     if (len(header) < 20 or header[:4] != b'\x7fELF' or header[4] != 2
             or header[5] != 1 or int.from_bytes(header[18:20], 'little') != 183):
         raise ValueError('不是 ARM64 Linux 可执行文件或动态库：' + str(path))
+
+
+def require_release_binary(path, revision):
+    require_arm64(path)
+    if not os.access(str(path), os.X_OK):
+        raise ValueError('程序不可执行，请重新构建：' + str(path))
+    if revision.encode('ascii') not in path.read_bytes():
+        raise ValueError('程序未嵌入当前源码版本，请重新构建：' + str(path))
+
+
+def require_static_ncnn(path):
+    try:
+        result = subprocess.run(['readelf', '-d', str(path)], stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+    except OSError as error:
+        raise ValueError('无法检查 object-gpu-runner 的动态依赖，请安装 binutils') from error
+    if result.returncode:
+        raise ValueError('无法检查 object-gpu-runner 的动态依赖，请安装 binutils')
+    dependencies = re.findall(r'\(NEEDED\).*?\[(.*?)\]', result.stdout)
+    if any(name.startswith('libncnn') for name in dependencies):
+        raise ValueError('object-gpu-runner 动态依赖 ncnn，请使用静态链接版本')
+
+
+def media_runtime_files(platform):
+    files = MEDIA_REQUIRED_FILES + MEDIA_REQUIRED_LIBRARIES
+    if platform == 'RK3566':
+        files += RK3566_MEDIA_REQUIRED_FILES
+    else:
+        files += UNOQ_MEDIA_REQUIRED_FILES
+    return files
+
+
+def require_media_runtime(directory, platform, include_launcher=False):
+    for name in media_runtime_files(platform):
+        if not (directory / name).is_file():
+            raise ValueError('媒体运行包缺少依赖：' + str(name))
+    if include_launcher and not os.access(str(directory / 'run'), os.X_OK):
+        raise ValueError('媒体运行脚本不可执行')
+    if platform == 'RK3566' and not os.access(
+            str(directory / RK3566_MEDIA_REQUIRED_FILES[0]), os.X_OK):
+        raise ValueError('GStreamer 插件扫描器不可执行')
 
 
 class StudioPageAssets(HTMLParser):
@@ -254,6 +368,8 @@ def package(args):
     development = development_release(args.version)
     version(args.min_hardware)
     version(args.min_image)
+    platform = args.platform
+    names = assets_for(platform)
     root = args.repo.resolve()
     main_revision, studio_revision = revisions(root)
     require_release_branch(root, main_revision, 'develop' if development else 'main')
@@ -263,54 +379,71 @@ def package(args):
     key = args.signing_key.resolve()
     if not key.is_file():
         raise ValueError('找不到发布签名私钥')
-    for binary in ('robotd', 'padd', 'webpadd'):
-        path = binary_dir / binary
-        require_arm64(path)
-        if main_revision.encode('ascii') not in path.read_bytes():
-            raise ValueError('程序未嵌入当前源码版本，请重新构建：' + str(path))
+    binary_names = tuple(name for name in binary_names_for(platform) if name != 'mediad')
+    for binary in binary_names_for(platform):
+        require_release_binary(binary_dir / binary, main_revision)
+    if platform == 'UNOQ':
+        require_static_ncnn(binary_dir / 'object-gpu-runner')
     sounds_source = root / 'assets/prompt-sounds'
-    for file in (assets / 'models/object-detection.rknn',
-                 assets / 'models/librknnrt.so',
-                 assets / 'onnxruntime-linux-aarch64-1.28.0/lib/libonnxruntime.so.1.28.0',
-                 root / MEDIA_RUN_SOURCE,
-                 *(sounds_source / name for name in SOUND_FILES)):
+    model_files = (('object-detection.rknn', 'librknnrt.so') if platform == 'RK3566'
+                   else ('person-yolov6n-512.param', 'person-yolov6n-512.bin'))
+    required_files = tuple(assets / 'models' / name for name in model_files)
+    required_files += (assets / 'onnxruntime-linux-aarch64-1.28.0/lib/libonnxruntime.so.1.28.0',
+                       *(sounds_source / name for name in SOUND_FILES))
+    media_source = assets / MEDIA_ROOT
+    media_files = media_runtime_files(platform)
+    rest_source = root / ('deploy/rk3566/rest.csv' if platform == 'RK3566' else 'deploy/unoq/rest.csv')
+    required_files += (*(media_source / name for name in media_files),
+                       root / MEDIA_RUN_SOURCE, rest_source, root / TOFD_SYSUSERS_SOURCE,
+                       root / (TOFD_UNOQ_SOURCE if platform == 'UNOQ' else TOFD_SOURCE),
+                       root / (FAN_SERVICE_UNOQ_SOURCE if platform == 'UNOQ' else FAN_SERVICE_SOURCE))
+    for file in required_files:
         if not file.is_file():
             raise ValueError('缺少运行资源：' + str(file))
-    require_arm64(assets / 'models/librknnrt.so')
+    require_media_runtime(media_source, platform)
+    if not os.access(str(root / MEDIA_RUN_SOURCE), os.X_OK):
+        raise ValueError('媒体运行脚本不可执行')
     require_arm64(assets / 'onnxruntime-linux-aarch64-1.28.0/lib/libonnxruntime.so.1.28.0')
-    require_arm64(assets / 'media-runtime-candidate/bin/mediad')
     output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='runtime-release-') as folder:
         payload = Path(folder) / 'payload'
         copy_studio_web(web, payload / STUDIO_WEB, studio_revision)
         rest = payload / REST_ACTION
         rest.parent.mkdir(parents=True)
-        shutil.copyfile(root / 'deploy/rk3566/rest.csv', rest)
-        for binary in ('robotd', 'padd', 'webpadd'):
+        shutil.copyfile(rest_source, rest)
+        for binary in binary_names:
             destination = payload / 'target/release' / binary
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(binary_dir / binary, destination)
-        media_source = assets / 'media-runtime-candidate'
         media_dest = payload / 'media-runtime-candidate'
         media_dest.mkdir()
         (media_dest / 'bin').mkdir()
-        shutil.copy2(media_source / 'bin/mediad', media_dest / 'bin/mediad')
+        shutil.copy2(binary_dir / 'mediad', media_dest / 'bin/mediad')
         for name in ('lib', 'libexec'):
             shutil.copytree(media_source / name, media_dest / name, symlinks=True)
         shutil.copy2(root / MEDIA_RUN_SOURCE, media_dest / 'run')
+        if platform == 'UNOQ':
+            shutil.copytree(media_source / 'unoq-libcamera', media_dest / 'unoq-libcamera', symlinks=True)
         shutil.copytree(assets / 'onnxruntime-linux-aarch64-1.28.0',
                         payload / 'onnxruntime-linux-aarch64-1.28.0', symlinks=True)
         (payload / 'models').mkdir()
-        for name in ('object-detection.rknn', 'librknnrt.so'):
+        for name in model_files:
             shutil.copy2(assets / 'models' / name, payload / 'models' / name)
+        if platform == 'RK3566':
+            require_arm64(assets / 'models/librknnrt.so')
         sounds = payload / 'target/prompt-sounds'
         sounds.mkdir(parents=True, exist_ok=True)
         for name in SOUND_FILES:
             shutil.copy2(sounds_source / name, sounds / name)
-        output.mkdir(parents=True, exist_ok=False)
-        archive = output / ARCHIVE_NAME
+        archive = output / names['archive']
+        if archive.exists():
+            raise ValueError('发布输出目录中已存在同平台运行包：' + str(archive))
         with tarfile.open(str(archive), 'w:gz', compresslevel=4) as tar:
             tar.add(str(payload), arcname='payload', recursive=True)
+        verification = Path(folder) / 'verification'
+        verification.mkdir()
+        unpack(archive, verification, platform, main_revision, validate_static_ncnn=True)
     manifest = {
         'schema': 1,
         'tag': 'v' + args.version,
@@ -320,34 +453,45 @@ def package(args):
         'studio_revision': studio_revision,
         'min_hardware_version': args.min_hardware,
         'min_image_version': args.min_image,
-        'archive': ARCHIVE_NAME,
+        'archive': names['archive'],
         'size': archive.stat().st_size,
         'sha256': digest_file(archive),
     }
-    validate_manifest(manifest, manifest['tag'])
-    path = output / MANIFEST_NAME
+    if platform != 'RK3566':
+        manifest['platform'] = platform
+    validate_manifest(manifest, manifest['tag'], platform)
+    path = output / names['manifest']
     path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + '\n', encoding='utf-8')
     subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key), '-out',
-                    str(output / SIGNATURE_NAME), str(path)], check=True)
-    verify_signature(root / PUBLIC_KEY, path, output / SIGNATURE_NAME)
+                    str(output / names['signature']), str(path)], check=True)
+    verify_signature(root / PUBLIC_KEY, path, output / names['signature'])
+    import offline_release
+    offline_release.package(sys.modules[__name__], root, output, key, manifest)
     print('发布包：{}（{} 字节）'.format(archive, manifest['size']))
     print('源码：{}，Studio：{}'.format(main_revision, studio_revision))
     print('SHA-256：' + manifest['sha256'])
+    print('目标设备：' + platform)
     print('GitHub Release title: v' + args.version)
     print('GitHub Release type: ' + ('pre-release' if development else 'release'))
 
 
-def validate_manifest(data, tag):
+def validate_manifest(data, tag, expected_platform=None):
     expected = {'schema', 'tag', 'version', 'architecture', 'source_revision', 'studio_revision',
                 'min_hardware_version', 'min_image_version', 'archive', 'size', 'sha256'}
+    if isinstance(data, dict) and data.get('platform') is not None:
+        expected.add('platform')
+    platform = data.get('platform', 'RK3566') if isinstance(data, dict) else None
     if not isinstance(data, dict) or set(data) != expected or data['schema'] != 1:
         raise ValueError('发布清单格式不正确')
+    names = assets_for(platform)
+    if expected_platform is not None and platform != expected_platform:
+        raise ValueError('发布包与设备配置码不匹配')
     development_release(data['version'])
     version(data['min_hardware_version'])
     version(data['min_image_version'])
     if data['tag'] != tag or tag != 'v' + data['version']:
         raise ValueError('发布标签与版本不一致')
-    if data['architecture'] != 'aarch64' or data['archive'] != ARCHIVE_NAME:
+    if data['architecture'] != 'aarch64' or data['archive'] != names['archive']:
         raise ValueError('不支持的运行包架构或文件名')
     if not all(isinstance(data[name], str) and REVISION_PATTERN.fullmatch(data[name])
                for name in ('source_revision', 'studio_revision')):
@@ -451,50 +595,57 @@ def download(url, destination, limit, expected_size=None, progress=False, progre
         report(final=True)
 
 
-def allowed_path(name):
+def components_for(platform):
+    return INSTALL_COMPONENTS if platform == 'RK3566' else UNOQ_INSTALL_COMPONENTS
+
+
+def package_components_for(platform):
+    if platform == 'RK3566':
+        return (ROBOTD, PADD, ROBOTCTL, WEBPADD, TOFD, STUDIO_WEB, REST_ACTION, MEDIA_ROOT, ONNX_RUNTIME,
+                OBJECT_MODEL, RKNN_RUNTIME, *SOUND_COMPONENTS)
+    return (ROBOTD, PADD, ROBOTCTL, WEBPADD, TOFD, OBJECT_GPU_RUNNER, STUDIO_WEB, REST_ACTION, MEDIA_ROOT,
+            ONNX_RUNTIME, UNOQ_MODEL_PARAM, UNOQ_MODEL_BIN, UNOQ_CAMERA_RUNTIME, *SOUND_COMPONENTS)
+
+
+def allowed_path(name, platform='RK3566'):
     if name == 'payload':
         return True
     if not name.startswith('payload/'):
         return False
     relative = name[len('payload/'):]
     return any(relative == component or relative.startswith(component + '/')
-               or component.startswith(relative + '/') for component in COMPONENTS)
+               or component.startswith(relative + '/') for component in package_components_for(platform))
 
 
-def unpack(archive, stage):
+def unpack(archive, stage, platform='RK3566', expected_revision=None, validate_static_ncnn=False):
     """Extract regular files and internal symlinks without following archive links."""
-    with tarfile.open(str(archive), 'r:gz') as tar:
-        members = tar.getmembers()
+    with tarfile.open(str(archive), 'r|gz', bufsize=1024 * 1024) as tar:
         seen = set()
-        symlinks = set()
+        symlinks = []
         total = 0
-        for member in members:
+        for member in tar:
             path = PurePosixPath(member.name)
             if (path.is_absolute() or '..' in path.parts or str(path) != member.name
-                    or not allowed_path(member.name) or member.name in seen):
+                    or not allowed_path(member.name, platform) or member.name in seen):
                 raise ValueError('运行包包含无效路径：' + member.name)
             seen.add(member.name)
             if member.issym():
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(member.name), member.linkname))
                 if member.linkname.startswith('/') or not target.startswith('payload/'):
                     raise ValueError('运行包包含越界链接：' + member.name)
-                owner = next((part for part in DIRECTORIES
-                              if member.name.startswith('payload/' + part + '/')), None)
+                owner = max((part for part in DIRECTORIES
+                             if member.name.startswith('payload/' + part + '/')),
+                            key=len, default=None)
                 if owner is None or not target.startswith('payload/' + owner + '/'):
                     raise ValueError('运行包链接超出资源目录：' + member.name)
-                symlinks.add(member.name)
+                symlinks.append(member)
             elif member.isfile():
                 total += member.size
                 if member.size < 0 or total > MAX_ARCHIVE * 2:
                     raise ValueError('运行包解压后过大')
             elif not member.isdir():
                 raise ValueError('运行包包含不支持的文件类型：' + member.name)
-        for name in seen:
-            path = PurePosixPath(name)
-            if any(str(parent) in symlinks for parent in path.parents):
-                raise ValueError('运行包文件位于链接目录下：' + name)
-        for member in members:
-            target = stage.joinpath(*PurePosixPath(member.name).parts)
+            target = stage.joinpath(*path.parts)
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
             elif member.isfile():
@@ -504,23 +655,57 @@ def unpack(archive, stage):
                     destination.flush()
                     os.fchmod(destination.fileno(), 0o755 if member.mode & 0o111 else 0o644)
                     os.fsync(destination.fileno())
-        for member in members:
-            if member.issym():
-                target = stage.joinpath(*PurePosixPath(member.name).parts)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.symlink_to(member.linkname)
+        # Never create a symlink until every regular file has been extracted and
+        # every archive path has been checked against the full set of links.
+        link_names = {member.name for member in symlinks}
+        for name in seen:
+            if any(str(parent) in link_names for parent in PurePosixPath(name).parents):
+                raise ValueError('运行包文件位于链接目录下：' + name)
+        for member in symlinks:
+            target = stage.joinpath(*PurePosixPath(member.name).parts)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(member.linkname)
+        for member in symlinks:
+            target = stage.joinpath(*PurePosixPath(member.name).parts)
+            owner = max((part for part in DIRECTORIES
+                         if member.name.startswith('payload/' + part + '/')),
+                        key=len, default=None)
+            resolved = target.resolve(strict=True)
+            owner_root = (stage / 'payload' / owner).resolve() if owner is not None else None
+            if (owner_root is None or os.path.commonpath((str(resolved), str(owner_root)))
+                    != str(owner_root)):
+                raise ValueError('运行包链接缺少目标或超出资源目录：' + member.name)
         payload = stage / 'payload'
-        for component in COMPONENTS:
+        required = package_components_for(platform)
+        for component in required:
             target = payload / component
-            if target.is_symlink() or (not target.is_dir() if component in DIRECTORIES else not target.is_file()):
+            directory = component == MEDIA_ROOT or component in DIRECTORIES
+            if target.is_symlink() or (not target.is_dir() if directory else not target.is_file()):
                 raise ValueError('运行包缺少必要文件：' + component)
-        for component in (ROBOTD, PADD, WEBPADD):
+        for component in binary_components_for(platform):
             require_arm64(payload / component)
-        for component in MEDIA_COMPONENTS:
+            if not os.access(str(payload / component), os.X_OK):
+                raise ValueError('运行包中的程序不可执行：' + component)
+            if expected_revision is not None:
+                require_release_binary(payload / component, expected_revision)
+        if platform == 'UNOQ' and validate_static_ncnn:
+            require_static_ncnn(payload / OBJECT_GPU_RUNNER)
+        for directory, _, files in os.walk(str(payload), followlinks=False):
+            for name in files:
+                target = Path(directory) / name
+                if target.is_symlink():
+                    continue
+                with target.open('rb') as stream:
+                    header = stream.read(6)
+                if header.startswith(b'\x7fELF'):
+                    require_arm64(target)
+        media_components = MEDIA_COMPONENTS if platform == 'RK3566' else UNOQ_MEDIA_COMPONENTS
+        for component in media_components:
             target = payload / component
-            expected_dir = component.rsplit('/', 1)[-1] in ('bin', 'lib', 'libexec')
+            expected_dir = component.rsplit('/', 1)[-1] in ('bin', 'lib', 'libexec', 'unoq-libcamera')
             if target.is_symlink() or (not target.is_dir() if expected_dir else not target.is_file()):
                 raise ValueError('运行包缺少摄像头运行文件：' + component)
+        require_media_runtime(payload / MEDIA_ROOT, platform, include_launcher=True)
         require_studio_web(payload / STUDIO_WEB)
         for directory, _, _ in os.walk(str(payload), topdown=False, followlinks=False):
             sync_directory(Path(directory))
@@ -787,7 +972,7 @@ finally:
             destination, '：' + detail if detail else ''))
 
 
-def replace_privileged_component(root, source, destination):
+def replace_privileged_component(root, source, destination, symlink_target=None):
     """Move one staged runtime component into a root-owned managed parent."""
     try:
         name = destination.relative_to(root).as_posix()
@@ -796,6 +981,7 @@ def replace_privileged_component(root, source, destination):
         raise ValueError('安装源或目标超出运行目录') from error
     expected_parts = PurePosixPath(name).parts
     is_camera = name == CAMERA_LAUNCHER.as_posix()
+    symlink_target = symlink_target or CAMERA_LINK_TARGET
     valid_source = (len(source_parts) == 2 and source_parts[1] == 'camera-launch.tmp' if is_camera else
                     len(source_parts) == len(expected_parts) + 2 and source_parts[1] == 'payload'
                     and source_parts[2:] == expected_parts)
@@ -869,7 +1055,7 @@ finally:
         os.close(descriptor)
 '''.format(root=str(SYSTEMD_ROOT), names=tuple(sorted(PRIVILEGED_REPLACE_COMPONENTS)),
            directories=tuple(sorted(REPLACEABLE_DIRECTORIES)), uid=os.getuid(),
-           camera=CAMERA_LAUNCHER.as_posix(), link=CAMERA_LINK_TARGET)
+           camera=CAMERA_LAUNCHER.as_posix(), link=symlink_target)
     try:
         result = subprocess.run(privileged_prefix() + [sys.executable, '-c', code,
                                 str(root), name, source_parts[0]],
@@ -984,8 +1170,12 @@ def install_rest_action(root, source):
     return install_missing_file(root, source, destination)
 
 
-def check_camera_launcher(root):
-    script = root / CAMERA_SCRIPT
+def camera_link_for(platform):
+    return UNOQ_CAMERA_LINK_TARGET if platform == 'UNOQ' else CAMERA_LINK_TARGET
+
+
+def check_camera_launcher(root, platform='RK3566'):
+    script = root / (UNOQ_CAMERA_SCRIPT if platform == 'UNOQ' else CAMERA_SCRIPT)
     if (script.is_symlink() or not script.is_file() or script.resolve() != script
             or not os.access(str(script), os.X_OK)):
         raise ValueError('摄像头启动脚本不存在或不可执行：' + str(script))
@@ -997,19 +1187,20 @@ def check_camera_launcher(root):
         raise ValueError('摄像头启动入口不是符号链接，请检查：' + str(launcher))
 
 
-def sync_camera_launcher(root, stage):
-    check_camera_launcher(root)
+def sync_camera_launcher(root, stage, platform='RK3566'):
+    check_camera_launcher(root, platform)
     launcher = root / CAMERA_LAUNCHER
+    link_target = camera_link_for(platform)
     safe_parent(root, launcher)
-    if launcher.is_symlink() and os.readlink(str(launcher)) == CAMERA_LINK_TARGET:
+    if launcher.is_symlink() and os.readlink(str(launcher)) == link_target:
         return
     temporary = stage / 'camera-launch.tmp'
     try:
-        os.symlink(CAMERA_LINK_TARGET, str(temporary))
+        os.symlink(link_target, str(temporary))
         try:
             os.replace(str(temporary), str(launcher))
         except PermissionError:
-            replace_privileged_component(root, temporary, launcher)
+            replace_privileged_component(root, temporary, launcher, link_target)
         sync_directory(launcher.parent)
     finally:
         if temporary.is_symlink():
@@ -1069,7 +1260,10 @@ def remove_obsolete_debug_programs(root):
 
 
 def check_processes():
-    for name in ('robotd', 'webpadd', 'padd', 'mediad'):
+    for name in binary_names_for('UNOQ'):
+        if name == TOFD_TARGET.stem:
+            # systemd stops the service with robotd before replacing its files.
+            continue
         result = subprocess.run(['pgrep', '-x', name], stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
         if result.returncode == 0:
@@ -1111,6 +1305,10 @@ def exclusive_lock(path, create=False):
         flags = os.O_RDWR | os.O_CREAT
     descriptor = os.open(str(path), flags | os.O_NOFOLLOW, 0o600)
     try:
+        if create and os.geteuid() == 0 and path.parent == SYSTEMD_ROOT:
+            owner = SYSTEMD_ROOT.stat()
+            os.fchown(descriptor, owner.st_uid, owner.st_gid)
+            os.fchmod(descriptor, 0o600)
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         yield
     except BlockingIOError as error:
@@ -1119,16 +1317,21 @@ def exclusive_lock(path, create=False):
         os.close(descriptor)
 
 
-def smoke(root):
-    for name in (ROBOTD, PADD, WEBPADD):
-        result = subprocess.run([str(root / name), '--help'], stdout=subprocess.DEVNULL,
+def smoke(root, platform='RK3566'):
+    for name in binary_components_for(platform):
+        argument = '--version' if name == OBJECT_GPU_RUNNER else '--help'
+        env = None
+        if name == MEDIA_ROOT + '/bin/mediad':
+            env = dict(os.environ, LD_LIBRARY_PATH=str(root / MEDIA_ROOT / 'lib'))
+        result = subprocess.run([str(root / name), argument], env=env, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.PIPE, timeout=20)
         if result.returncode:
             raise ValueError('运行程序启动检查失败：' + name)
 
 
 def git_blob(root, revision, path):
-    result = subprocess.run(['git', '-C', str(root), 'show', '{}:{}'.format(revision, path.as_posix())],
+    result = subprocess.run(['git', '-C', str(root), '-c', 'safe.directory=' + str(root),
+                             'show', '{}:{}'.format(revision, path.as_posix())],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
     return result.stdout
 
@@ -1164,8 +1367,10 @@ def write_system_file(target, content, mode):
         'target=Path(sys.argv[1]); parent=target.parent\n'
         'names=("source.conf","recording.conf","skip-mounted.conf","robot-bluetooth-auto-trust.py",'
         '"bluetooth_sixaxis.py","usbmount-if-needed","wonderduck-prompt-sounds.service",'
-        '"10-help-text","00-header")\n'
-        'if not target.is_absolute() or target.name not in names: sys.exit(2)\n'
+        '"10-help-text","00-header","wonderduck-fan.service")\n'
+        f'tofd_targets={tuple(map(str, (TOFD_TARGET, TOFD_SYSUSERS_TARGET)))!r}\n'
+        f'fan_targets={tuple(map(str, (FAN_SERVICE_TARGET,)))!r}\n'
+        'if not target.is_absolute() or (target.name not in names and str(target) not in tofd_targets + fan_targets): sys.exit(2)\n'
         'if any(p.is_symlink() for p in target.parents): sys.exit(2)\n'
         'parent.mkdir(mode=0o755,parents=True,exist_ok=True)\n'
         'fd,name=tempfile.mkstemp(prefix="."+target.name+".",dir=str(parent))\n'
@@ -1192,6 +1397,47 @@ def sync_system_files(files):
     reload_systemd()
 
 
+def enable_tofd_service():
+    # robotd brings the service up after the files are committed. Stopping
+    # robotd for an update also stops tofd before files can be restored.
+    commands = (
+        (['systemd-sysusers', str(TOFD_SYSUSERS_TARGET)], 'ToF 服务账户创建失败'),
+        (['systemctl', 'enable', TOFD_TARGET.name], 'ToF 服务启用失败'),
+    )
+    for arguments, message in commands:
+        try:
+            result = subprocess.run(privileged_prefix() + arguments,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=35)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError('{}：{}'.format(message, error)) from error
+        if result.returncode:
+            detail = result.stderr.decode('utf-8', errors='replace').strip()
+            raise ValueError(message + ('：' + detail if detail else ''))
+
+
+def sync_fan_service(platform):
+    from fan_control import supported_configuration
+
+    config = supported_configuration(FAN_CONTROL_CONFIG, DEVICE_VERSION)
+    backend = 'unoq' if platform == 'UNOQ' else 'gpio'
+    if config is not None and config['backend'] == backend:
+        commands = (
+            (['systemctl', 'enable', FAN_SERVICE_TARGET.name], '风扇服务启用失败'),
+            (['systemctl', 'restart', FAN_SERVICE_TARGET.name], '风扇服务启动失败'),
+        )
+    else:
+        commands = ((['systemctl', 'disable', '--now', FAN_SERVICE_TARGET.name], '风扇服务停用失败'),)
+    for arguments, message in commands:
+        try:
+            result = subprocess.run(privileged_prefix() + arguments,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+        except (OSError, subprocess.SubprocessError) as error:
+            raise ValueError('{}：{}'.format(message, error)) from error
+        if result.returncode:
+            detail = result.stderr.decode('utf-8', errors='replace').strip()
+            raise ValueError(message + ('：' + detail if detail else ''))
+
+
 def sync_prompt_service():
     # The sound service is independent of robotd, so its low-battery warning
     # survives a robotd restart. Restart it to pick up the newly installed scripts.
@@ -1203,6 +1449,23 @@ def sync_prompt_service():
             raise ValueError('提示音服务安装失败' + (': ' + detail if detail else ''))
 
 
+def staged_update_archive(root, url):
+    location = urlsplit(url)
+    if location.scheme != 'file' or location.netloc not in ('', 'localhost'):
+        return None
+    archive = Path(url2pathname(location.path))
+    transaction = archive.parent.parent
+    # The updater owns this private directory until installation finishes.
+    # Keep copying for callers supplying unrelated local or network URLs.
+    if (transaction.parent != root or not transaction.name.startswith('.software-update-')
+            or transaction.is_symlink() or archive.parent.is_symlink() or archive.is_symlink()):
+        return None
+    info = transaction.stat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        return None
+    return archive
+
+
 def install(args):
     tag = 'v' + args.version
     channel = getattr(args, 'channel', 'main')
@@ -1211,15 +1474,16 @@ def install(args):
     elif channel != 'develop' or not development_release(args.version):
         raise ValueError('开发版格式为 0.1.0-dev.1.1')
     root = args.repo.resolve()
+    offline = getattr(args, 'offline', False)
+    if offline and (not args.base_url or urlsplit(args.base_url).scheme != 'file'):
+        raise ValueError('离线更新需要本地构建包')
     if os.uname().machine != 'aarch64':
         raise ValueError('运行包仅支持 ARM64 设备')
-    # Schema 1 packages contain the RK3566 services, camera launcher and RKNN runtime.
-    try:
-        compatible = DEVICE_COMPATIBLE.read_bytes()
-    except OSError as error:
-        raise ValueError('无法从设备树确认板型') from error
-    if b'rockchip,rk3566' not in compatible.split(b'\0'):
-        raise ValueError('运行包仅支持 RK3566 设备')
+    platform = device_platform(DEVICE_VERSION, DEVICE_COMPATIBLE)
+    if platform is None:
+        raise ValueError('无法从设备配置码或设备树确认板型')
+    names = assets_for(platform)
+    install_components = components_for(platform)
     if root != SYSTEMD_ROOT:
         raise ValueError('开机配置只支持安装目录：' + str(SYSTEMD_ROOT))
     ensure_robot_lock()
@@ -1233,8 +1497,9 @@ def install(args):
                     print('已清理上次中断的安装暂存文件')
         check_incomplete_version(root, args.version)
         main_revision, studio_revision = revisions(root)
-        require_release_branch(root, main_revision, channel)
-        check_camera_launcher(root)
+        if not offline and not getattr(args, 'source_verified', False):
+            require_release_branch(root, main_revision, channel)
+        check_camera_launcher(root, platform)
         check_obsolete_media_metadata(root)
         check_obsolete_debug_programs(root)
         with exclusive_lock(ROBOT_LOCK):
@@ -1246,24 +1511,32 @@ def install(args):
             write_journal(stage, state)
             source_base = release_download_base(root, args.base_url)
             base = source_base.rstrip('/') + '/' + quote(tag, safe='') + '/'
-            manifest_path, signature_path = stage / MANIFEST_NAME, stage / SIGNATURE_NAME
-            download(base + MANIFEST_NAME, manifest_path, 64 * 1024)
-            download(base + SIGNATURE_NAME, signature_path, 4096)
+            manifest_path, signature_path = stage / names['manifest'], stage / names['signature']
+            download(base + names['manifest'], manifest_path, 64 * 1024)
+            download(base + names['signature'], signature_path, 4096)
             verify_signature(root / PUBLIC_KEY, manifest_path, signature_path)
             manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
-            validate_manifest(manifest, tag)
+            validate_manifest(manifest, tag, platform)
             if (main_revision, studio_revision) != (manifest['source_revision'], manifest['studio_revision']):
                 raise ValueError('源码版本与发布包不一致，请先检出发布标签并更新子模块')
-            sources = ((BLUETOOTH_SIXAXIS_SOURCE, BLUETOOTH_SIXAXIS_TARGET, 0o644),
-                       (BLUETOOTH_TRUST_SOURCE, BLUETOOTH_TRUST_TARGET, 0o755),
-                       (USBMOUNT_GUARD_SOURCE, USBMOUNT_GUARD_TARGET, 0o755),
-                       (USBMOUNT_DROPIN_SOURCE, USBMOUNT_DROPIN_TARGET, 0o644),
-                       (SYSTEMD_SOURCE, SYSTEMD_DROPIN, 0o644),
-                       (PADD_SOURCE, PADD_DROPIN, 0o644),
-                       (WEBPADD_SOURCE, WEBPADD_DROPIN, 0o644),
-                       (PROMPT_SERVICE_SOURCE, PROMPT_SERVICE_TARGET, 0o644),
+            tofd_source = TOFD_UNOQ_SOURCE if platform == 'UNOQ' else TOFD_SOURCE
+            fan_source = FAN_SERVICE_UNOQ_SOURCE if platform == 'UNOQ' else FAN_SERVICE_SOURCE
+            sources = ((tofd_source, TOFD_TARGET, 0o644),
+                       (TOFD_SYSUSERS_SOURCE, TOFD_SYSUSERS_TARGET, 0o644),
+                       (fan_source, FAN_SERVICE_TARGET, 0o644),
                        (LOGIN_HEADER_SOURCE, LOGIN_HEADER_TARGET, 0o755),
                        (LOGIN_HELP_SOURCE, LOGIN_HELP_TARGET, 0o755))
+            if platform == 'RK3566':
+                sources += (
+                    (BLUETOOTH_SIXAXIS_SOURCE, BLUETOOTH_SIXAXIS_TARGET, 0o644),
+                    (BLUETOOTH_TRUST_SOURCE, BLUETOOTH_TRUST_TARGET, 0o755),
+                    (USBMOUNT_GUARD_SOURCE, USBMOUNT_GUARD_TARGET, 0o755),
+                    (USBMOUNT_DROPIN_SOURCE, USBMOUNT_DROPIN_TARGET, 0o644),
+                    (SYSTEMD_SOURCE, SYSTEMD_DROPIN, 0o644),
+                    (PADD_SOURCE, PADD_DROPIN, 0o644),
+                    (WEBPADD_SOURCE, WEBPADD_DROPIN, 0o644),
+                    (PROMPT_SERVICE_SOURCE, PROMPT_SERVICE_TARGET, 0o644),
+                )
             system_files = tuple((target, git_blob(root, manifest['source_revision'], source), mode)
                                  for source, target, mode in sources)
             if any(not content or len(content) > 64 * 1024 for _, content, _ in system_files):
@@ -1274,26 +1547,32 @@ def install(args):
                 raise ValueError('当前硬件版本低于运行包要求')
             if version(device['image_version']) < version(manifest['min_image_version']):
                 raise ValueError('当前镜像版本低于运行包要求')
-            archive = stage / ARCHIVE_NAME
-            print('正在下载运行包（{} 字节）'.format(manifest['size']), flush=True)
-            download(base + ARCHIVE_NAME, archive, manifest['size'], manifest['size'], progress=True)
+            archive_url = base + manifest['archive']
+            archive = staged_update_archive(root, archive_url)
+            if archive is not None:
+                if not archive.is_file() or archive.stat().st_size != manifest['size']:
+                    raise ValueError('运行包大小与发布清单不一致')
+            else:
+                archive = stage / manifest['archive']
+                print('正在下载运行包（{} 字节）'.format(manifest['size']), flush=True)
+                download(archive_url, archive, manifest['size'], manifest['size'], progress=True)
             if digest_file(archive) != manifest['sha256']:
                 raise ValueError('运行包 SHA-256 不匹配')
-            unpack(archive, stage)
-            fingerprints = {name: fingerprint(stage / 'payload' / name) for name in INSTALL_COMPONENTS}
+            unpack(archive, stage, platform, manifest['source_revision'])
+            fingerprints = {name: fingerprint(stage / 'payload' / name) for name in install_components}
             with exclusive_lock(ROBOT_LOCK):
                 check_processes()
                 check_incomplete_version(root, args.version)
                 if revisions(root) != (manifest['source_revision'], manifest['studio_revision']):
                     raise ValueError('源码版本在安装期间发生变化')
-                check_camera_launcher(root)
+                check_camera_launcher(root, platform)
                 check_obsolete_media_metadata(root)
                 check_obsolete_debug_programs(root)
                 state['status'] = 'applying'
                 write_journal(stage, state)
                 write_marker(root, stage, manifest, 'installing')
                 installed = []
-                for name in INSTALL_COMPONENTS:
+                for name in install_components:
                     source = stage / 'payload' / name
                     if name == OBJECT_MODEL:
                         if not install_missing_file(root, source, root / name):
@@ -1308,10 +1587,13 @@ def install(args):
                     if fingerprint(root / name) != fingerprints[name]:
                         raise ValueError('安装后文件校验失败：' + name)
                 remove_obsolete_media_metadata(root)
-                smoke(root)
-                sync_camera_launcher(root, stage)
+                smoke(root, platform)
+                sync_camera_launcher(root, stage, platform)
                 sync_system_files(system_files)
-                sync_prompt_service()
+                enable_tofd_service()
+                sync_fan_service(platform)
+                if platform == 'RK3566':
+                    sync_prompt_service()
                 remove_obsolete_debug_programs(root)
                 write_marker(root, stage, manifest, 'installed')
                 state['status'] = 'committed'
@@ -1331,8 +1613,10 @@ def main():
     commands = parser.add_subparsers(dest='command', required=True)
     make = commands.add_parser('package', help='打包并签名 ARM64 运行文件')
     make.add_argument('--version', required=True)
+    make.add_argument('--platform', choices=('RK3566', 'UNOQ'), default='RK3566')
     make.add_argument('--repo', type=Path, default=ROOT)
-    make.add_argument('--binaries', type=Path, required=True)
+    make.add_argument('--binaries', type=Path, required=True,
+                      help='存放当前源码构建的程序，含 robotd、padd、robotctl、webpadd、tofd 和 mediad；UNO Q 还需 object-gpu-runner')
     make.add_argument('--web-build', type=Path, required=True)
     make.add_argument('--runtime-assets', type=Path, required=True)
     make.add_argument('--signing-key', type=Path, required=True)
@@ -1343,6 +1627,8 @@ def main():
     apply.add_argument('--version', required=True)
     apply.add_argument('--repo', type=Path, default=ROOT)
     apply.add_argument('--base-url', help='Override the release download base URL')
+    apply.add_argument('--offline', action='store_true', help=argparse.SUPPRESS)
+    apply.add_argument('--source-verified', action='store_true', help=argparse.SUPPRESS)
     apply.add_argument('--channel', choices=('main', 'develop'), default='main')
     args = parser.parse_args()
     try:

@@ -48,6 +48,31 @@ bool feedback_extended = false;
 // The expansion board uses D18 to select the transmit path. D18 is PC1 on UNO Q.
 constexpr uint32_t direction_pin = LL_GPIO_PIN_1;
 
+#ifdef WONDERDUCK_EXP_B
+constexpr uint32_t fan_pin = LL_GPIO_PIN_9;  // PC9, active-high low-side switch.
+constexpr int64_t fan_off_lease_ms = 8000;
+K_MUTEX_DEFINE(fan_mutex);
+int64_t fan_off_until = 0;
+
+bool set_fan(bool enabled) {
+    k_mutex_lock(&fan_mutex, K_FOREVER);
+    fan_off_until = enabled ? 0 : k_uptime_get() + fan_off_lease_ms;
+    if (enabled) LL_GPIO_SetOutputPin(GPIOC, fan_pin);
+    else LL_GPIO_ResetOutputPin(GPIOC, fan_pin);
+    k_mutex_unlock(&fan_mutex);
+    return enabled;
+}
+
+void service_fan() {
+    k_mutex_lock(&fan_mutex, K_FOREVER);
+    if (fan_off_until && k_uptime_get() >= fan_off_until) {
+        LL_GPIO_SetOutputPin(GPIOC, fan_pin);
+        fan_off_until = 0;
+    }
+    k_mutex_unlock(&fan_mutex);
+}
+#endif
+
 void enable_router_fifo() {
     if (bridge_baud < 2000000) return;
     ARDUINO_ROUTER_SERIAL.begin(bridge_baud);
@@ -281,6 +306,17 @@ Bytes tof_transfer(Bytes request, uint8_t read_length) {
     }
     return reply;
 }
+
+Bytes multizone_tof_transfer(uint8_t channel, Bytes request, uint8_t read_length) {
+    if (request.size() < 2 || request.size() > max_i2c_bytes || read_length > max_i2c_bytes) {
+        return {};
+    }
+    Bytes reply(read_length + 1, 0);
+    if (!TofI2c::transfer_channel(channel, request.data(), request.size(), reply.data() + 1, read_length)) {
+        return {};
+    }
+    return reply;
+}
 }
 
 Bytes make_feedback_request(uint8_t address, uint8_t length) {
@@ -295,6 +331,12 @@ Bytes make_feedback_request(uint8_t address, uint8_t length) {
 
 void setup() {
     init_servo_bus();
+#ifdef WONDERDUCK_EXP_B
+    // Fan runs from startup and if the Linux fan controller stops renewing its lease.
+    LL_GPIO_SetOutputPin(GPIOC, fan_pin);
+    LL_GPIO_SetPinOutputType(GPIOC, fan_pin, LL_GPIO_OUTPUT_PUSHPULL);
+    LL_GPIO_SetPinMode(GPIOC, fan_pin, LL_GPIO_MODE_OUTPUT);
+#endif
     k_mutex_init(&bus_mutex);
     k_mutex_init(&feedback_mutex);
     k_sem_init(&feedback_start, 0, 1);
@@ -303,8 +345,10 @@ void setup() {
     extended_feedback_request = make_feedback_request(40, 28);
     k_thread_create(&feedback_thread, feedback_stack, K_THREAD_STACK_SIZEOF(feedback_stack),
                     feedback_acquire, nullptr, nullptr, nullptr, 6, 0, K_NO_WAIT);
+#ifndef WONDERDUCK_EXP_B
     HeadImuI2c::begin();
     TofI2c::begin();
+#endif
     enable_router_fifo();
     if (Bridge.begin(bridge_baud)) {
         Bridge.provide("wonderduck/version", +[]() -> int { return 1; });
@@ -328,8 +372,12 @@ void setup() {
             k_mutex_unlock(&feedback_mutex);
             return sequence;
         });
+#ifdef WONDERDUCK_EXP_B
+        Bridge.provide("wonderduck/fan", set_fan);
+#else
         Bridge.provide("wonderduck/head_imu", head_imu_transfer);
         Bridge.provide("wonderduck/tof", tof_transfer);
+        Bridge.provide("wonderduck/tof_multizone", multizone_tof_transfer);
         Bridge.provide("wonderduck/i2c_probe", +[]() -> Bytes {
             Bytes result(3);
             HeadImuI2c::probe(result.data());
@@ -339,10 +387,14 @@ void setup() {
         Bridge.provide("wonderduck/tof_channels", +[](uint8_t address) -> int {
             return TofI2c::probe_channels(address);
         });
+#endif
     }
     asm volatile("nop" ::: "memory");
 }
 
 void loop() {
+#ifdef WONDERDUCK_EXP_B
+    service_fan();
+#endif
     k_msleep(20);
 }

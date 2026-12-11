@@ -1,0 +1,3 @@
+SUBSYSTEM=="i2c-dev", KERNEL=="i2c-*", KERNELS=="4a80000.i2c", GROUP="arduino", SYMLINK+="i2c-wonderduck-head"
+SUBSYSTEM=="i2c-dev", KERNEL=="i2c-*", ENV{DEVPATH}=="*/i2c-wonderduck-exp-b/*", ATTR{name}=="i2c-*-mux (chan_id 0)", GROUP="arduino", SYMLINK+="i2c-wonderduck-exp-b-0"
+SUBSYSTEM=="i2c-dev", KERNEL=="i2c-*", ENV{DEVPATH}=="*/i2c-wonderduck-exp-b/*", ATTR{name}=="i2c-*-mux (chan_id 1)", GROUP="arduino", SYMLINK+="i2c-wonderduck-exp-b-1"

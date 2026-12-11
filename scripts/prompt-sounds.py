@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 
 from network_announcement import NetworkAnnouncements
 
@@ -71,16 +72,6 @@ def audio_settings(path):
                 except (SyntaxError, ValueError):
                     pass
     return device, enabled
-
-
-def claim_startup(path):
-    """One startup attempt per system boot, including across service restarts."""
-    try:
-        descriptor = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    except FileExistsError:
-        return False
-    os.close(descriptor)
-    return True
 
 
 def warning_marker_state(path):
@@ -436,7 +427,7 @@ class PromptService:
                 pass
         try:
             self.startup_played = startup_marker.read_text(encoding="ascii").strip()
-        except OSError as error:
+        except (OSError, UnicodeError) as error:
             self.startup_played = None
             if not isinstance(error, FileNotFoundError):
                 print(f"Cannot read startup sound state: {error}", file=sys.stderr, flush=True)
@@ -449,6 +440,10 @@ class PromptService:
         self.child_started = 0.0
         self.child_timeout = PLAYER_TIMEOUT
         self.network = None
+        self.network_played = None
+        self.network_startup_pending = False
+        self.network_startup_generation = None
+        self.child_network_instance = None
         self.pending_network = None
         self.next_network = 0.0
         self.next_poll = 0.0
@@ -476,14 +471,19 @@ class PromptService:
             return
         self.startup_instance = None
         self.startup_pending = False
-        if instance is None or instance == self.startup_played:
+        self.network_startup_pending = False
+        self.network_startup_generation = None
+        if instance is None:
             return
         status = robot_result(self.socket_path, "robot.health")
         if status and status.get("healthy") is True and robot_instance(self.socket_path) == instance:
             self.startup_instance = instance
-            self.startup_pending = True
-            self.startup_deadline = now + 30.0
-            self.next_startup = now
+            if instance != self.startup_played:
+                self.startup_pending = True
+                self.startup_deadline = now + 30.0
+                self.next_startup = now
+            if self.network is not None and instance != self.network_played:
+                self.network_startup_pending = True
 
     def mark_startup_played(self, instance, now):
         self.startup_played = instance
@@ -494,6 +494,16 @@ class PromptService:
         except OSError as error:
             self.warn(f"Cannot save startup sound state: {error}", now)
         print(f"Startup sound played for robotd instance {instance}", flush=True)
+
+    def mark_network_played(self, instance, now):
+        self.network_played = instance
+        try:
+            marker = self.network.marker
+            temporary = marker.with_name("." + marker.name + ".tmp")
+            temporary.write_text(instance + "\n", encoding="ascii")
+            os.replace(str(temporary), str(marker))
+        except OSError as error:
+            self.warn(f"Cannot save network speech state: {error}", now)
 
     def sync_warning_marker(self, now):
         try:
@@ -557,6 +567,13 @@ class PromptService:
                     self.next_volume_retry = now + VOLUME_RETRY
 
     def launch(self, kind, now):
+        if kind == "network":
+            try:
+                self.pending_network = self.network.refresh_language(self.pending_network)
+            except (OSError, ValueError, EOFError, wave.Error) as error:
+                self.warn("Cannot prepare network announcement: {}".format(error), now)
+                self.next_network = now + PROMPT_INTERVAL
+                return
         try:
             descriptor = acquire_speaker(OUTPUT_LOCK)
         except OSError as error:
@@ -615,6 +632,7 @@ class PromptService:
         self.child_kind, self.child_started = kind, now
         self.child_timeout = timeout
         self.child_startup_instance = self.startup_instance if kind == "startup" else None
+        self.child_network_instance = self.startup_instance if kind == "network" else None
 
     def finish_child(self, now):
         if self.child is None:
@@ -647,12 +665,14 @@ class PromptService:
                 if instance == self.startup_instance:
                     self.startup_pending = False
             elif kind == "network":
-                if self.pending_network is not None and self.pending_network[1]:
-                    try:
-                        claim_startup(self.network.marker)
-                    except OSError as error:
-                        self.warn("Cannot save network speech state: {}".format(error), now)
+                if (self.pending_network is not None and self.pending_network[1]
+                        and self.child_network_instance is not None):
+                    self.mark_network_played(self.child_network_instance, now)
+                    if self.child_network_instance == self.startup_instance:
+                        self.network_startup_pending = False
+                        self.network_startup_generation = None
                 self.pending_network = None
+                print("Network announcement played", flush=True)
             else:
                 # Successful, uncontended starts are spaced by five seconds.
                 self.next_warning = started + PROMPT_INTERVAL
@@ -705,6 +725,19 @@ class PromptService:
             self.launch("low_battery", now)
             return
         if self.network is not None:
+            if (self.network_startup_generation is not None
+                    and self.network_startup_generation != self.network.current_generation()
+                    and self.network_played != self.startup_instance):
+                # A newer switch superseded the startup request. Request the
+                # new network and let the worker wait for that transition.
+                self.network_startup_generation = None
+                self.network_startup_pending = True
+            if self.network_startup_pending:
+                try:
+                    self.network_startup_generation = self.network.queue_current() or None
+                    self.network_startup_pending = False
+                except queue.Full:
+                    self.warn("Network announcement queue is full; retrying", now)
             if self.pending_network is None:
                 try:
                     self.pending_network = self.network.ready.get_nowait()
@@ -715,12 +748,20 @@ class PromptService:
                 if (not self.network.automatic_enabled()
                         or (generation is not None and generation != self.network.current_generation())):
                     self.pending_network = None
-            if self.pending_network is not None and now >= self.next_network:
+            if (self.pending_network is not None and now >= self.next_network
+                    and (not self.pending_network[1] or self.startup_instance is not None)):
                 self.launch("network", now)
 
     def run(self):
         if self.audio_enabled:
             self.network = NetworkAnnouncements()
+            try:
+                # An empty marker is from an older release and has no instance
+                # identity, so one announcement for this instance is still due.
+                self.network_played = self.network.marker.read_text(encoding="ascii").strip() or None
+            except (OSError, UnicodeError) as error:
+                if not isinstance(error, FileNotFoundError):
+                    self.warn("Cannot read network speech state: {}".format(error), time.monotonic())
             self.network.start()
         try:
             while not self.stopping:

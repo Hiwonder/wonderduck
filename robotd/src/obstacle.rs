@@ -131,16 +131,27 @@ impl Shared {
         if !(MIN_DISTANCE_MM..=MAX_DISTANCE_MM).contains(&reference_mm) {
             return Err("实际距离须在 2 至 250 cm 之间");
         }
-        let path = self.calibration_path.lock().map_err(|_| "无法保存 ToF 校准")?;
-        let Some(path) = path.as_deref() else {
-            return Err("无法保存 ToF 校准");
-        };
         let reading = self.reading.load();
         let distance = reading.as_deref().filter(|_| self.sensor_enabled)
             .and_then(|reading| Self::reading_frame(reading, proto::clock::monotonic_ns()))
             .and_then(|(distance, _)| distance)
             .ok_or("当前没有有效的 ToF 距离，请放好物体后重试")?;
         let offset = reference_mm as i32 - distance as i32;
+        self.set_offset(offset)
+    }
+
+    pub fn offset(&self) -> i32 {
+        self.offset_mm.load(Ordering::Relaxed)
+    }
+
+    pub fn set_offset(&self, offset: i32) -> Result<(), &'static str> {
+        if !(-MAX_OFFSET_MM..=MAX_OFFSET_MM).contains(&offset) {
+            return Err("ToF 校准偏差超出允许范围");
+        }
+        let path = self.calibration_path.lock().map_err(|_| "无法保存 ToF 校准")?;
+        let Some(path) = path.as_deref() else {
+            return Err("无法保存 ToF 校准");
+        };
         let pending = path.with_extension("tof-offset-mm.tmp");
         let write = || -> io::Result<()> {
             let mut file = fs::File::create(&pending)?;
@@ -391,6 +402,10 @@ mod tests {
         assert!(shared.calibrate(200).is_err());
         let restarted = Shared::new(true, &config);
         assert_eq!(restarted.offset_mm.load(Ordering::Relaxed), 27);
+        restarted.set_offset(-42).unwrap();
+        assert_eq!(restarted.offset(), -42);
+        assert!(restarted.set_offset(MAX_OFFSET_MM + 1).is_err());
+        assert_eq!(Shared::new(true, &config).offset(), -42);
         fs::remove_file(config.with_extension("tof-offset-mm")).unwrap();
     }
 }
