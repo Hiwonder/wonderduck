@@ -28,9 +28,9 @@ or an unreadable thermal zone keep the fan on.
 
 V1.0 ties physical 40-pin header pin 16 (`GPIO2_C3`) directly to ground.  V1.1
 repurposes that pin as `FAN_CTRL`.  There is no board-revision ID, so software
-cannot safely auto-detect the difference.  Never install the GPIO backend on
-V1.0; the explicit `rk3566-exp-v1.1` installer target is the hardware-presence
-marker.
+cannot safely auto-detect the difference. RK3566 fan control requires a
+`1.x.1` hardware version in `/etc/robot/device-version.json` and an explicit
+configuration matching the board wiring.
 
 ## Installation
 

@@ -1415,12 +1415,18 @@ def enable_tofd_service():
             raise ValueError(message + ('：' + detail if detail else ''))
 
 
-def sync_fan_service():
-    # The unit is installed on both platforms, but starts only on boards whose
-    # /etc/robot/fan-control.json explicitly identifies a fan-capable revision.
-    commands = ((['systemctl', 'enable', FAN_SERVICE_TARGET.name], '风扇服务启用失败'),)
-    if FAN_CONTROL_CONFIG.is_file():
-        commands += ((['systemctl', 'restart', FAN_SERVICE_TARGET.name], '风扇服务启动失败'),)
+def sync_fan_service(platform):
+    from fan_control import supported_configuration
+
+    config = supported_configuration(FAN_CONTROL_CONFIG, DEVICE_VERSION)
+    backend = 'unoq' if platform == 'UNOQ' else 'gpio'
+    if config is not None and config['backend'] == backend:
+        commands = (
+            (['systemctl', 'enable', FAN_SERVICE_TARGET.name], '风扇服务启用失败'),
+            (['systemctl', 'restart', FAN_SERVICE_TARGET.name], '风扇服务启动失败'),
+        )
+    else:
+        commands = ((['systemctl', 'disable', '--now', FAN_SERVICE_TARGET.name], '风扇服务停用失败'),)
     for arguments, message in commands:
         try:
             result = subprocess.run(privileged_prefix() + arguments,
@@ -1585,7 +1591,7 @@ def install(args):
                 sync_camera_launcher(root, stage, platform)
                 sync_system_files(system_files)
                 enable_tofd_service()
-                sync_fan_service()
+                sync_fan_service(platform)
                 if platform == 'RK3566':
                     sync_prompt_service()
                 remove_obsolete_debug_programs(root)
