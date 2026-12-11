@@ -95,12 +95,12 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 
 use control::{Controller, Driving, SkillTuning, Tuning};
-use intents::Intents;
+use intents::{Intents, ShutdownAction};
 use params::{BusProtocol, Mode, Params, Slot};
 
 /// What to do when the shutdown sequence completes. Injected so the tests can observe the
-/// call instead of powering off the machine running them.
-type PowerOff = Arc<dyn Fn() + Send + Sync>;
+/// requested action without changing the host's power state.
+type SystemShutdown = Arc<dyn Fn(ShutdownAction) + Send + Sync>;
 
 /// Model API version this build implements (`updater-design.md` §5.5). Bump when the
 /// sensor-input / actuator-output contract a model sees changes.
@@ -1813,14 +1813,16 @@ async fn run_robotd() -> ExitCode {
         None => (None, None),
     };
 
-    // The real thing. `setsid` detaches the command from this process's cgroup, so the
-    // poweroff proceeds while systemd is busy killing robotd itself.
-    let poweroff: PowerOff = Arc::new(|| {
-        let result = std::process::Command::new("setsid")
-            .args(["sh", "-c", "systemctl poweroff"])
+    let system_shutdown: SystemShutdown = Arc::new(|action| {
+        let command = match action {
+            ShutdownAction::PowerOff => "poweroff",
+            ShutdownAction::Reboot => "reboot",
+        };
+        let result = std::process::Command::new("systemctl")
+            .args(["--no-block", command])
             .spawn();
         if let Err(e) = result {
-            tracing::error!(error = %e, "cannot power off");
+            tracing::error!(error = %e, ?action, "cannot start system shutdown");
         }
     });
 
@@ -1829,7 +1831,7 @@ async fn run_robotd() -> ExitCode {
         &params,
         Arc::clone(&state),
         Arc::clone(&intents),
-        poweroff,
+        system_shutdown,
         record_sender,
     ) {
         Ok(handle) => handle,
@@ -2194,7 +2196,7 @@ fn spawn_control_thread(
     params: &Params,
     state: Arc<RobotState>,
     intents: Arc<Intents>,
-    poweroff: PowerOff,
+    system_shutdown: SystemShutdown,
     recorder: Option<record::RecordSender>,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
     let period = params.period();
@@ -2257,7 +2259,7 @@ fn spawn_control_thread(
                     params_path,
                     policy_overrides,
                     period,
-                    poweroff,
+                    system_shutdown,
                     recorder.clone(),
                     None,
                 ));
@@ -2278,7 +2280,7 @@ fn spawn_control_thread(
                     params_path,
                     policy_overrides,
                     period,
-                    poweroff,
+                    system_shutdown,
                     recorder.clone(),
                     None,
                 ));
@@ -2336,7 +2338,7 @@ fn spawn_control_thread(
                         params_path,
                         policy_overrides,
                         period,
-                        poweroff,
+                        system_shutdown,
                         recorder,
                         motion_cpu::MotionCpuFloor::configured(),
                     )
@@ -4508,7 +4510,7 @@ async fn control_loop<T: RobotIo>(
     // Startup overrides stay in force for `robot.loadPolicy` and config reloads.
     policy_overrides: PolicyOverrides,
     period: Duration,
-    poweroff: PowerOff,
+    system_shutdown: SystemShutdown,
     recorder: Option<record::RecordSender>,
     mut motion_cpu: Option<motion_cpu::MotionCpuFloor>,
 ) {
@@ -4738,10 +4740,10 @@ async fn control_loop<T: RobotIo>(
     // bus pressure the spasms investigation taught this loop not to add.
     let mut odometry = odometry::Odometry::alpha();
 
-    // The sit-then-power-off sequence: the policy sits, then `shutdown_rest` eases the joints
+    // The system shutdown sequence: the policy sits, then `shutdown_rest` eases the joints
     // into the rest pose before torque is cut.
     let mut shutdown_sit: Option<Instant> = None;
-    let mut shutdown_power_off = true;
+    let mut shutdown_action = Some(ShutdownAction::PowerOff);
     let mut shutdown_rest: Option<RestMotion> = None;
     let mut rest_action = None;
     let mut rest_sit_remaining = Duration::ZERO;
@@ -6102,11 +6104,11 @@ async fn control_loop<T: RobotIo>(
             Some(PowerRequest::Relax) => {
                 drop(power_guard.take());
                 intents.cancel_pending_rest();
-                if !shutdown_power_off {
+                if shutdown_action.is_none() {
                     intents.finish_rest(false);
                     shutdown_sit = None;
                     shutdown_rest = None;
-                    shutdown_power_off = true;
+                    shutdown_action = Some(ShutdownAction::PowerOff);
                     rest_action = None;
                 }
                 match safety.set_torque(false) {
@@ -6159,10 +6161,10 @@ async fn control_loop<T: RobotIo>(
             if let Some(controller) = controller.as_mut() {
                 controller.forget();
             }
-            if !shutdown_power_off {
+            if shutdown_action.is_none() {
                 shutdown_sit = None;
                 shutdown_rest = None;
-                shutdown_power_off = true;
+                shutdown_action = Some(ShutdownAction::PowerOff);
             }
         }
 
@@ -6380,15 +6382,15 @@ async fn control_loop<T: RobotIo>(
         }
 
         let battery_v = f64::from_bits(state.battery_v.load(Ordering::Relaxed));
-        // Latch a power-off requested during a rest until the rest has ended.
+        // Latch a system shutdown requested during a rest until the rest has ended.
         let (shutdown, rest) = if !powered_off && shutdown_sit.is_none()
             && state.exit_sit.load(Ordering::Acquire) == 0 {
             (intents.take_shutdown(), intents.take_rest())
         } else {
-            (false, false)
+            (None, false)
         };
         if coordinated_tracker.arrival_action_running()
-            && (shutdown || rest || state.exit_sit.load(Ordering::Acquire) != 0)
+            && (shutdown.is_some() || rest || state.exit_sit.load(Ordering::Acquire) != 0)
         {
             cancel_arrival_skill(controller.as_mut(), &mut coordinated_unwritten_sit);
             coordinated_tracker.reset();
@@ -6396,7 +6398,7 @@ async fn control_loop<T: RobotIo>(
             tracing::warn!("coordinated arrival action cancelled for shutdown or rest");
         }
         let mut release_rest = None;
-        if rest && shutdown {
+        if rest && shutdown.is_some() {
             intents.finish_rest(false);
         } else if rest {
             if bringup == Bringup::Limp {
@@ -6427,7 +6429,7 @@ async fn control_loop<T: RobotIo>(
                         controller.cancel_scripted_actions();
                         controller.begin_shutdown_sit();
                         shutdown_sit = Some(tick_start);
-                        shutdown_power_off = false;
+                        shutdown_action = None;
                         tracing::info!("rest: entering seated pose");
                     }
                     Err(error) => {
@@ -6440,7 +6442,7 @@ async fn control_loop<T: RobotIo>(
                 intents.finish_rest(false);
             }
         }
-        if shutdown {
+        if let Some(action) = shutdown {
             // A shutdown can arrive on IPC after this tick's session check.  No
             // individual status reply is outstanding here: finish the journal
             // before the shutdown can issue torque or position commands.
@@ -6455,13 +6457,13 @@ async fn control_loop<T: RobotIo>(
                 }
                 status_session_open = false;
             }
-            shutdown_power_off = true;
+            shutdown_action = Some(action);
             let can_sit = snapshot.enabled
                 && bringup == Bringup::Ready
                 && !safety.fallen()
                 && controller.as_ref().is_some_and(|c| c.has_sitstand());
             if can_sit {
-                tracing::warn!("shutdown: sitting down before power off");
+                tracing::warn!(?action, "shutdown: sitting down before system shutdown");
                 // Goodbye peck; non-blocking — it plays out during the sit.
                 if let Some(voice) = voice.as_mut() {
                     voice.play("peck", false);
@@ -6472,9 +6474,9 @@ async fn control_loop<T: RobotIo>(
                     .begin_shutdown_sit();
                 shutdown_sit = Some(tick_start);
             } else {
-                tracing::warn!("shutdown: cutting torque and powering off");
+                tracing::warn!(?action, "shutdown: cutting torque before system shutdown");
                 cut_torque_before_poweroff(&mut safety);
-                // Goodbye peck; blocking, so it is heard before the poweroff kills this
+                // Goodbye peck; blocking, so it is heard before systemd stops this
                 // process's cgroup. The one deliberate block in the loop, on its last tick.
                 if let Some(voice) = voice.as_mut() {
                     voice.play("peck", true);
@@ -6482,7 +6484,7 @@ async fn control_loop<T: RobotIo>(
                 intents.set_enabled(false);
                 bringup = Bringup::Limp;
                 powered_off = true;
-                poweroff();
+                system_shutdown(action);
             }
         }
         let shutdown_sit_hold = controller.as_ref().map_or(SHUTDOWN_SIT, |c| {
@@ -6544,7 +6546,7 @@ async fn control_loop<T: RobotIo>(
                 playback.advance(tick_start);
             }
             let interruption = match shutdown_rest.as_ref() {
-                _ if shutdown_power_off => None,
+                _ if shutdown_action.is_some() => None,
                 _ if bringup != Bringup::Ready => Some("robot is no longer ready"),
                 _ if sensors.is_none() => Some("lost control feedback"),
                 Some(_) => None,
@@ -6561,7 +6563,7 @@ async fn control_loop<T: RobotIo>(
                 tracing::warn!(phase, reason, ?bringup, "rest: motion interrupted");
                 release_rest = Some(false);
             } else {
-                let sit_complete = if shutdown_power_off {
+                let sit_complete = if shutdown_action.is_some() {
                     tick_start.duration_since(started) >= shutdown_sit_hold
                 } else {
                     rest_sit_remaining.is_zero()
@@ -6569,7 +6571,7 @@ async fn control_loop<T: RobotIo>(
                 match shutdown_rest.as_ref() {
                     None if sit_complete => {
                         let gain = safety.gain().unwrap_or(policy_cfg.gain);
-                        if !shutdown_power_off {
+                        if shutdown_action.is_none() {
                             // Hand off at the last sit target while the servos still have torque.
                             intents.set_enabled(false);
                             snapshot.enabled = false;
@@ -6582,17 +6584,18 @@ async fn control_loop<T: RobotIo>(
                             RestMotion::Ramp(RestRamp { from: last_targets, gain, since: tick_start })
                         });
                     }
-                    Some(rest) if rest.done(tick_start) && !shutdown_power_off => {
-                        tracing::info!("rest: movement complete, releasing all servos");
-                        release_rest = Some(true);
-                    }
                     Some(rest) if rest.done(tick_start) => {
-                        tracing::warn!("at rest: cutting torque and powering off");
-                        cut_torque_before_poweroff(&mut safety);
-                        intents.set_enabled(false);
-                        bringup = Bringup::Limp;
-                        powered_off = true;
-                        poweroff();
+                        if let Some(action) = shutdown_action {
+                            tracing::warn!(?action, "at rest: cutting torque before system shutdown");
+                            cut_torque_before_poweroff(&mut safety);
+                            intents.set_enabled(false);
+                            bringup = Bringup::Limp;
+                            powered_off = true;
+                            system_shutdown(action);
+                        } else {
+                            tracing::info!("rest: movement complete, releasing all servos");
+                            release_rest = Some(true);
+                        }
                     }
                     _ => {}
                 }
@@ -6619,7 +6622,7 @@ async fn control_loop<T: RobotIo>(
             was_driving = false;
             shutdown_sit = None;
             shutdown_rest = None;
-            shutdown_power_off = true;
+            shutdown_action = Some(ShutdownAction::PowerOff);
             rest_action = None;
             if let Some(controller) = controller.as_mut() {
                 controller.forget();
@@ -7065,7 +7068,7 @@ async fn control_loop<T: RobotIo>(
         // stop it: the policy keeps going and the humans stay in charge.
         let exit_policy_driving = exit_sit_started.is_some()
             && state.exit_sit.load(Ordering::Acquire) == EXIT_SIT_RUNNING;
-        let rest_sitting = shutdown_sit.is_some() && !shutdown_power_off && shutdown_rest.is_none();
+        let rest_sitting = shutdown_sit.is_some() && shutdown_action.is_none() && shutdown_rest.is_none();
         let policy_enabled_for_tick = snapshot.enabled || exit_policy_driving || rest_sitting;
         if shutdown_sit.is_some() || shutdown_rest.is_some() || powered_off
             || state.exit_sit.load(Ordering::Acquire) != 0
@@ -8933,6 +8936,7 @@ fn is_motion_intent(call: &proto::Call) -> bool {
         | proto::Call::RobotSound(_)
         | proto::Call::RobotSoundClip(_)
         | proto::Call::RobotShutdown
+        | proto::Call::RobotReboot
         | proto::Call::RobotLoadPolicy(_) | proto::Call::RobotReloadPolicies
         | proto::Call::RobotSetSkill(_) | proto::Call::RobotRemoveSkill(_))
 }
@@ -9091,7 +9095,7 @@ async fn handle_session(
         let transition_blocked = state.human_control.lock().maintenance_transition_blocked();
         if transition_blocked && call.as_ref().is_ok_and(|call| {
             (is_motion_intent(call) && !matches!(call, proto::Call::RobotStop
-                | proto::Call::RobotShutdown | proto::Call::RobotSound(_) | proto::Call::RobotSoundClip(_)))
+                | proto::Call::RobotShutdown | proto::Call::RobotReboot | proto::Call::RobotSound(_) | proto::Call::RobotSoundClip(_)))
                 || matches!(call, proto::Call::RobotLowVoltageRearm)
                 || matches!(call, proto::Call::RobotHumanControl(params)
                     if matches!(params.action, proto::HumanControlAction::PersonFollowHome
@@ -9748,15 +9752,20 @@ async fn handle_session(
                     intents.cancel_maze();
                     clear_human_intents(&intents);
                     request.id.clone().map(|id| proto::Response::ok(Some(id), &proto::IntentResult::accepted()))
-                } else if matches!(call, proto::Call::RobotShutdown) {
-                    // A confirmed power-off is global, including while tracking owns motion.
+                } else if matches!(call, proto::Call::RobotShutdown | proto::Call::RobotReboot) {
+                    // A confirmed system shutdown is global, including while tracking owns motion.
                     guard.emergency_stop();
                     intents.cancel_head_tracking();
                     intents.cancel_motion_tracking();
                     intents.cancel_coordinated_tracking();
                     intents.cancel_maze();
                     clear_human_intents(&intents);
-                    intents.request_confirmed_shutdown();
+                    let action = if matches!(call, proto::Call::RobotReboot) {
+                        ShutdownAction::Reboot
+                    } else {
+                        ShutdownAction::PowerOff
+                    };
+                    intents.request_confirmed_shutdown(action);
                     request.id.clone().map(|id| proto::Response::ok(Some(id), &proto::IntentResult::accepted()))
                 } else if guard.status_blocked() || guard.maintenance_transition_blocked() {
                     request.id.clone().map(|id| proto::Response::ok(Some(id), &proto::IntentResult::refused("设备状态页面禁止运动")))
@@ -10919,6 +10928,10 @@ fn dispatch(
         // directly, which is still what was asked for.
         proto::Call::RobotShutdown => {
             intents.request_shutdown();
+            proto::Response::ok(Some(id), &proto::IntentResult::accepted())
+        }
+        proto::Call::RobotReboot => {
+            intents.request_confirmed_shutdown(ShutdownAction::Reboot);
             proto::Response::ok(Some(id), &proto::IntentResult::accepted())
         }
 
