@@ -230,6 +230,8 @@ pub mod method {
     pub const ROBOT_SOUND_CLIP: &str = "robot.soundClip";
     /// Sit down gracefully, then power the machine off. The prototype's Select long-press.
     pub const ROBOT_SHUTDOWN: &str = "robot.shutdown";
+    /// Sit down gracefully, then reboot the host system.
+    pub const ROBOT_REBOOT: &str = "robot.reboot";
 
     pub const ROBOT_MODE: &str = "robot.mode";
 
@@ -411,6 +413,8 @@ pub enum Call {
     RobotSoundClip(SoundClipParams),
     /// Sit down, then power the machine off.
     RobotShutdown,
+    /// Sit down, then reboot the host system.
+    RobotReboot,
 
     RobotMode,
     /// What each policy slot runs; see [`method::ROBOT_POLICIES`].
@@ -507,6 +511,7 @@ impl Call {
             Call::RobotSound(_) => method::ROBOT_SOUND,
             Call::RobotSoundClip(_) => method::ROBOT_SOUND_CLIP,
             Call::RobotShutdown => method::ROBOT_SHUTDOWN,
+            Call::RobotReboot => method::ROBOT_REBOOT,
             Call::RobotMode => method::ROBOT_MODE,
             Call::RobotPolicies => method::ROBOT_POLICIES,
             Call::RobotModel => method::ROBOT_MODEL,
@@ -579,7 +584,8 @@ impl Call {
             | Call::RobotLoadPolicy(_)
             | Call::RobotApplyModel(_)
             | Call::RobotReloadPolicies
-            | Call::RobotShutdown => (Robot, Prompt),
+            | Call::RobotShutdown
+            | Call::RobotReboot => (Robot, Prompt),
             Call::RobotSubscribe(_) => (Robot, Stream),
 
             Call::PadBindings | Call::PadBind(_) => (Robot, Prompt),
@@ -646,6 +652,7 @@ impl Call {
             | Call::RobotEmergencyRelax
             | Call::RobotRest
             | Call::RobotShutdown
+            | Call::RobotReboot
             | Call::RobotPolicies
             | Call::RobotManagedModels
             | Call::RobotModel
@@ -710,6 +717,7 @@ impl Call {
             method::ROBOT_SOUND => Call::RobotSound(decode(params)?),
             method::ROBOT_SOUND_CLIP => Call::RobotSoundClip(decode(params)?),
             method::ROBOT_SHUTDOWN => Call::RobotShutdown,
+            method::ROBOT_REBOOT => Call::RobotReboot,
             method::ROBOT_MODE => Call::RobotMode,
             method::ROBOT_POLICIES => Call::RobotPolicies,
             method::ROBOT_MODEL => Call::RobotModel,

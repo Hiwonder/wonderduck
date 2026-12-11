@@ -651,7 +651,7 @@ mod tests {
             intents.request_ground_pick();
             assert!(intents.request_rest());
             intents.request_relax();
-            intents.request_confirmed_shutdown();
+            intents.request_confirmed_shutdown(crate::intents::ShutdownAction::Reboot);
         }
 
         let before = intents.snapshot();
@@ -671,7 +671,7 @@ mod tests {
         assert!(!intents.take_skills().ground_pick);
         assert_eq!(intents.rest_phase(), RestPhase::Failed);
         assert!(matches!(intents.take_power_request(), Some(PowerRequest::Relax)));
-        assert!(intents.take_shutdown());
+        assert_eq!(intents.take_shutdown(), Some(crate::intents::ShutdownAction::Reboot));
 
         drop(arbiter.lock_with_clock(|| deadline));
         assert_eq!(after.stop_generation, before.stop_generation + 1);

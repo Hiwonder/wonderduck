@@ -22,6 +22,9 @@ const POWER_NONE: u8 = 0;
 const POWER_INIT: u8 = 1;
 const POWER_RELAX: u8 = 2;
 const POWER_GAMEPAD_SELECT: u8 = 3;
+const SHUTDOWN_NONE: u8 = 0;
+const SHUTDOWN_POWER_OFF: u8 = 1;
+const SHUTDOWN_REBOOT: u8 = 2;
 const REST_IDLE: u8 = 0;
 const REST_RESTING: u8 = 1;
 const REST_RESTED: u8 = 2;
@@ -310,7 +313,7 @@ pub struct Intents {
     manual_skill: Mutex<Option<ManualSkillRequest>>,
     /// A shutdown was requested. A level, not an edge: once asked, the sequence runs.
     shutdown: AtomicBool,
-    confirmed_shutdown: AtomicBool,
+    confirmed_shutdown: AtomicU8,
     /// Rest uses the shutdown posture sequence without powering off.
     rest: AtomicBool,
     rest_phase: AtomicU8,
@@ -373,6 +376,12 @@ pub enum PowerRequest {
     GamepadSelect,
     /// Torque off. The robot collapses if nothing holds it.
     Relax,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShutdownAction {
+    PowerOff,
+    Reboot,
 }
 
 #[derive(Debug)]
@@ -508,7 +517,7 @@ impl Intents {
             skills: std::sync::atomic::AtomicU32::new(0),
             manual_skill: Mutex::new(None),
             shutdown: AtomicBool::new(false),
-            confirmed_shutdown: AtomicBool::new(false),
+            confirmed_shutdown: AtomicU8::new(SHUTDOWN_NONE),
             rest: AtomicBool::new(false),
             rest_phase: AtomicU8::new(REST_IDLE),
             policy_busy: Arc::new(AtomicBool::new(false)),
@@ -1255,8 +1264,14 @@ impl Intents {
     }
 
     /// A confirmed global request survives control-lease changes and disconnects.
-    pub fn request_confirmed_shutdown(&self) {
-        self.confirmed_shutdown.store(true, Ordering::Release);
+    pub fn request_confirmed_shutdown(&self, action: ShutdownAction) {
+        let value = match action {
+            ShutdownAction::PowerOff => SHUTDOWN_POWER_OFF,
+            ShutdownAction::Reboot => SHUTDOWN_REBOOT,
+        };
+        let _ = self.confirmed_shutdown.compare_exchange(
+            SHUTDOWN_NONE, value, Ordering::Release, Ordering::Relaxed,
+        );
     }
 
     pub fn cancel_pending_shutdown(&self) {
@@ -1264,10 +1279,14 @@ impl Intents {
     }
 
     /// Take a pending shutdown request. Taken rather than read so the sequence starts once.
-    pub fn take_shutdown(&self) -> bool {
+    pub fn take_shutdown(&self) -> Option<ShutdownAction> {
         let regular = self.shutdown.swap(false, Ordering::Relaxed);
-        let confirmed = self.confirmed_shutdown.swap(false, Ordering::AcqRel);
-        regular || confirmed
+        match self.confirmed_shutdown.swap(SHUTDOWN_NONE, Ordering::AcqRel) {
+            SHUTDOWN_POWER_OFF => Some(ShutdownAction::PowerOff),
+            SHUTDOWN_REBOOT => Some(ShutdownAction::Reboot),
+            _ if regular => Some(ShutdownAction::PowerOff),
+            _ => None,
+        }
     }
 
     pub fn request_rest(&self) -> bool {
