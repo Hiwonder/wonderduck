@@ -13,7 +13,7 @@
 [![RL Stack](https://img.shields.io/badge/RL-MuJoCo%20Warp%20%2B%20PPO-FF7A2F.svg)](https://github.com/Hiwonder/wonderduck_rl)
 [![Online Simulator](https://img.shields.io/badge/Browser%20Sim-Try%20Live%20Demo-brightgreen.svg)](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)
 
-[**Try Browser Simulator**](https://wonderrl.hiwonder.com/WonderDuck/Simulator/) · [**Buy on Hiwonder**](https://www.hiwonder.com/products/wonderduck) · [**Buy on Amazon**](https://www.amazon.com/dp/B0HT3L5KDB) · [**Official Wiki**](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/) · [**Watch Launch Video**](https://www.youtube.com/watch?v=tiY8MkiwefY) · [**Community Forum**](https://forum.hiwonder.com/)
+[**Try Browser Simulator**](https://wonderrl.hiwonder.com/WonderDuck/Simulator/) · [**Buy on Hiwonder**](https://www.hiwonder.com/products/wonderduck) · [**Buy on Amazon**](https://www.amazon.com/dp/B0HT3L5KDB) · [**User Manual**](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/docs/1.%20WonderDuck%20User%20Manual.html) · [**Official Wiki**](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/) · [**Watch Launch Video**](https://www.youtube.com/watch?v=tiY8MkiwefY) · [**Community Forum**](https://forum.hiwonder.com/)
 
 **English** | [简体中文](README_zh.md)
 
@@ -226,6 +226,7 @@ flowchart LR
 
 ### Documentation, Community & Software
 
+- **WonderDuck User Manual**: [1. WonderDuck User Manual](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/docs/1.%20WonderDuck%20User%20Manual.html)
 - **Official Wiki / Tutorials**: https://wiki.hiwonder.com/projects/WonderDuck/en/latest/
 - **Community Forum**: https://forum.hiwonder.com/
 - **WonderRL Desktop App** (Visual RL Training, Post-Training Simulation Validation & Export):

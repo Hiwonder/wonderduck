@@ -13,7 +13,7 @@
 [![RL Stack](https://img.shields.io/badge/RL-MuJoCo%20Warp%20%2B%20PPO-FF7A2F.svg)](https://github.com/Hiwonder/wonderduck_rl)
 [![Online Simulator](https://img.shields.io/badge/在线仿真器-立即体验-brightgreen.svg)](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)
 
-[**体验在线仿真器**](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/) · [**天猫官方购买**](https://detail.tmall.com/item.htm?id=1098489279281) · [**国内产品官网**](https://hiwonder.com.cn/product-detail/WonderDuck.html) · [**海外官网**](https://www.hiwonder.com/products/wonderduck) · [**中文社区**](https://forum.hiwonder.com.cn/)
+[**体验在线仿真器**](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/) · [**天猫官方购买**](https://detail.tmall.com/item.htm?id=1098489279281) · [**国内产品官网**](https://hiwonder.com.cn/product-detail/WonderDuck.html) · [**海外官网**](https://www.hiwonder.com/products/wonderduck) · [**用户手册 (Wiki)**](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/docs/1.%20WonderDuck%20User%20Manual.html) · [**中文社区**](https://forum.hiwonder.com.cn/)
 
 [English](README.md) | **简体中文**
 
@@ -226,7 +226,7 @@ flowchart LR
 
 ### 资料文档、社区与配套软件
 
-- **课程与资料中心**：[幻尔科技在线课程与资料](https://hiwonder.com.cn/course.html) · [海外英文 Wiki 文档](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/)
+- **课程与资料中心**：[幻尔科技在线课程与资料](https://hiwonder.com.cn/course.html) · [WonderDuck 用户手册 (Wiki)](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/docs/1.%20WonderDuck%20User%20Manual.html) · [海外英文 Wiki 首页](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/)
 - **技术交流社区**：[Hiwonder 中文社区](https://forum.hiwonder.com.cn/) · [Hiwonder Global Forum (EN)](https://forum.hiwonder.com/)
 - **国内代码镜像**：[Gitee 官方仓库](https://gitee.com/hiwonder_official/wonderduck)
 - **WonderRL 桌面强化学习软件下载**：
