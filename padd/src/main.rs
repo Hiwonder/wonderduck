@@ -67,7 +67,7 @@ use std::time::{Duration, Instant};
 use clap::{Parser, ValueEnum};
 use duck_ipc_proto as proto;
 use duck_control::manual_head::HeadStick;
-use gilrs::{Axis, Button, Gilrs, MappingSource};
+use gilrs::{Axis, Button, Gilrs, GilrsBuilder, MappingSource};
 
 mod connection;
 mod control;
@@ -205,6 +205,31 @@ struct Args {
 /// again is a wakeup every 20 ms, forever, for nothing. Half a second is imperceptible when someone
 /// switches a pad on and is not a background load.
 const IDLE_POLL: Duration = Duration::from_millis(500);
+/// How often a pad list missing joycond's combined Joy-Con is rebuilt.
+const RESCAN_EVERY: Duration = Duration::from_secs(3);
+#[cfg(target_os = "linux")]
+const COMBINED_JOYCON: &str = "Nintendo Switch Combined Joy-Cons";
+
+/// No rumble anywhere in padd, and gilrs's force-feedback thread otherwise re-uploads an effect
+/// to every rumble-capable pad several times a second: joycond's combined Joy-Con rejects each
+/// one and logs it, hundreds of lines a minute.
+fn build_gilrs() -> Result<Gilrs, gilrs::Error> {
+    GilrsBuilder::new().with_force_feedback(false).build()
+}
+
+/// joycond's combined Joy-Con exists but gilrs's hotplug never reported it. Seen once: the
+/// combined pad appeared 2 s after the two halves and every press was lost until padd restarted.
+#[cfg(target_os = "linux")]
+fn missed_combined_joycon(gilrs: &Gilrs) -> bool {
+    !gilrs.gamepads().any(|(_, pad)| pad.os_name() == COMBINED_JOYCON)
+        && std::fs::read_to_string("/proc/bus/input/devices")
+            .is_ok_and(|devices| devices.contains(COMBINED_JOYCON))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn missed_combined_joycon(_: &Gilrs) -> bool {
+    false
+}
 
 /// How often to look for a rewritten config. See the loop.
 const BINDINGS_POLL: Duration = Duration::from_secs(1);
@@ -355,6 +380,25 @@ mod head_drive_tests {
 /// which is a real state and compares equal to itself.
 fn config_mtime(path: &Path) -> Option<std::time::SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
+}
+
+/// A raw Joy-Con that `joycond` holds: grabbed and chmod 0600 until the pairing gesture, and
+/// again for both halves once they are combined into `Nintendo Switch Combined Joy-Cons`. It
+/// never sends an event, so driving from it would leave the robot on a dead pad while the
+/// usable one (released single, or the combined pad) sits further down the list.
+#[cfg(target_os = "linux")]
+fn held_by_joycond(pad: &gilrs::Gamepad) -> bool {
+    use gilrs::LinuxGamepadExt;
+    use std::os::unix::fs::PermissionsExt;
+    let name = pad.os_name();
+    name.starts_with("Nintendo Switch ")
+        && name.ends_with(" Joy-Con")
+        && std::fs::metadata(pad.devpath()).is_ok_and(|meta| meta.permissions().mode() & 0o077 == 0)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn held_by_joycond(_: &gilrs::Gamepad) -> bool {
+    false
 }
 
 fn is_active_button(button: Button) -> bool {
@@ -515,7 +559,7 @@ fn main() -> std::process::ExitCode {
     // exactly that question across all five.
     duck_ipc_proto::log_startup_identity!("padd");
 
-    let mut gilrs = match Gilrs::new() {
+    let mut gilrs = match build_gilrs() {
         Ok(gilrs) => gilrs,
         Err(e) => {
             tracing::error!(error = %e, "no gamepad subsystem");
@@ -615,6 +659,7 @@ fn run_session(
     let mut ps3_r2 = None;
     #[cfg(target_os = "linux")]
     let mut ps3_idle = ps3_idle::Ps3Idle::default();
+    let mut last_rescan = Instant::now();
     #[cfg(target_os = "linux")]
     let idle_settings_path = robotd_params::gamepad_idle::Settings::path(&args.config);
     #[cfg(target_os = "linux")]
@@ -666,7 +711,7 @@ fn run_session(
         let pad_id = if driving {
             active_pad_id
         } else {
-            gilrs.gamepads().next().map(|(id, _)| id)
+            gilrs.gamepads().find(|(_, pad)| !held_by_joycond(pad)).map(|(id, _)| id)
         };
         // Which bindable buttons went down this tick, by their config name. A list rather than
         // a flag apiece, because what each one runs is config now and this loop no longer knows.
@@ -712,6 +757,8 @@ fn run_session(
         let Some(pad) = pad_id
             .filter(|_| !pad_disconnected)
             .and_then(|id| gilrs.connected_gamepad(id))
+            // A Joy-Con joycond takes back (single → dual) goes silent without disconnecting.
+            .filter(|pad| !held_by_joycond(pad))
         else {
             // A lost pad must cancel a pending short command immediately.
             //
@@ -765,6 +812,18 @@ fn run_session(
             idle_since = None;
             #[cfg(target_os = "linux")]
             ps3_idle.poll(gilrs, tick, args.deadzone, None, idle_timeout);
+            if last_rescan.elapsed() >= RESCAN_EVERY {
+                last_rescan = Instant::now();
+                if missed_combined_joycon(gilrs) {
+                    match build_gilrs() {
+                        Ok(fresh) => {
+                            *gilrs = fresh;
+                            tracing::warn!("combined Joy-Con missed by hotplug; pads rescanned");
+                        }
+                        Err(error) => tracing::warn!(%error, "pad rescan failed"),
+                    }
+                }
+            }
             std::thread::sleep(IDLE_POLL);
             continue;
         };
