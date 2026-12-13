@@ -103,17 +103,20 @@ class GuardTests(unittest.TestCase):
         ok = {'accepted': True}
         no = {'accepted': False, 'reason': 'maintenance'}
 
-        self.assertEqual(guard_mod.cut_torque('x', up, False, False,
+        self.assertEqual(guard_mod.cut_torque('x', up, False,
                          answer({'robot.rest': ok})), 'robot.rest')
-        self.assertEqual(guard_mod.cut_torque('x', flat, False, False,
+        self.assertEqual(guard_mod.cut_torque('x', flat, False,
                          answer({'robot.emergencyRelax': ok})), 'robot.emergencyRelax')
         upside_down = dict(safety=dict(gravity=[0.0, 0.0, 1.0]))
-        self.assertEqual(guard_mod.cut_torque('x', upside_down, False, False,
+        self.assertEqual(guard_mod.cut_torque('x', upside_down, False,
                          answer({'robot.emergencyRelax': ok})), 'robot.emergencyRelax')
-        self.assertEqual(guard_mod.cut_torque('x', up, False, True,
-                         answer({'robot.emergencyRelax': ok})), 'robot.emergencyRelax')
+        # A standing robot is sat down again however recently it rested: a cut would drop it.
         calls.clear()
-        self.assertIsNone(guard_mod.cut_torque('x', up, False, False, answer(
+        self.assertEqual(guard_mod.cut_torque('x', up, False,
+                         answer({'robot.rest': ok})), 'robot.rest')
+        self.assertEqual(calls, ['robot.rest'])
+        calls.clear()
+        self.assertIsNone(guard_mod.cut_torque('x', up, False, answer(
             {'robot.rest': no, 'robot.emergencyRelax': no, 'robot.relax': no})))
         self.assertEqual(calls, ['robot.rest', 'robot.emergencyRelax', 'robot.relax'])
 

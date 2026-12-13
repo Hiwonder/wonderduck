@@ -1,7 +1,7 @@
 # Servo guard
 
 `scripts/servo_guard.py` protects servos that overheat or stall. An upright robot
-is first sat down (`robot.rest`); a lying robot, or one a rest did not fix, gets
+is always sat down first (`robot.rest`); a lying robot, or one whose rest is refused, gets
 its torque cut (`robot.emergencyRelax`, then `robot.relax`). A refused call is
 retried every second. robotd itself only relies on the servos' own 120 °C cut-out.
 
