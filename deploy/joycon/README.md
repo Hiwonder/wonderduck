@@ -84,11 +84,22 @@ No mouth, no right stick.
 
 **Single Right Joy-Con, held sideways:** to be confirmed on the robot.
 
+## Stall watchdog
+
+`wonderduck-joycon-watchdog.service` (installed by `install.sh`) runs
+`scripts/joycon.py watchdog` as root. A Joy-Con streams 60–130 HID reports a second even
+untouched, so when one sends none in two 1 s windows in a row (about 4 s) while its hidraw
+node is still there, the watchdog logs a `stalled` JSON line, the duck quacks (a rising
+"inquire") and the watchdog drops the Bluetooth link, once per stall. Press a button on the
+Joy-Con to reconnect it; joycond puts it back into the same combined pad, so the dual gesture
+is not needed again. A `recovered` line follows when reports resume. Logs:
+`journalctl -u wonderduck-joycon-watchdog`.
+
 ## Uninstall
 
 ```sh
-sudo systemctl disable --now wonderduck-joycon-setup joycond
-sudo rm /etc/systemd/system/wonderduck-joycon-setup.service
+sudo systemctl disable --now wonderduck-joycon-setup wonderduck-joycon-watchdog joycond
+sudo rm /etc/systemd/system/wonderduck-joycon-setup.service /etc/systemd/system/wonderduck-joycon-watchdog.service
 sudo xargs -d '\n' rm -f < /usr/local/share/joycond/install_manifest.txt
 sudo rm -rf /usr/local/share/joycond
 sudo dkms remove hid-nintendo/3.2-2712136 --all

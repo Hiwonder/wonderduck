@@ -1,9 +1,13 @@
 #!/usr/bin/python3
 """Pair, inspect, reconnect and forget Nintendo Joy-Cons through BlueZ.
 
-Needs the hid-nintendo driver and joycond (deploy/joycon/install.sh).  Runs as the
-unprivileged wonderduck user.  dbus/gi are imported lazily so the pure parsing
-helpers import anywhere (tests run on macOS).
+Needs the hid-nintendo driver and joycond (deploy/joycon/install.sh).  status,
+pair, connect and forget run as the unprivileged wonderduck user.  dbus/gi are
+imported lazily so the pure parsing helpers import anywhere (tests run on macOS).
+
+`watchdog` (root, wonderduck-joycon-watchdog.service) handles a Joy-Con whose
+link stays up while its HID reports stop, which neither BlueZ nor hid-nintendo
+notices: it logs, quacks and drops the link so a button press reconnects it.
 """
 
 import argparse
@@ -270,6 +274,111 @@ def forget(address):
     return {"removed": True, "error": None}
 
 
+# ---------------------------------------------------------------- watchdog
+
+def hidraw_joycons(sysfs_root="/sys"):
+    """{hidraw device name: MAC} for every Joy-Con hidraw node."""
+    found = {}
+    for uevent in glob.glob(os.path.join(sysfs_root, "class/hidraw/*/device/uevent")):
+        fields = dict(line.split("=", 1) for line in (_read(uevent) or "").splitlines() if "=" in line)
+        if fields.get("HID_NAME") in NAMES and valid_mac(fields.get("HID_UNIQ", "")):
+            found[uevent.split("/")[-3]] = fields["HID_UNIQ"].upper()
+    return found
+
+
+def update_strikes(strikes, counts):
+    """Silent windows in a row per MAC; a MAC that sent reports or vanished resets."""
+    return {mac: strikes.get(mac, 0) + 1 for mac, n in counts.items() if n == 0}
+
+
+def _count_reports(nodes, seconds):
+    import select
+    fds = {}
+    for node, mac in nodes.items():
+        try:
+            fds[os.open("/dev/" + node, os.O_RDONLY | os.O_NONBLOCK)] = mac
+        except OSError:
+            pass
+    counts = dict.fromkeys(fds.values(), 0)
+    deadline = time.monotonic() + seconds
+    try:
+        while fds and (left := deadline - time.monotonic()) > 0:
+            ready, _, _ = select.select(list(fds), [], [], left)
+            for fd in ready:
+                try:
+                    os.read(fd, 512)
+                    counts[fds[fd]] += 1
+                except OSError:
+                    pass
+    finally:
+        for fd in fds:
+            os.close(fd)
+    return counts
+
+
+def stall_changes(strikes, strikes_needed, alerted):
+    """(newly stalled, recovered) MACs, given the current strikes and who was already reported."""
+    stalled = {mac for mac, n in strikes.items() if n >= strikes_needed}
+    return sorted(stalled - alerted), sorted(alerted - set(strikes))
+
+
+def _quack(tag="inquire"):
+    """Ask robotd to play a duck sound so someone near the robot notices."""
+    import socket
+    try:
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(2)
+            sock.connect("/run/robotd.sock")
+            sock.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": "robot.sound",
+                                      "params": {"tag": tag}}) + "\n").encode())
+            sock.recv(4096)
+    except OSError:
+        pass
+
+
+def disconnect(address):
+    """Drop the BlueZ link to this Joy-Con; it reconnects on its next button press."""
+    dbus, bus, om = _bluez()
+    path, _ = _find(om, address)
+    if path is None:
+        return "no such Joy-Con"
+    try:
+        dbus.Interface(bus.get_object(BLUEZ, path), DEVICE).Disconnect(timeout=10)
+    except dbus.DBusException as e:
+        return e.get_dbus_message() or e.get_dbus_name()
+    return None
+
+
+def watchdog(interval=1.0, window=1.0, strikes_needed=2):
+    """Report Joy-Cons whose link is up but whose reports stopped, then drop their link.
+
+    A Joy-Con streams ~60-130 reports/s even untouched, so two silent 1 s windows in a row is a
+    stall, caught in ~4 s (joycond's combined pad holds the stalled half's last stick meanwhile).
+    In a capture of one stall the Joy-Con's own firmware went silent (no host traffic, no
+    sniff, no disconnect) while its baseband link stayed up, so it never paged the robot
+    again and every button press was lost. Dropping the link lets one press reconnect it (a
+    firmware that stays wedged still needs its sync button pressed once).
+    """
+    strikes, alerted = {}, set()
+    while True:
+        strikes = update_strikes(strikes, _count_reports(hidraw_joycons(), window))
+        stalled, recovered = stall_changes(strikes, strikes_needed, alerted)
+        for mac in stalled:
+            print(json.dumps({"watchdog": "stalled", "address": mac,
+                              "silent_s": strikes[mac] * interval}), flush=True)
+            _quack()
+            print(json.dumps({"watchdog": "disconnected", "address": mac,
+                              "error": disconnect(mac)}), flush=True)
+            # joycond is left running: it re-attaches the half that comes back to the same
+            # combined pad ("Detected reconnected joy-con"), so no L+R is needed. Restarting it
+            # would throw that away and force the gesture after every stall.
+            alerted.add(mac)
+        for mac in recovered:
+            print(json.dumps({"watchdog": "recovered", "address": mac}), flush=True)
+            alerted.discard(mac)
+        time.sleep(interval)
+
+
 # ---------------------------------------------------------------- CLI
 
 def main(argv=None):
@@ -283,7 +392,10 @@ def main(argv=None):
     p.add_argument("--seconds", type=int, default=20)
     p = sub.add_parser("forget")
     p.add_argument("address")
+    sub.add_parser("watchdog")
     args = parser.parse_args(argv)
+    if args.cmd == "watchdog":
+        watchdog()
     try:
         if args.cmd == "status":
             result, ok = status(), True
