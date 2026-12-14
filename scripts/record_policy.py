@@ -358,6 +358,8 @@ def main():
                         help="让IMU在全部舵机后回复，用于减少本轮IMU数据年龄的对照")
     parser.add_argument("--with-gamepad", action="store_true",
                         help="原样传给robotd，启动同目录padd；速度上限由用户参数决定")
+    parser.add_argument("--gamepad-policy-toggle", action="store_true",
+                        help="配合 --with-gamepad 使用，Select 切换策略，长按 Start 3 秒休息。默认 Select 休息，长按 Start 3 秒关机")
     parser.add_argument("--motion-only", action="store_true",
                         help="关闭相机、ToF和网页自动启动；保留策略、录制及可选手柄")
     parser.add_argument("--name", type=recording_filename,
@@ -369,6 +371,8 @@ def main():
     parser.add_argument("--deployment-like", action="store_true",
                         help="跳过寄存器快照和逐帧采集；不传--record、--log-file或舵机周期诊断")
     args, runtime_args = parser.parse_known_args()
+    if args.gamepad_policy_toggle and not args.with_gamepad:
+        parser.error("--gamepad-policy-toggle 需要同时指定 --with-gamepad")
     try:
         policy_slot = recording_policy_slot(runtime_args, args.policy_slot)
     except ValueError as error:
@@ -394,12 +398,14 @@ def main():
     binary_sha256 = hashlib.sha256(binary.read_bytes()).hexdigest()
     if args.robotd_sha256 is not None and binary_sha256 != args.robotd_sha256:
         raise ValueError("所选robotd与指定SHA256不一致，未启动、未覆盖记录")
-    if imu_recording['policy_gravity_from_reference'] or args.motion_only:
+    if imu_recording['policy_gravity_from_reference'] or args.motion_only or args.gamepad_policy_toggle:
         help_result = subprocess.run([str(binary), '--help'], capture_output=True, text=True, check=True)
         if imu_recording['policy_gravity_from_reference'] and '--policy-gravity-from-reference' not in help_result.stdout:
             raise ValueError("所选robotd不支持参考IMU重力，未访问硬件、未覆盖记录")
         if args.motion_only and '--motion-only' not in help_result.stdout:
             raise ValueError("所选robotd不支持--motion-only，未访问硬件、未覆盖记录")
+        if args.gamepad_policy_toggle and '--gamepad-policy-toggle' not in help_result.stdout:
+            raise ValueError("所选robotd不支持--gamepad-policy-toggle，未访问硬件、未覆盖记录")
     diagnostics = base / "diagnostics"
     helper = diagnostics / "imu-live.py"
     config_source = args.params
@@ -409,6 +415,10 @@ def main():
     gamepad = binary.with_name("padd")
     if args.with_gamepad and (not gamepad.is_file() or not os.access(gamepad, os.X_OK)):
         raise FileNotFoundError("--with-gamepad要求所选robotd同目录有可执行padd，未启动、未覆盖记录")
+    if args.gamepad_policy_toggle:
+        pad_help = subprocess.run([str(gamepad), '--help'], capture_output=True, text=True, check=True)
+        if '--gamepad-policy-toggle' not in pad_help.stdout:
+            raise ValueError("所选padd不支持--gamepad-policy-toggle，未访问硬件、未覆盖记录")
     source = config_source.read_text()
     # Validate the destination before preparing a named run that can replace an earlier one.
     recording_policy_config(source, policy_slot, args.policy.resolve())
@@ -450,6 +460,8 @@ def main():
         command.append("--imu-last")
     if args.with_gamepad:
         command.append("--with-gamepad")
+    if args.gamepad_policy_toggle:
+        command.append("--gamepad-policy-toggle")
     if args.motion_only:
         command.append("--motion-only")
     if not args.deployment_like and args.servo_diagnostics_ids and args.servo_diagnostics_mode == 'periodic':
@@ -466,6 +478,7 @@ def main():
                    config_source_sha256=hashlib.sha256(source.encode()).hexdigest(),
                    protocol="Register40/28-byte servo broadcast; IMU transport selected by --imu-source", imu_last=args.imu_last,
                    with_gamepad=args.with_gamepad,
+                   gamepad_policy_toggle=args.gamepad_policy_toggle,
                    motion_only=args.motion_only,
                    gamepad_path=str(gamepad) if args.with_gamepad else None,
                    gamepad_sha256=hashlib.sha256(gamepad.read_bytes()).hexdigest() if args.with_gamepad else None,
@@ -506,6 +519,11 @@ def main():
     if args.servo_diagnostics_ids and not args.deployment_like:
         print("舵机诊断ID：" + ','.join(map(str, args.servo_diagnostics_ids))
               + "；模式=" + args.servo_diagnostics_mode + "；退出后自动读取并比较累计值。", flush=True)
+    if args.with_gamepad:
+        if args.gamepad_policy_toggle:
+            print("手柄测试模式，Select 切换策略，长按 Start 3 秒休息。", flush=True)
+        else:
+            print("手柄默认模式，Select 休息，长按 Start 3 秒关机。", flush=True)
     print("启用后先零指令保持10秒；正常时短前进约0.5秒、归零5秒，最多三次。出现失稳按原方法停策略。", flush=True)
     print(f"本次测试槽位 {policy_slot}，模型 {selected_policy}，SHA256 {policy_sha256}", flush=True)
     expected_policy = None if args.deployment_like else (record_path, policy_slot, selected_policy, policy_sha256)

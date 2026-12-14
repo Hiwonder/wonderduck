@@ -368,6 +368,10 @@ struct Args {
     #[arg(long)]
     gamepad_precision: bool,
 
+    /// Use Select for policy control and hold Start for 3 s to rest during testing.
+    #[arg(long, requires = "with_gamepad")]
+    gamepad_policy_toggle: bool,
+
     /// Start the installed camera launcher also with --fake or --sim.
     /// On physical hardware the installed launcher starts automatically.
     #[arg(long, conflicts_with = "no_camera")]
@@ -1461,6 +1465,13 @@ impl RobotState {
         })
     }
 
+    fn defer_camera_start(&self, intents: &Intents) -> bool {
+        // Reopening the camera does not restart motion control. A vision policy
+        // may itself be waiting for the next frame before it can resume.
+        self.stopping.load(Ordering::Acquire) || intents.has_power_request()
+            || intents.rest_phase() == proto::RestPhase::Resting
+    }
+
     fn safe_to_restart(&self) -> proto::SafeToRestartResult {
         if self.human_control.lock().maintenance_phase().is_some() {
             return proto::SafeToRestartResult {
@@ -1703,7 +1714,13 @@ async fn run_robotd() -> ExitCode {
     }
 
     let mut gamepad = if args.with_gamepad {
-        match gamepad_process::GamepadProcess::start(&args.socket, &params_path, &args.gamepad_limits, args.gamepad_precision) {
+        match gamepad_process::GamepadProcess::start(
+            &args.socket,
+            &params_path,
+            &args.gamepad_limits,
+            args.gamepad_precision,
+            args.gamepad_policy_toggle,
+        ) {
             Ok(client) => Some(client),
             Err(error) => {
                 tracing::error!(%error, "cannot start gamepad control");
@@ -1858,12 +1875,7 @@ async fn run_robotd() -> ExitCode {
     let camera = camera_enabled.then(|| {
         let state = Arc::clone(&state);
         let intents = Arc::clone(&intents);
-        camera_process::CameraSupervisor::start(args.with_camera, move || {
-            intents.enabled() || intents.has_power_request()
-                || intents.rest_phase() == proto::RestPhase::Resting
-                || state.moving.load(Ordering::Relaxed)
-                || state.human_action_busy.load(Ordering::Acquire)
-        })
+        camera_process::CameraSupervisor::start(args.with_camera, move || state.defer_camera_start(&intents))
     });
     let sensor = obstacle::start_sensor(sensor_enabled && tof_enabled, Arc::clone(&state.obstacle), obstacle::SensorConfig {
         hz: args.tof_hz, timing_budget_ms: args.tof_timing_budget_ms,

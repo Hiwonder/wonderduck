@@ -15,7 +15,9 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(3);
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_INTERVAL: Duration = Duration::from_secs(5);
+const PROBE_RECHECK: Duration = Duration::from_millis(500);
 const STARTUP_GRACE: Duration = Duration::from_secs(10);
+const RECOVERY_DELAY: Duration = Duration::from_secs(1);
 const RETRY_DELAY: Duration = Duration::from_secs(5);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 const MISSING_RETRY_DELAY: Duration = Duration::from_secs(30);
@@ -42,6 +44,30 @@ pub fn enabled(fake: bool, sim: bool, with_camera: bool, no_camera: bool) -> boo
     !no_camera && (with_camera || (!fake && !sim))
 }
 
+fn camera_command(launcher: &Path) -> Command {
+    let mut command = Command::new(launcher);
+    command.stdin(Stdio::null());
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::process::CommandExt;
+        // Apply the lower scheduler weight in the child only. Both the topology
+        // check and mediad's encoder threads inherit it, never the IPC workers.
+        const CAMERA_NICE: i32 = 5;
+        // SAFETY: only Linux priority syscalls and errno access after fork.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::getpriority(libc::PRIO_PROCESS, 0) < CAMERA_NICE
+                    && libc::setpriority(libc::PRIO_PROCESS, 0, CAMERA_NICE) != 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+    command
+}
+
 impl CameraProcess {
     async fn start_in(directory: &Path) -> io::Result<CameraStart> {
         let launcher = directory.join(LAUNCHER);
@@ -54,10 +80,9 @@ impl CameraProcess {
         }
         // Resolve the link so the launcher's own relative runtime paths remain correct.
         let launcher = std::fs::canonicalize(launcher)?;
-        let mut check = tokio::process::Command::new(&launcher);
+        let mut check = tokio::process::Command::from(camera_command(&launcher));
         check
             .arg("--check")
-            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -83,8 +108,7 @@ impl CameraProcess {
         let runtime = std::env::var_os("MEDIA_RUNTIME_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|| source.join("media-runtime-candidate"));
-        let mut command = Command::new(&launcher);
-        command.stdin(Stdio::null());
+        let mut command = camera_command(&launcher);
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::process::CommandExt;
@@ -281,7 +305,7 @@ async fn wait_for_event(
             match probe_frame(&camera.frame_socket, timing.probe_timeout).await {
                 Ok(()) => {
                     failures = 0;
-                    *retry_delay = timing.retry_delay;
+                    *retry_delay = RECOVERY_DELAY;
                 }
                 Err(error) => {
                     failures += 1;
@@ -291,14 +315,19 @@ async fn wait_for_event(
                     tracing::debug!(%error, failures, "camera frame probe failed");
                 }
             }
-            next_probe = tokio::time::Instant::now() + timing.probe_interval;
+            let interval = if failures == 0 {
+                timing.probe_interval
+            } else {
+                timing.probe_interval.min(PROBE_RECHECK)
+            };
+            next_probe = tokio::time::Instant::now() + interval;
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
 
 impl CameraSupervisor {
-    pub fn start(explicit: bool, motion_active: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+    pub fn start(explicit: bool, defer_start: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         let (shutdown, receiver) = oneshot::channel();
         let task = tokio::spawn(async move {
             let directory = match std::env::current_exe()
@@ -311,7 +340,7 @@ impl CameraSupervisor {
                     return;
                 }
             };
-            supervise(&directory, explicit, Timing::default(), receiver, motion_active).await;
+            supervise(&directory, explicit, Timing::default(), receiver, defer_start).await;
         });
         Self {
             shutdown: Some(shutdown),
@@ -344,13 +373,13 @@ async fn supervise(
     explicit: bool,
     timing: Timing,
     mut shutdown: oneshot::Receiver<()>,
-    motion_active: impl Fn() -> bool,
+    defer_start: impl Fn() -> bool,
 ) {
     let mut missing_logged = false;
     let mut external_logged = false;
     let mut retry_delay = timing.retry_delay;
     loop {
-        if !wait_until_idle(&mut shutdown, &motion_active).await {
+        if !wait_for_power_transition(&mut shutdown, &defer_start).await {
             return;
         }
         let started = tokio::select! {
@@ -386,7 +415,8 @@ async fn supervise(
                 };
                 camera.stop().await;
                 if !external_logged {
-                    retry_delay = (retry_delay * 2).min(MAX_RETRY_DELAY);
+                    // Only a previously healthy stream gets a quick first retry.
+                    retry_delay = (retry_delay * 2).clamp(timing.retry_delay, MAX_RETRY_DELAY);
                 }
                 delay
             }
@@ -424,13 +454,13 @@ async fn supervise(
     }
 }
 
-async fn wait_until_idle(
+async fn wait_for_power_transition(
     shutdown: &mut oneshot::Receiver<()>,
-    motion_active: impl Fn() -> bool,
+    defer_start: impl Fn() -> bool,
 ) -> bool {
-    if motion_active() {
-        tracing::info!("camera startup deferred while motion control is active");
-        while motion_active() {
+    if defer_start() {
+        tracing::info!("camera startup deferred during power transition");
+        while defer_start() {
             tokio::select! {
                 _ = &mut *shutdown => return false,
                 _ = tokio::time::sleep(Duration::from_millis(250)) => {}
@@ -443,23 +473,46 @@ async fn wait_until_idle(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Intents, Params, RobotState};
     use std::cell::Cell;
+    use std::sync::{Arc, atomic::Ordering};
+
+    #[test]
+    fn camera_can_recover_during_policy_motion_and_actions() {
+        let intents = Arc::new(Intents::new());
+        let state = RobotState::new(&Params::default(), Path::new("/test/robotd.toml"), intents.clone(), None);
+        intents.set_enabled(true);
+        assert!(!state.defer_camera_start(&intents));
+        state.moving.store(true, Ordering::Relaxed);
+        state.human_action_busy.store(true, Ordering::Release);
+        assert!(!state.defer_camera_start(&intents));
+
+        intents.request_init();
+        assert!(state.defer_camera_start(&intents));
+        intents.take_power_request();
+        intents.request_rest();
+        assert!(state.defer_camera_start(&intents));
+        intents.finish_rest(true);
+        assert!(!state.defer_camera_start(&intents));
+        state.stopping.store(true, Ordering::Release);
+        assert!(state.defer_camera_start(&intents));
+    }
 
     #[tokio::test]
-    async fn a_pending_camera_start_waits_for_idle_and_can_be_cancelled() {
-        let active = Cell::new(true);
+    async fn a_pending_camera_start_waits_for_power_transition_and_can_be_cancelled() {
+        let pending = Cell::new(true);
         let (stop, mut shutdown) = oneshot::channel();
-        let ready = || active.get();
+        let defer = || pending.get();
         assert!(tokio::time::timeout(
             Duration::from_millis(10),
-            wait_until_idle(&mut shutdown, ready),
+            wait_for_power_transition(&mut shutdown, defer),
         ).await.is_err());
 
-        active.set(false);
-        assert!(wait_until_idle(&mut shutdown, ready).await);
+        pending.set(false);
+        assert!(wait_for_power_transition(&mut shutdown, defer).await);
 
-        active.set(true);
+        pending.set(true);
         stop.send(()).unwrap();
-        assert!(!wait_until_idle(&mut shutdown, ready).await);
+        assert!(!wait_for_power_transition(&mut shutdown, defer).await);
     }
 }
