@@ -1880,6 +1880,9 @@ async fn run_robotd() -> ExitCode {
     let sensor = obstacle::start_sensor(sensor_enabled && tof_enabled, Arc::clone(&state.obstacle), obstacle::SensorConfig {
         hz: args.tof_hz, timing_budget_ms: args.tof_timing_budget_ms,
         signal_rate_limit: args.tof_signal_rate_limit,
+    }, {
+        let obstacle = Arc::clone(&state.obstacle);
+        move || obstacle.ranging_wanted(proto::clock::monotonic_ns())
     });
     let start_web = || {
         match web_process::WebProcess::start(&args.socket, &params_path, args.record.as_deref(),
@@ -5666,6 +5669,7 @@ async fn control_loop<T: RobotIo>(
                     if autonomous_recovery == maze::RecoveryState::Resumed {
                         controller.resume_after_fall(sensors.positions[7]);
                     }
+                    state.obstacle.want_ranging(proto::clock::monotonic_ns());
                     let reading = if ready && fresh.is_some() {
                         state.obstacle.frame(proto::clock::monotonic_ns())
                             .map(|(distance_mm, stamp)| maze::Reading { distance_mm, stamp })
