@@ -26,9 +26,9 @@
 //! Left stick      forward / back / strafe
 //! Right stick     turn left / right
 //! In head drive   left stick walks and turns, right stick adjusts HX pitch and yaw
-//! Select          initialize to HOME, then toggle the policy on later releases
+//! Select          rest on release
 //! Start           short press initializes and enables the policy, and centers the head on HX
-//! Start, 3 s      request rest
+//! Start, 3 s      shut down the robot
 //! Select + Start  toggle between drive and drive + head control
 //! ```
 //!
@@ -43,7 +43,8 @@
 //! within a tick.
 //!
 //! Waiting with no pad sends no stick commands. Losing the controlling pad stops its motion.
-//! Holding Start for three seconds requests rest when the gamepad can acquire control.
+//! With `--gamepad-policy-toggle`, Select initializes or toggles the policy and holding
+//! Start for three seconds requests rest.
 //!
 //! Pairing is **not** done here: bonding a device needs root and BlueZ, and a `padd` holding
 //! either would stop being the unprivileged client whose whole value is having no special
@@ -152,7 +153,7 @@ struct Args {
     layout: Layout,
 
     /// How often to read the pad, 1–1000 Hz. While a pad is present the loop runs at least
-    /// every 100 ms for lease renewal and rest-chord detection.
+    /// every 100 ms for lease renewal and button gesture detection.
     ///
     /// Not quite how often intents are *sent*: a frame identical to the last one and asking
     /// for no motion is held back, down to [`HEARTBEAT`]. See [`Continuous`].
@@ -173,6 +174,10 @@ struct Args {
     /// Recognize short stick gestures as precision movements and delay long gestures.
     #[arg(long)]
     gamepad_precision: bool,
+
+    /// Use Select for policy control and hold Start for 3 s to rest during testing.
+    #[arg(long)]
+    gamepad_policy_toggle: bool,
 
     /// Full-deflection forward speed, m/s.
     #[arg(long, default_value_t = 0.4)]
@@ -449,6 +454,20 @@ fn start_robot(stream: &mut UnixStream, next_id: &mut u64) -> std::io::Result<St
     }
 }
 
+fn request_gamepad_stop(
+    stream: &mut UnixStream,
+    next_id: &mut u64,
+    precision: &mut Option<PrecisionDrive>,
+    call: &proto::Call,
+) -> std::io::Result<bool> {
+    notify(stream, &proto::Call::RobotMouth(proto::MouthParams::default()))?;
+    reset_precision(precision, stream, next_id, true)?;
+    notify(stream, &proto::Call::RobotMove(proto::MoveParams::default()))?;
+    let accepted = intent_accepted(request(stream, next_id, call)?);
+    tracing::warn!(?call, accepted, "gamepad power request");
+    Ok(accepted)
+}
+
 fn maintain_control(
     stream: &mut UnixStream,
     next_id: &mut u64,
@@ -577,11 +596,16 @@ fn run_session(
     }
     let mut gate = control::Gate::default();
 
+    let power_controls = if args.gamepad_policy_toggle {
+        "Select homes or toggles the policy, hold Start for 3 s to rest"
+    } else {
+        "Select rests, hold Start for 3 s to power off"
+    };
     tracing::warn!(
         socket = %args.socket.display(),
         hz = args.hz,
         "driving — sticks and D-pad move, X/B turn, Y ground pick, A sit, LB/RB kicks, \
-         L2 mouth, Select homes or toggles the policy, Start initializes and enables, hold Start for 3 s to rest, Select + Start toggles head control"
+         L2 mouth, {power_controls}, Start initializes and enables, Select + Start toggles head control"
     );
 
     let period = Duration::from_secs_f64(1.0 / args.hz as f64);
@@ -597,12 +621,12 @@ fn run_session(
     // Whether a pad was there last tick, so appearing and disappearing are each logged once.
     let mut driving = false;
     let mut active_pad_id = None;
-    let mut start = control::StartControls::default();
+    let mut start = control::StartControls::new(args.gamepad_policy_toggle);
     let mut head_drive = false;
     let mut head_stick = HeadStick::default();
     let mut head_feedback = None;
     let mut center_sticks = false;
-    let mut rest_rearm_required = false;
+    let mut stop_rearm_required = false;
     let mut pick_mouth = PickMouth::default();
     let mut mouth_gesture = proto::mouth_gesture::MouthGesture::default();
     // The continuous intents, and the buffer this tick's are built in. Both live across
@@ -753,11 +777,11 @@ fn run_session(
                 driving = false;
                 active_pad_id = None;
             }
-            start = control::StartControls::default();
+            start = control::StartControls::new(args.gamepad_policy_toggle);
             head_feedback = None;
             head_stick = HeadStick::default();
             buttons_were_driving = false;
-            rest_rearm_required = false;
+            stop_rearm_required = false;
             if let Some(tap) = tap.as_ref() {
                 tap.idle();
             }
@@ -784,7 +808,7 @@ fn run_session(
             pad.is_pressed(Button::Select),
             tick,
         );
-        button_activity |= start_action == Some(StartAction::Select);
+        button_activity |= start_action.is_some();
         let r2 = {
             let mapped = pad.button_data(Button::RightTrigger2).map(|data| data.value()).unwrap_or(0.0);
             #[cfg(target_os = "linux")]
@@ -793,77 +817,20 @@ fn run_session(
             let pressure = mapped;
             if pressure > 0.02 { (pressure.min(1.0) * 100.0).round() as u8 } else { 0 }
         };
-        if start_action == Some(StartAction::Rest) {
-            gate.expire(Instant::now());
-            if gate.driving() {
-                pick_mouth.cancel();
-                mouth_gesture.cancel();
-                let close = proto::Call::RobotMouth(proto::MouthParams::default());
-                if let Err(error) = notify(&mut stream, &close) {
-                    tracing::error!(%error, "closing mouth before rest failed");
-                    return std::process::ExitCode::FAILURE;
-                }
-                if let Err(error) = reset_precision(&mut precision, &mut stream, &mut next_id, true) {
-                    tracing::error!(%error, "precision cancellation before rest failed");
-                    return std::process::ExitCode::FAILURE;
-                }
-                if let Err(error) = notify(&mut stream, &proto::Call::RobotMove(proto::MoveParams::default())) {
-                    tracing::error!(%error, "stopping before rest failed");
-                    return std::process::ExitCode::FAILURE;
-                }
-                match request(&mut stream, &mut next_id, &proto::Call::RobotRest) {
-                    Ok(response) => {
-                        if intent_accepted(response) {
-                            tracing::warn!("Start held for three seconds — rest requested");
-                            rest_rearm_required = true;
-                        } else {
-                            tracing::warn!("Start held for three seconds — rest refused");
-                        }
-                    }
-                    Err(error) => {
-                        tracing::error!(%error, "rest request failed");
-                        return std::process::ExitCode::FAILURE;
-                    }
-                }
-            }
-        }
-        if suppress_motion || (rest_rearm_required && !pad_neutral(&pad, args.deadzone, head_drive, r2)) {
-            head_stick = HeadStick::default();
-            #[cfg(target_os = "linux")]
-            ps3_idle.poll(gilrs, tick, args.deadzone, (r2 > 0).then_some(pad.id()), idle_timeout);
-            if let Some(precision) = precision.as_mut() {
-                precision.reset();
-                precision.awaiting_completion = false;
-            }
-            buttons_were_driving = false;
-            if let Err(error) = maintain_control(&mut stream, &mut next_id, &mut gate) {
-                tracing::error!(%error, "control refresh during rest failed");
-                return std::process::ExitCode::FAILURE;
-            }
-            if let Some(tap) = tap.as_ref() {
-                tap.watch(&pad);
-            }
-            driving = true;
-            if let Some(remaining) = period
-                .min(control::REFRESH_INTERVAL)
-                .checked_sub(tick.elapsed())
-            {
-                std::thread::sleep(remaining);
-            }
-            continue;
-        }
-        rest_rearm_required = false;
-
         if let Some(tap) = tap { tap.watch(&pad); }
         let neutral = pad_neutral(&pad, args.deadzone, head_drive, r2);
         let activity = button_activity || !neutral;
+        if neutral {
+            stop_rearm_required = false;
+        }
         #[cfg(target_os = "linux")]
         ps3_idle.poll(gilrs, tick, args.deadzone, activity.then_some(pad.id()), idle_timeout);
         if activity {
             idle_since = None;
         }
         gate.expire(Instant::now());
-        if gate.observe(neutral, activity) {
+        // Acquire before dispatching even when Select was pressed and released in one poll.
+        if !stop_rearm_required && gate.observe(neutral, activity) {
             let requested_at = Instant::now();
             match control::call(
                 &mut stream,
@@ -889,7 +856,21 @@ fn run_session(
             tracing::error!(error = %e, "control maintenance failed");
             return std::process::ExitCode::FAILURE;
         }
-        if !gate.driving() {
+        let stop_call = match start_action {
+            Some(StartAction::Rest) => Some(proto::Call::RobotRest),
+            Some(StartAction::Shutdown) => Some(proto::Call::RobotShutdown),
+            _ => None,
+        };
+        if gate.driving() && !stop_rearm_required && let Some(call) = stop_call {
+            match request_gamepad_stop(&mut stream, &mut next_id, &mut precision, &call) {
+                Ok(accepted) => stop_rearm_required = accepted,
+                Err(error) => {
+                    tracing::error!(%error, ?call, "gamepad power request failed");
+                    return std::process::ExitCode::FAILURE;
+                }
+            }
+        }
+        if !gate.driving() || suppress_motion || stop_rearm_required {
             head_stick = HeadStick::default();
             pick_mouth.cancel();
             mouth_gesture.cancel();
@@ -936,7 +917,7 @@ fn run_session(
         }
 
         let mut center_head = mode_changed && !head_drive;
-        if start_action == Some(StartAction::Select) {
+        if start_action == Some(StartAction::TogglePolicy) {
             match request(&mut stream, &mut next_id, &proto::Call::RobotGamepadSelect) {
                 Ok(response) => {
                     if intent_accepted(response) {

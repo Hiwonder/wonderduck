@@ -50,7 +50,14 @@ fn parse_speed_limit(value: &str) -> Result<f64, String> {
     Ok(limit)
 }
 
-fn client_command(binary: &Path, socket: &Path, params: &Path, limits: &SpeedLimits, precision: bool) -> Command {
+fn client_command(
+    binary: &Path,
+    socket: &Path,
+    params: &Path,
+    limits: &SpeedLimits,
+    precision: bool,
+    policy_toggle: bool,
+) -> Command {
     let mut command = Command::new(binary);
     command
         .args(["--layout", "classic"])
@@ -61,6 +68,9 @@ fn client_command(binary: &Path, socket: &Path, params: &Path, limits: &SpeedLim
         .stdin(Stdio::null());
     if precision {
         command.arg("--gamepad-precision");
+    }
+    if policy_toggle {
+        command.arg("--gamepad-policy-toggle");
     }
     for (name, limit) in [
         ("--max-linear", limits.max_linear),
@@ -83,7 +93,13 @@ impl GamepadProcess {
         self.child.id()
     }
 
-    pub fn start(socket: &Path, params: &Path, limits: &SpeedLimits, precision: bool) -> io::Result<Self> {
+    pub fn start(
+        socket: &Path,
+        params: &Path,
+        limits: &SpeedLimits,
+        precision: bool,
+        policy_toggle: bool,
+    ) -> io::Result<Self> {
         let executable = std::env::current_exe()?;
         let parent = executable.parent().ok_or_else(|| {
             io::Error::new(
@@ -92,9 +108,10 @@ impl GamepadProcess {
             )
         })?;
         let binary = parent.join("padd");
-        let client = Self::launch(client_command(&binary, socket, params, limits, precision))?;
+        let command = client_command(&binary, socket, params, limits, precision, policy_toggle);
+        let client = Self::launch(command)?;
         tracing::info!(pid = client.child.id(), path = %binary.display(),
-            layout = "classic", socket = %socket.display(), ?limits, precision, "gamepad control started");
+            layout = "classic", socket = %socket.display(), ?limits, precision, policy_toggle, "gamepad control started");
         Ok(client)
     }
 
