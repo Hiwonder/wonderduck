@@ -368,6 +368,10 @@ struct Args {
     #[arg(long)]
     gamepad_precision: bool,
 
+    /// Use Select for policy control and hold Start for 3 s to rest during testing.
+    #[arg(long, requires = "with_gamepad")]
+    gamepad_policy_toggle: bool,
+
     /// Start the installed camera launcher also with --fake or --sim.
     /// On physical hardware the installed launcher starts automatically.
     #[arg(long, conflicts_with = "no_camera")]
@@ -1703,7 +1707,13 @@ async fn run_robotd() -> ExitCode {
     }
 
     let mut gamepad = if args.with_gamepad {
-        match gamepad_process::GamepadProcess::start(&args.socket, &params_path, &args.gamepad_limits, args.gamepad_precision) {
+        match gamepad_process::GamepadProcess::start(
+            &args.socket,
+            &params_path,
+            &args.gamepad_limits,
+            args.gamepad_precision,
+            args.gamepad_policy_toggle,
+        ) {
             Ok(client) => Some(client),
             Err(error) => {
                 tracing::error!(%error, "cannot start gamepad control");

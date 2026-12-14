@@ -15,13 +15,14 @@ pub fn stop_on_pad_loss(present: bool, owns: bool) -> bool {
 }
 
 const START_TAP_MAX: Duration = Duration::from_millis(1500);
-const START_REST_HOLD: Duration = Duration::from_secs(3);
+const START_LONG_PRESS: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartAction {
     Initialize,
     Rest,
-    Select,
+    Shutdown,
+    TogglePolicy,
     ToggleHeadDrive,
 }
 
@@ -34,11 +35,12 @@ enum StartGesture {
     Holding(Instant),
     SelectHeld,
     Chord,
-    RestRequested,
+    LongPressHandled,
 }
 
 #[derive(Default)]
 pub struct StartControls {
+    policy_toggle: bool,
     start: bool,
     select: bool,
     gesture: StartGesture,
@@ -46,6 +48,10 @@ pub struct StartControls {
 }
 
 impl StartControls {
+    pub fn new(policy_toggle: bool) -> Self {
+        Self { policy_toggle, ..Self::default() }
+    }
+
     fn update(&mut self, start: bool, select: bool, now: Instant) {
         let select_pressed = select && !self.select;
         self.start = start;
@@ -61,12 +67,16 @@ impl StartControls {
             StartGesture::Ready if select_pressed => self.gesture = StartGesture::SelectHeld,
             StartGesture::SelectHeld if !select => {
                 self.gesture = StartGesture::Ready;
-                self.pending = Some(StartAction::Select);
+                self.pending = Some(if self.policy_toggle {
+                    StartAction::TogglePolicy
+                } else {
+                    StartAction::Rest
+                });
             }
             StartGesture::Holding(since) if !start => {
                 let elapsed = now.saturating_duration_since(since);
-                if elapsed >= START_REST_HOLD {
-                    self.request_rest();
+                if elapsed >= START_LONG_PRESS {
+                    self.handle_long_press();
                 } else {
                     self.gesture = StartGesture::Ready;
                     if elapsed < START_TAP_MAX {
@@ -78,9 +88,13 @@ impl StartControls {
         }
     }
 
-    fn request_rest(&mut self) {
-        self.gesture = StartGesture::RestRequested;
-        self.pending = Some(StartAction::Rest);
+    fn handle_long_press(&mut self) {
+        self.gesture = StartGesture::LongPressHandled;
+        self.pending = Some(if self.policy_toggle {
+            StartAction::Rest
+        } else {
+            StartAction::Shutdown
+        });
     }
 
     pub fn button(&mut self, button: gilrs::Button, pressed: bool, now: Instant) {
@@ -99,16 +113,16 @@ impl StartControls {
     ) -> (Option<StartAction>, bool) {
         self.update(start, select, now);
         if let StartGesture::Holding(since) = self.gesture
-            && now.saturating_duration_since(since) >= START_REST_HOLD
+            && now.saturating_duration_since(since) >= START_LONG_PRESS
         {
-            self.request_rest();
+            self.handle_long_press();
         }
         let action = self.pending.take();
         if !start && (!select || matches!(self.gesture, StartGesture::Chord)) {
             self.gesture = StartGesture::Ready;
         }
-        let suppress_motion = action == Some(StartAction::Rest)
-            || matches!(self.gesture, StartGesture::RestRequested);
+        let suppress_motion = matches!(action, Some(StartAction::Rest | StartAction::Shutdown))
+            || matches!(self.gesture, StartGesture::LongPressHandled);
         (action, suppress_motion)
     }
 }
@@ -119,19 +133,33 @@ mod start_controls_tests {
     use gilrs::Button;
 
     #[test]
-    fn select_fires_on_each_release_after_becoming_neutral() {
+    fn select_rests_on_each_release_after_becoming_neutral() {
         let now = Instant::now();
-        let held = now + START_REST_HOLD;
+        let held = now + START_LONG_PRESS;
         let mut keys = StartControls::default();
         assert_eq!(keys.finish(false, true, now), (None, false));
         assert_eq!(keys.finish(false, false, now), (None, false));
         assert_eq!(keys.finish(false, true, now), (None, false));
         assert_eq!(keys.finish(false, true, held), (None, false));
-        assert_eq!(keys.finish(false, false, held), (Some(StartAction::Select), false));
+        assert_eq!(keys.finish(false, false, held), (Some(StartAction::Rest), true));
         assert_eq!(keys.finish(false, false, held), (None, false));
         keys.button(Button::Select, true, held);
         keys.button(Button::Select, false, held);
-        assert_eq!(keys.finish(false, false, held), (Some(StartAction::Select), false));
+        assert_eq!(keys.finish(false, false, held), (Some(StartAction::Rest), true));
+    }
+
+    #[test]
+    fn policy_toggle_mode_keeps_select_and_long_start_for_recording() {
+        let now = Instant::now();
+        let held = now + START_LONG_PRESS;
+        let mut keys = StartControls::new(true);
+        keys.finish(false, false, now);
+        keys.finish(false, true, now);
+        assert_eq!(keys.finish(false, false, now), (Some(StartAction::TogglePolicy), false));
+        keys.finish(true, false, now);
+        assert_eq!(keys.finish(true, false, held), (Some(StartAction::Rest), true));
+        assert_eq!(keys.finish(true, false, held), (None, true));
+        assert_eq!(keys.finish(false, false, held), (None, false));
     }
 
     #[test]
@@ -147,9 +175,9 @@ mod start_controls_tests {
     }
 
     #[test]
-    fn start_requests_rest_once_at_three_seconds() {
+    fn start_requests_shutdown_once_at_three_seconds() {
         let now = Instant::now();
-        let held = now + START_REST_HOLD;
+        let held = now + START_LONG_PRESS;
         let mut keys = StartControls::default();
         keys.finish(false, false, now);
         assert_eq!(keys.finish(true, false, now), (None, false));
@@ -159,7 +187,7 @@ mod start_controls_tests {
         );
         assert_eq!(
             keys.finish(true, false, held),
-            (Some(StartAction::Rest), true)
+            (Some(StartAction::Shutdown), true)
         );
         assert_eq!(keys.finish(true, true, held), (None, true));
         assert_eq!(keys.finish(false, true, held), (None, true));
@@ -169,7 +197,7 @@ mod start_controls_tests {
     #[test]
     fn chord_toggles_in_both_press_orders_and_consumes_start_release() {
         let now = Instant::now();
-        let later = now + START_REST_HOLD;
+        let later = now + START_LONG_PRESS;
         let mut keys = StartControls::default();
         keys.finish(false, false, now);
         for (first, second) in [
@@ -203,14 +231,14 @@ mod start_controls_tests {
         let mut keys = StartControls::default();
         assert_eq!(keys.finish(true, true, now), (None, false));
         assert_eq!(
-            keys.finish(true, false, now + START_REST_HOLD),
+            keys.finish(true, false, now + START_LONG_PRESS),
             (None, false)
         );
         assert_eq!(
-            keys.finish(false, false, now + START_REST_HOLD),
+            keys.finish(false, false, now + START_LONG_PRESS),
             (None, false)
         );
-        let later = now + START_REST_HOLD;
+        let later = now + START_LONG_PRESS;
         keys.button(Button::Start, true, later);
         keys.button(Button::Start, false, later);
         assert_eq!(
@@ -224,8 +252,8 @@ mod start_controls_tests {
         );
         keys.finish(true, false, later + START_TAP_MAX);
         assert_eq!(
-            keys.finish(false, false, later + START_TAP_MAX + START_REST_HOLD),
-            (Some(StartAction::Rest), true)
+            keys.finish(false, false, later + START_TAP_MAX + START_LONG_PRESS),
+            (Some(StartAction::Shutdown), true)
         );
     }
 }
