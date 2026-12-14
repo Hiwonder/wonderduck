@@ -161,6 +161,21 @@ class RuntimeReleaseBinaryTests(unittest.TestCase):
             ['sudo', '-n', 'systemctl', 'enable', runtime.TOFD_TARGET.name],
         ])
 
+    def test_joycon_units_are_installed_without_running_apt(self):
+        for source in (runtime.JOYCON_SETUP_SOURCE, runtime.JOYCON_WATCHDOG_SOURCE):
+            self.assertTrue((runtime.ROOT / source).is_file(), source)
+        result = SimpleNamespace(returncode=0, stderr=b'')
+        with patch.object(runtime, 'privileged_prefix', return_value=[]), \
+                patch.object(runtime.subprocess, 'run', return_value=result) as run:
+            runtime.sync_joycon_units()
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            ['systemctl', 'enable', 'wonderduck-joycon-setup.service'],
+            ['systemctl', 'try-restart', 'wonderduck-joycon-watchdog.service'],
+        ])
+        source = (runtime.ROOT / 'scripts/runtime_release.py').read_text(encoding='utf-8')
+        self.assertNotIn('apt-get', source)
+        self.assertIn('fan_targets + joycon_targets', source)  # write_system_file allowlist
+
     def test_tofd_enable_failure_fails_the_runtime_install(self):
         success = SimpleNamespace(returncode=0, stderr=b'')
         failure = SimpleNamespace(returncode=1, stderr=b'unit failed')

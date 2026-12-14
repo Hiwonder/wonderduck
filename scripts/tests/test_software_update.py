@@ -92,6 +92,9 @@ class SoftwareUpdateTests(unittest.TestCase):
                 self.assertIn(runtime.TOFD_TARGET, paths)
                 self.assertIn(runtime.TOFD_SYSUSERS_TARGET, paths)
                 self.assertIn(Path('/etc/systemd/system/robotd.service.wants/tofd.service'), paths)
+                for name in ('wonderduck-joycon-setup.service', 'wonderduck-joycon-watchdog.service'):
+                    self.assertIn(Path('/etc/systemd/system') / name, paths)
+                    self.assertIn(Path('/etc/systemd/system/multi-user.target.wants') / name, paths)
                 self.assertIn(UPDATE.FAN_UNIT, paths)
                 self.assertIn(UPDATE.FAN_ENABLE_LINK, paths)
 

@@ -54,6 +54,9 @@ REST_ACTION = 'extensions/wonderduck_studio/console/action-groups/rest.csv'
 TOFD_UNIT = Path('/etc/systemd/system/tofd.service')
 TOFD_ENABLE_LINK = TOFD_UNIT.parent / 'robotd.service.wants' / TOFD_UNIT.name
 TOFD_RUNTIME = Path('/run/tofd')
+# RK3566 Joy-Con units; the watchdog is restarted after a rollback like the prompt-sound service.
+JOYCON_WATCHDOG = 'wonderduck-joycon-watchdog.service'
+JOYCON_UNITS = (JOYCON_WATCHDOG, 'wonderduck-joycon-setup.service')
 FAN_UNIT = Path('/etc/systemd/system/wonderduck-fan.service')
 FAN_ENABLE_LINK = Path('/etc/systemd/system/multi-user.target.wants/wonderduck-fan.service')
 
@@ -782,6 +785,8 @@ def checkpoint_paths(runtime):
         'LOGIN_HELP_TARGET', 'LOGIN_HEADER_TARGET', 'BLUETOOTH_TRUST_TARGET',
         'BLUETOOTH_SIXAXIS_TARGET', 'USBMOUNT_GUARD_TARGET', 'USBMOUNT_DROPIN_TARGET'))
     paths.append(Path('/etc/systemd/system/multi-user.target.wants') / runtime.PROMPT_SERVICE_TARGET.name)
+    for name in JOYCON_UNITS:
+        paths.extend((FAN_UNIT.parent / name, FAN_ENABLE_LINK.parent / name))
     # Include new files even when the runtime module is loaded from the old checkout.
     paths.extend((ROOT / 'target/release/tofd', TOFD_UNIT, TOFD_ENABLE_LINK,
                   Path('/etc/sysusers.d/tofd.conf'), FAN_UNIT, FAN_ENABLE_LINK))
@@ -851,6 +856,13 @@ def restore_checkpoint(runtime, archive, checkpoint, restore_runtime, *, boot=Fa
         return
     if release_platform() == 'UNOQ':
         return
+    # Restart the watchdog only if it was running; stop it when the restored release has no
+    # such unit (older releases never loaded it, so stop may say "not loaded").
+    if (FAN_UNIT.parent / JOYCON_WATCHDOG).is_file():
+        command(['sudo', '-n', 'systemctl', 'try-restart', JOYCON_WATCHDOG], timeout=30)
+    else:
+        subprocess.run(['sudo', '-n', 'systemctl', 'stop', JOYCON_WATCHDOG], stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=30)
     if runtime.PROMPT_SERVICE_TARGET.is_file():
         command(['sudo', '-n', 'systemctl', 'restart', runtime.PROMPT_SERVICE_TARGET.name], timeout=30)
     else:

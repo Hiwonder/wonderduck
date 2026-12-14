@@ -1,0 +1,14 @@
+# When a Joy-Con's Bluetooth link stays up but its reports stop (two silent 1 s windows in a
+# row): log, quack, and drop the link so a button press on the Joy-Con reconnects it.
+[Unit]
+Description=Recover stalled Joy-Cons
+After=bluetooth.service joycond.service
+ConditionPathExists=/home/wonderduck/wonderduck/scripts/joycon.py
+
+[Service]
+ExecStart=/usr/bin/python3 /home/wonderduck/wonderduck/scripts/joycon.py watchdog
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
