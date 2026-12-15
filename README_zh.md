@@ -13,7 +13,7 @@
 [![RL Stack](https://img.shields.io/badge/RL-MuJoCo%20Warp%20%2B%20PPO-FF7A2F.svg)](https://github.com/Hiwonder/wonderduck_rl)
 [![Online Simulator](https://img.shields.io/badge/在线仿真器-立即体验-brightgreen.svg)](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)
 
-[**体验在线仿真器**](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/) · [**天猫官方购买**](https://detail.tmall.com/item.htm?id=1098489279281) · [**国内产品官网**](https://hiwonder.com.cn/product-detail/WonderDuck.html) · [**海外官网**](https://www.hiwonder.com/products/wonderduck?variant=44712030797911&utm_source=gi) · [**中文社区**](https://forum.hiwonder.com.cn/)
+[**体验在线仿真器**](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/) · [**天猫官方购买**](https://detail.tmall.com/item.htm?id=1098489279281) · [**国内产品官网**](https://hiwonder.com.cn/product-detail/WonderDuck.html) · [**中文社区**](https://forum.hiwonder.com.cn/)
 
 [English](README.md) | **简体中文**
 
@@ -32,7 +32,7 @@
 ## 核心卖点与技术优势
 
 - **异构双脑架构（RK3566 + AT32）**：自研四核 **RK3566 Cortex-A55** Linux 主控（集成 `1 TOPS NPU`、WebRTC 实时图传、RKNN 视觉推理与 ONNX 策略运行）协同 **AT32** 实时协处理器，专职高频串行总线舵机通信与双六轴 IMU 姿态融合。
-- **[空心杯磁编码舵机](https://www.hiwonder.com/products/hx-08lcm)与高强度金属承重结构**：全身关键关节采用 **[HX-08LCM](https://www.hiwonder.com/products/hx-08lcm)** 空心杯磁编码智能总线舵机（`8 kg·cm` 扭矩、`0.06 s/60°` 响应、不锈钢齿轮、金属主副舵盘）+ **[HTS-01A](https://www.hiwonder.com/products/hx-08lcm)** 微型高速总线舵机，配合**双轴支撑硬质铝合金承重框架**与防滑硅胶脚垫，经得起强化学习实机测试的反复跌倒冲击。
+- **空心杯磁编码舵机与高强度金属承重结构**：全身关键关节采用 **HX-08LCM** 空心杯磁编码智能总线舵机（`8 kg·cm` 扭矩、`0.06 s/60°` 响应、不锈钢齿轮、金属主副舵盘）+ **HTS-01A** 微型高速总线舵机，配合**双轴支撑硬质铝合金承重框架**与防滑硅胶脚垫，经得起强化学习实机测试的反复跌倒冲击。
 - **完整 Sim-to-Real 闭环**：基于 MuJoCo Warp 与 PPO，通过 [wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl) 或零代码 **WonderRL 桌面端**完成并发训练与训练后仿真验证，导出 `.onnx` 即可经 [WonderDuck Studio](https://github.com/Hiwonder/wonderduck_studio) 上传真机按 `50 Hz` 运行（另提供[在线浏览器仿真器](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)供快速体验内置动作）。
 - **多模态感知与端侧 AI**：集成 `800 万像素` 广角摄像头（IMX219）、`TOF200C`（VL53L0X，最远 `2 m`）激光测距传感器、内置麦克风与扬声器，支持 YOLO26n 目标识别、视觉跟随/巡线、测距避障与语音交互。
 - **免安装 Web 控制台 & App**：开机连上 Wi-Fi 即可打开 **WonderDuck Studio**（`http://<设备IP>:8090`），实时查看 3D IMU 姿态、WebRTC 图传、在线调试舵机、编辑动作组、一键切换 ONNX 策略与 OTA 升级；配套 Android/iOS 手机 App 与手柄控制。
@@ -85,17 +85,8 @@
 
 ### 官方视频与技术专栏
 
-<div align="center">
-
-[![WonderDuck 官方发布演示视频](https://i.ytimg.com/vi/tiY8MkiwefY/maxresdefault.jpg)](https://www.youtube.com/watch?v=tiY8MkiwefY)
-
-*点击观看 WonderDuck 官方发布与实机演示视频（YouTube）*
-
-</div>
-
-- **国内视频主页**：[幻尔科技 Bilibili 官方频道](https://space.bilibili.com/470819482)
-- **YouTube 专题视频**：[发布总览](https://www.youtube.com/watch?v=tiY8MkiwefY) · [为什么 WonderDuck 抓取这么稳？](https://www.youtube.com/watch?v=Abi70oFPnNg) · [舵机性能为什么决定双足强化学习上限](https://www.youtube.com/watch?v=iJJosiVP4Yg) · [踢球策略训练演示](https://www.youtube.com/watch?v=-IWX_yf1CeM)
-- **工程专栏文章**：[全栈自研！幻尔 WonderDuck 凭什么与众不同？](https://forum.hiwonder.com.cn/t/wonderduck/1521) · [How WonderDuck Learns to Walk (EN)](https://www.hiwonder.com/blogs/news/wonderduck)
+- **官方视频主页**：[幻尔科技 Bilibili 官方频道](https://space.bilibili.com/470819482)
+- **工程专栏文章**：[全栈自研！幻尔 WonderDuck 凭什么与众不同？](https://forum.hiwonder.com.cn/t/wonderduck/1521)
 
 ---
 
@@ -112,8 +103,7 @@
 
 直接在浏览器中**快速体验**官方内置的行走、踢球、坐立与拾取策略，无需安装软件或独立显卡（自行训练新策略后的仿真验证请在 **WonderRL 桌面端** 或 `wonderduck_rl` 中完成）：
 
-- **国内版在线仿真器**：https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/
-- **海外英文版在线仿真器**：https://wonderrl.hiwonder.com/WonderDuck/Simulator/
+- **在线仿真器入口**：https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/
 
 <table>
   <tr>
@@ -144,7 +134,7 @@
 | **Web 控制台 (Studio)** | **[Hiwonder/wonderduck_studio](https://github.com/Hiwonder/wonderduck_studio)** | Web 控制台（`:8090`）：运动控制、3D IMU 标定、舵机调试、动作编辑与 `.onnx` 模型部署 *（子模块）* | AGPL-3.0 |
 | **强化学习训练工程** | **[Hiwonder/wonderduck_rl](https://github.com/Hiwonder/wonderduck_rl)** | MuJoCo Warp + `mjlab` + `rsl_rl` PPO 训练、BAM 执行器建模、任务配置与 ONNX 导出 | Apache-2.0 |
 | **开源硬件与结构** | **[Hiwonder/wonderduck_hardware](https://github.com/Hiwonder/wonderduck_hardware)** | 全套 45 个 3D 打印 STL 零件（躯干/头部/颈部/双腿）及 RK3566 扩展板/电源板 PCB 原理图 | CC BY-NC-SA 4.0 |
-| **在线浏览器仿真器** | **[wonderrl.hiwonder.com.cn](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)** | 免安装浏览器快速体验内置动作策略（[海外英文版](https://wonderrl.hiwonder.com/WonderDuck/Simulator/)） | — |
+| **在线浏览器仿真器** | **[wonderrl.hiwonder.com.cn](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)** | 免安装浏览器快速体验内置动作策略 | — |
 | **WonderRL 桌面端** | **Windows / macOS / Linux** *（下方直链）* | 零代码可视化强化学习训练、训练后仿真验证与模型导出工作台 | — |
 
 ```mermaid
@@ -180,8 +170,8 @@ flowchart LR
   </tr>
   <tr>
     <td align="center" width="50%">
-      <a href="https://www.hiwonder.com/products/hx-08lcm"><img src="./docs/media/hw-servos.jpg" alt="HX-08LCM 空心杯磁编码总线舵机" width="100%" /></a><br />
-      <b><a href="https://www.hiwonder.com/products/hx-08lcm">HX-08LCM 空心杯磁编码总线舵机</a></b><br />
+      <img src="./docs/media/hw-servos.jpg" alt="HX-08LCM 空心杯磁编码总线舵机" width="100%" /><br />
+      <b>HX-08LCM 空心杯磁编码总线舵机</b><br />
       <sub>磁编码反馈 · 8 kg·cm 扭矩 · 0.06 s/60° · 不锈钢齿轮与金属舵盘</sub>
     </td>
     <td align="center" width="50%">
@@ -205,7 +195,7 @@ flowchart LR
 | **整机尺寸与重量** | `158.6 × 143.9 × 285.8 mm` · `815 g`（包装：`283 × 205 × 165 mm`，约 `1.2 kg`） |
 | **主体材质与外观** | 硬质铝合金承重框架 + 模块化 3D 打印外壳（黄 / 白 / 黑 / 蓝四色可选） |
 | **自由度** | `15 自由度` |
-| **关节舵机** | [`HX-08LCM`](https://www.hiwonder.com/products/hx-08lcm) 空心杯磁编码智能总线舵机（`8 kg·cm`、`0.06 s/60°`、不锈钢齿轮、金属舵盘）+ [`HTS-01A`](https://www.hiwonder.com/products/hx-08lcm) 微型高速总线舵机 |
+| **关节舵机** | `HX-08LCM` 空心杯磁编码智能总线舵机（`8 kg·cm`、`0.06 s/60°`、不锈钢齿轮、金属舵盘）+ `HTS-01A` 微型高速总线舵机 |
 | **主控系统** | 四核 `RK3566` Cortex-A55（`1 TOPS NPU`、`1 GB` 内存 + `32 GB` microSD 卡），运行 Linux |
 | **协处理器** | `AT32` 协处理器，负责高频舵机总线通信与传感器同步 |
 | **传感器与音频** | `800 万像素` 高清广角摄像头（IMX219）、双 `QMI8658` 六轴 IMU（躯干 + 头部）、`TOF200C` 激光测距（最远 `2 m`）、麦克风 & 扬声器 |
@@ -222,16 +212,13 @@ flowchart LR
 | :--- | :--- | :--- |
 | **国内现货** | **天猫幻尔官方旗舰店（WonderDuck 专属链接）** | **[天猫立即购买](https://detail.tmall.com/item.htm?id=1098489279281)** · **[幻尔天猫旗舰店首页](https://huaner.tmall.com)** |
 | **国内官网** | **幻尔科技官方产品页（介绍 / 视频 / FAQ）** | **[hiwonder.com.cn/product-detail/WonderDuck.html](https://hiwonder.com.cn/product-detail/WonderDuck.html)** |
-| **海外商城** | **Hiwonder Global Store & Amazon US** | **[hiwonder.com/products/wonderduck](https://www.hiwonder.com/products/wonderduck?variant=44712030797911&utm_source=gi)** · **[Amazon US](https://www.amazon.com/dp/B0HT3L5KDB)** |
 
 ### 资料文档、社区与配套软件
 
-- **课程与资料中心**：[幻尔科技在线课程与资料](https://hiwonder.com.cn/course.html) · [海外英文 Wiki 文档](https://wiki.hiwonder.com/projects/WonderDuck/en/latest/)
-- **技术交流社区**：[Hiwonder 中文社区](https://forum.hiwonder.com.cn/) · [Hiwonder Global Forum (EN)](https://forum.hiwonder.com/)
+- **课程与资料中心**：[幻尔科技在线课程与资料](https://hiwonder.com.cn/course.html)
+- **技术交流社区**：[Hiwonder 中文社区](https://forum.hiwonder.com.cn/)
 - **国内代码镜像**：[Gitee 官方仓库](https://gitee.com/hiwonder_official/wonderduck)
-- **WonderRL 桌面强化学习软件下载**：
-  - **国内高速下载（阿里云深圳）**：[Windows 安装包 (.exe)](https://wonder-hub.oss-cn-shenzhen.aliyuncs.com/wonderrl/releases/latest/WonderRL-windows-x64.exe) · [macOS Apple Silicon (.dmg)](https://wonder-hub.oss-cn-shenzhen.aliyuncs.com/wonderrl/releases/latest/WonderRL-macos-arm64.dmg) · [Linux (.deb)](https://wonder-hub.oss-cn-shenzhen.aliyuncs.com/wonderrl/releases/latest/WonderRL-linux-x64.deb)
-  - **海外下载（阿里云美东）**：[Windows (.exe)](https://hiwonder-overseas.oss-us-east-1.aliyuncs.com/wonderrl/releases/latest/WonderRL-windows-x64.exe) · [macOS (.dmg)](https://hiwonder-overseas.oss-us-east-1.aliyuncs.com/wonderrl/releases/latest/WonderRL-macos-arm64.dmg) · [Linux (.deb)](https://hiwonder-overseas.oss-us-east-1.aliyuncs.com/wonderrl/releases/latest/WonderRL-linux-x64.deb)
+- **WonderRL 桌面强化学习软件下载**：[Windows 安装包 (.exe)](https://wonder-hub.oss-cn-shenzhen.aliyuncs.com/wonderrl/releases/latest/WonderRL-windows-x64.exe) · [macOS Apple Silicon (.dmg)](https://wonder-hub.oss-cn-shenzhen.aliyuncs.com/wonderrl/releases/latest/WonderRL-macos-arm64.dmg) · [Linux (.deb)](https://wonder-hub.oss-cn-shenzhen.aliyuncs.com/wonderrl/releases/latest/WonderRL-linux-x64.deb)
 
 ---
 
