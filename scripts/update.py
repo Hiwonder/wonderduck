@@ -1199,19 +1199,24 @@ def check_worktrees(text):
 
 
 def install(source, version, text, channel, unattended=False, job_id=None, studio_port=8090,
-            socket_path=ROBOT_SOCKET, expected_sha256=None, backup_id=None, offline=None):
+            socket_path=ROBOT_SOCKET, expected_sha256=None, backup_id=None, offline=None, auto_selected=False):
     try:
         runtime = load_installer()
         with runtime.exclusive_lock(ROOT / UPDATE_LOCK, create=True):
             if (ROOT / RECOVERY_FILE).exists():
                 raise ValueError('上次软件更新尚未恢复，请启动机器人服务以完成恢复')
+            # A public mirror can lag, and another update may finish between discovery and locking.
+            if auto_selected:
+                current_order = release_order(previous_version())
+                if current_order is not None and release_order(version) < current_order:
+                    raise ValueError('更新版本无效或低于当前版本')
             backup = rollback_backup(runtime, backup_id) if backup_id else None
             if backup:
                 version = backup[0]['version']
             return install_release(runtime, source, version, text, channel, unattended, job_id,
                                    studio_port, socket_path, expected_sha256, backup, offline)
     except (OSError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as error:
-        if backup_id:
+        if backup_id or (auto_selected and job_id):
             report_status(version, 'failed', job_id=job_id, rollback='unneeded',
                           error=error_text(error, text))
         print(error_text(error, text), file=sys.stderr)
@@ -1583,7 +1588,7 @@ def main():
                 raise ValueError('Studio 端口无效')
             return install(source, version, text, args.channel, unattended=True,
                            job_id=args.job_id, studio_port=args.studio_port, socket_path=args.robot_socket,
-                           expected_sha256=args.expected_sha256)
+                           expected_sha256=args.expected_sha256, auto_selected=args.version is None)
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(error_text(error, text), file=sys.stderr)
             return 1
@@ -1612,7 +1617,7 @@ def main():
                 print(text['release_unavailable'])
                 continue
             print(text['version_selected'].format(version), flush=True)
-            return install(source, version, text, args.channel)
+            return install(source, version, text, args.channel, auto_selected=not entered)
     except (EOFError, KeyboardInterrupt):
         print('\n' + text['cancelled'], file=sys.stderr)
         return 130
