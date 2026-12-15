@@ -128,6 +128,43 @@ class SoftwareUpdateTests(unittest.TestCase):
                 latest.assert_called_once_with(source, 'main')
                 self.assertEqual(install.call_args.args[:4], (source, '0.1.6', UPDATE.TEXT['zh'], 'main'))
 
+    def test_public_latest_compares_with_installed_version_inside_update_lock(self):
+        (self.root / '.git').mkdir()
+        for options, answers in ((['--source', 'gitee'], []), ([], ['github', ''])):
+            with self.subTest(options=options), ExitStack() as stack:
+                lock = stack.enter_context(patch.object(self.runtime, 'exclusive_lock'))
+                lock.return_value = patch.object(UPDATE, 'previous_version', return_value='0.1.10')
+                stack.enter_context(patch.object(UPDATE, 'previous_version', return_value='0.1.8'))
+                stack.enter_context(patch.object(UPDATE, 'latest_release', return_value='0.1.9'))
+                stack.enter_context(patch.object(UPDATE, 'load_installer', return_value=self.runtime))
+                install = stack.enter_context(patch.object(UPDATE, 'install_release', return_value=0))
+                stack.enter_context(patch.object(sys, 'argv', ['update.py', '--lang', 'en', *options]))
+                stack.enter_context(patch.object(builtins, 'input', side_effect=answers))
+                stack.enter_context(redirect_stdout(io.StringIO()))
+                output = stack.enter_context(redirect_stderr(io.StringIO()))
+                self.assertEqual(UPDATE.main(), 1)
+                self.assertIn('older than the installed version', output.getvalue())
+                install.assert_not_called()
+
+    def test_public_explicit_version_and_non_downgrading_latest_reach_install(self):
+        (self.root / '.git').mkdir()
+        for options, answers, expected in ((['--source', 'github', '--version', '0.1.8'], [], '0.1.8'),
+                                           ([], ['gitee', '0.1.8'], '0.1.8'),
+                                           (['--source', 'github'], [], '0.1.9'),
+                                           ([], ['gitee', ''], '0.1.10')):
+            with self.subTest(options=options, answers=answers), \
+                    patch.object(sys, 'argv', ['update.py', *options]), \
+                    patch.object(builtins, 'input', side_effect=answers), \
+                    patch.object(UPDATE, 'check_release'), \
+                    patch.object(UPDATE, 'latest_release', return_value=expected), \
+                    patch.object(UPDATE, 'previous_version', return_value='0.1.9'), \
+                    patch.object(UPDATE, 'load_installer', return_value=self.runtime), \
+                    patch.object(self.runtime, 'exclusive_lock', return_value=nullcontext()), \
+                    patch.object(UPDATE, 'install_release', return_value=0) as install, \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(UPDATE.main(), 0)
+                self.assertEqual(install.call_args.args[2], expected)
+
     def test_intranet_setting_overrides_both_public_sources_for_terminal_updates(self):
         (self.root / '.git').mkdir()
         repository = 'http://192.168.35.236:3000/wonderduck/wonderduck.git'
