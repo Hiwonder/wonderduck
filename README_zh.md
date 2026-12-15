@@ -13,7 +13,7 @@
 [![RL Stack](https://img.shields.io/badge/RL-MuJoCo%20Warp%20%2B%20PPO-FF7A2F.svg)](https://github.com/Hiwonder/wonderduck_rl)
 [![Online Simulator](https://img.shields.io/badge/在线仿真器-立即体验-brightgreen.svg)](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/)
 
-[**体验在线仿真器**](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/) · [**天猫官方购买**](https://detail.tmall.com/item.htm?id=1098489279281) · [**国内产品官网**](https://hiwonder.com.cn/product-detail/WonderDuck.html) · [**海外官网**](https://www.hiwonder.com/products/wonderduck) · [**中文社区**](https://forum.hiwonder.com.cn/)
+[**体验在线仿真器**](https://wonderrl.hiwonder.com.cn/WonderDuck/Simulator/) · [**天猫官方购买**](https://detail.tmall.com/item.htm?id=1098489279281) · [**国内产品官网**](https://hiwonder.com.cn/product-detail/WonderDuck.html) · [**海外官网**](https://www.hiwonder.com/products/wonderduck?variant=44712030797911&utm_source=gi) · [**中文社区**](https://forum.hiwonder.com.cn/)
 
 [English](README.md) | **简体中文**
 
@@ -222,7 +222,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **国内现货** | **天猫幻尔官方旗舰店（WonderDuck 专属链接）** | **[天猫立即购买](https://detail.tmall.com/item.htm?id=1098489279281)** · **[幻尔天猫旗舰店首页](https://huaner.tmall.com)** |
 | **国内官网** | **幻尔科技官方产品页（介绍 / 视频 / FAQ）** | **[hiwonder.com.cn/product-detail/WonderDuck.html](https://hiwonder.com.cn/product-detail/WonderDuck.html)** |
-| **海外商城** | **Hiwonder Global Store & Amazon US** | **[hiwonder.com/products/wonderduck](https://www.hiwonder.com/products/wonderduck)** · **[Amazon US](https://www.amazon.com/dp/B0HT3L5KDB)** |
+| **海外商城** | **Hiwonder Global Store & Amazon US** | **[hiwonder.com/products/wonderduck](https://www.hiwonder.com/products/wonderduck?variant=44712030797911&utm_source=gi)** · **[Amazon US](https://www.amazon.com/dp/B0HT3L5KDB)** |
 
 ### 资料文档、社区与配套软件
 
